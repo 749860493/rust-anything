@@ -362,6 +362,8 @@ fn with_local_go_imports(manifest: &Manifest, files: Vec<PathBuf>) -> Vec<PathBu
     let Ok((module_root, _, module_path)) = crate::harness_go::module_of(manifest) else {
         return files;
     };
+    // Discovery and every file check below ask Go for its target once, not once per file.
+    let _target = crate::lang::go::target_scope();
     let Ok(workspace) = crate::lang::go::discover(&module_root) else {
         return files;
     };
@@ -377,6 +379,13 @@ fn with_local_go_imports(manifest: &Manifest, files: Vec<PathBuf>) -> Vec<PathBu
         if file
             .file_name()
             .is_some_and(|name| name.to_string_lossy().ends_with("_test.go"))
+        {
+            continue;
+        }
+        // The generic unit walk filters extensions only; apply the same host constraints as discovery.
+        if let Some(name) = file.file_name().and_then(|name| name.to_str())
+            && let Ok(bytes) = std::fs::read(&file)
+            && crate::lang::go::file_applies(name, &String::from_utf8_lossy(&bytes)) == Some(false)
         {
             continue;
         }
@@ -582,8 +591,74 @@ pub(crate) fn workspace_targets(packages: &[(String, PathBuf)], spec: &str) -> V
     Vec::new()
 }
 
-/// The original's files a port stands for: the unit, plus what it imports (TS) or calls (C).
+type SourceFilesKey = (PathBuf, String, crate::lang::Lang, Vec<String>);
+type SourceFilesCache = HashMap<SourceFilesKey, Vec<PathBuf>>;
+
+// Scope the Go module walk to one gate or enable preflight. A new scope starts empty,
+// so batch runs, watch mode and tests that edit files between runs always discover the
+// module again. Nesting shares the outer scope and leaves it in place when the inner one ends.
+thread_local! {
+    static SOURCE_FILES_CACHE: std::cell::RefCell<Option<SourceFilesCache>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Ends the sharing when the outermost scope is dropped.
+struct SourceFilesScope {
+    outermost: bool,
+}
+
+impl Drop for SourceFilesScope {
+    fn drop(&mut self) {
+        if self.outermost {
+            SOURCE_FILES_CACHE.set(None);
+        }
+    }
+}
+
+fn source_files_scope() -> SourceFilesScope {
+    let outermost = SOURCE_FILES_CACHE.with_borrow(Option::is_none);
+    if outermost {
+        SOURCE_FILES_CACHE.set(Some(HashMap::new()));
+    }
+    SourceFilesScope { outermost }
+}
+
+fn source_files_key(manifest: &Manifest) -> SourceFilesKey {
+    (
+        manifest.root.clone(),
+        manifest.unit.clone(),
+        manifest.language,
+        manifest
+            .exports
+            .iter()
+            .map(|export| export.name.clone())
+            .collect(),
+    )
+}
+
+/// The original's files a port stands for: the unit, plus what it imports (TS and Go) or
+/// calls (C). For Go, one scoped gate or enable preflight discovers the module once; the
+/// next run discovers it again.
 fn source_files(manifest: &Manifest) -> Vec<PathBuf> {
+    if manifest.language != crate::lang::Lang::Go {
+        return source_files_fresh(manifest);
+    }
+    let key = source_files_key(manifest);
+    if let Some(files) = SOURCE_FILES_CACHE
+        .with_borrow(|cache| cache.as_ref().and_then(|cache| cache.get(&key)).cloned())
+    {
+        return files;
+    }
+    let files = source_files_fresh(manifest);
+    SOURCE_FILES_CACHE.with_borrow_mut(|cache| {
+        if let Some(cache) = cache.as_mut() {
+            cache.insert(key, files.clone());
+        }
+    });
+    files
+}
+
+fn source_files_fresh(manifest: &Manifest) -> Vec<PathBuf> {
     let mut files = files_under(
         &manifest.root.join(&manifest.unit),
         manifest.language.extensions(),
@@ -594,6 +669,9 @@ fn source_files(manifest: &Manifest) -> Vec<PathBuf> {
             &crate::harness::unit_aliases(manifest),
             files,
         );
+    }
+    if manifest.language == crate::lang::Lang::Go {
+        files = with_local_go_imports(manifest, files);
     }
     if manifest.language == crate::lang::Lang::C {
         let ported: Vec<&str> = manifest.exports.iter().map(|f| f.name.as_str()).collect();
@@ -696,11 +774,7 @@ fn size_sources(crate_dir: &Path, manifest: &Manifest) -> (Vec<PathBuf>, &'stati
         crate::lang::Lang::C => "(the unit and the implementations it calls)",
         _ => "(the unit)",
     };
-    let mut files = source_files(manifest);
-    if manifest.language == crate::lang::Lang::Go {
-        files = with_local_go_imports(manifest, files);
-    }
-    (files, how)
+    (source_files(manifest), how)
 }
 
 /// Lines of Rust in the port and its path dependencies (but gated rust-anything crates) against
@@ -3171,6 +3245,7 @@ fn static_checks(
     checks: &mut Vec<Check>,
     notes: &mut Vec<String>,
 ) {
+    let _source_scope = source_files_scope();
     checks.extend(timed_if(|| size_check(crate_dir, manifest, notes)));
     let recorded = recorded_values(crate_dir);
     if let Some(recorded) = recorded.as_ref() {
@@ -3458,6 +3533,7 @@ pub struct Preflight {
 /// `whole`: every export is going on, so every export needs a recorded case; with `--partial` or
 /// `--only` the functions without one stay in the original (`select_matching` says which).
 pub fn enable_preflight(crate_dir: &Path, manifest: &Manifest, whole: bool) -> Preflight {
+    let _source_scope = source_files_scope();
     let mut pre = Preflight::default();
     if crate_dir.join(CASES).exists() {
         let verified = crate::recording::verify(
@@ -8553,7 +8629,92 @@ mod tests {
     }
 
     #[test]
+    fn go_inactive_unit_seeds_stay_out_of_sources_and_literal_exemptions() {
+        use crate::walk::Canonical;
+
+        let repo = crate::app::temp_dir("gate-go-inactive-seed").unwrap();
+        let adapter = repo.join("testdata/adapter");
+        let unrelated = repo.join("unrelated");
+        let krate = repo.join("rust/adapter-rs");
+        for dir in [&adapter, &unrelated, &krate.join("src")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(
+            repo.join("go.mod"),
+            "module example.com/project\n\ngo 1.22\n",
+        )
+        .unwrap();
+        std::fs::write(
+            adapter.join("active.go"),
+            "package adapter\nfunc Active() int { return 1 }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            adapter.join("ignored.go"),
+            "//go:build ignore\n\npackage adapter\nimport \"example.com/project/unrelated\"\nfunc Ignored() string { return unrelated.First }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            unrelated.join("unrelated.go"),
+            "package unrelated\n\
+             const First = \"inactive seed literal one\"\n\
+             const Second = \"inactive seed literal two\"\n\
+             const Third = \"inactive seed literal three\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            krate.join(CASES),
+            "{\"fn\":\"Active\",\"args\":[],\"ok\":[\"inactive seed literal one\",\"inactive seed literal two\",\"inactive seed literal three\"]}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            krate.join("src/port.rs"),
+            r#"pub fn active() -> [&'static str; 3] {
+    ["inactive seed literal one", "inactive seed literal two", "inactive seed literal three"]
+}
+"#,
+        )
+        .unwrap();
+        let manifest: crate::bridge::Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": repo.join("testdata"),
+            "unit": "adapter",
+            "language": "go",
+            "crate_name": "adapter-rs",
+            "kind": "ffi",
+            "exports": [],
+        }))
+        .unwrap();
+
+        let sources = super::source_files(&manifest);
+        let real_repo = repo.canonical().unwrap();
+        let relative: Vec<String> = sources
+            .iter()
+            .map(|file| {
+                file.strip_prefix(&real_repo)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        let literals = super::literals_check(&krate, &manifest).unwrap();
+        std::fs::remove_dir_all(&repo).unwrap();
+
+        assert!(
+            !literals.passed,
+            "inactive seed produced sources {relative:?} and literal check {literals:?}"
+        );
+        assert!(
+            literals.detail.contains("inactive seed literal one"),
+            "{literals:?}"
+        );
+        assert_eq!(relative, ["testdata/adapter/active.go"]);
+    }
+
+    #[test]
     fn go_size_follows_the_adapter_to_same_module_packages_outside_its_root() {
+        use crate::walk::Canonical;
+
         let repo = crate::app::temp_dir("gate-size-go-adapter").unwrap();
         let adapter = repo.join("testdata/orderref");
         let helper = repo.join("testdata/helper");
@@ -8588,7 +8749,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             order.join("order.go"),
-            "package order\nimport \"example.com/project/internal/tables\"\nfunc Value() int { return tables.Value }\n",
+            "package order\nimport \"example.com/project/internal/tables\"\nimport \"path/filepath\"\nfunc Value() int { return tables.Value }\nfunc Extension(name string) string { return filepath.Ext(name) }\n",
         )
         .unwrap();
         std::fs::write(
@@ -8603,7 +8764,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             tables.join("tables.go"),
-            "package tables\nconst Value = 1\n",
+            "package tables\nconst Value = 1\nconst First = \"shared value one\"\nconst Second = \"shared value two\"\nconst Third = \"shared value three\"\n",
         )
         .unwrap();
         std::fs::write(
@@ -8636,7 +8797,21 @@ mod tests {
             "package unrelated\nconst MustNotCount = 100\n",
         )
         .unwrap();
-        std::fs::write(krate.join("src/port.rs"), "pub fn value() -> i32 { 1 }\n").unwrap();
+        std::fs::write(
+            krate.join(CASES),
+            "{\"fn\":\"Ref\",\"args\":[],\"ok\":[\"shared value one\",\"shared value two\",\"shared value three\"]}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            krate.join("src/port.rs"),
+            "pub fn value() -> [&'static str; 3] { [\"shared value one\", \"shared value two\", \"shared value three\"] }\npub fn extension(name: &str) -> Option<(&str, &str)> { name.rsplit_once('.') }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            krate.join(crate::gate_settings::FILE),
+            r#"{ "block_stdlib_copies": true }"#,
+        )
+        .unwrap();
         let manifest: crate::bridge::Manifest = serde_json::from_value(serde_json::json!({
             "schema": crate::bridge::SCHEMA,
             "root": repo.join("testdata"),
@@ -8648,8 +8823,9 @@ mod tests {
         }))
         .unwrap();
 
+        let literals = super::literals_check(&krate, &manifest).unwrap();
         let sources = super::size_sources(&krate, &manifest).0;
-        let real_repo = repo.canonicalize().unwrap_or_else(|_| repo.clone());
+        let real_repo = repo.canonical().unwrap_or_else(|_| repo.clone());
         let relative: Vec<String> = sources
             .iter()
             .map(|file| {
@@ -8659,7 +8835,24 @@ mod tests {
                     .replace('\\', "/")
             })
             .collect();
+        let original_relative: Vec<String> = super::original_files(&krate, &manifest)
+            .iter()
+            .map(|file| {
+                let file = file.canonical().unwrap_or_else(|_| file.clone());
+                file.strip_prefix(&real_repo)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
         let check = super::size_check(&krate, &manifest, &mut Vec::new()).unwrap();
+        assert!(literals.passed, "{literals:?}");
+        let originals = super::source_files(&manifest);
+        let ports = [krate.join("src/port.rs")];
+        let mut notes = Vec::new();
+        let stdlib =
+            crate::stdlib_copies::check(&krate, &manifest, &ports, &originals, &mut notes).unwrap();
+        let real_repo_text = real_repo.to_string_lossy().replace('\\', "/");
         std::fs::remove_dir_all(repo).unwrap();
 
         assert_eq!(
@@ -8672,9 +8865,14 @@ mod tests {
                 "testdata/orderref/adapter.go",
             ]
         );
+        assert!(!stdlib.passed, "{stdlib:?}");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(stdlib.detail.contains("(order/order.go:5)"), "{stdlib:?}");
+        assert!(!stdlib.detail.contains(&real_repo_text), "{stdlib:?}");
+        assert_eq!(original_relative, relative);
         assert!(
             check.detail.contains(
-                "for 15 lines of Go in 5 files (the unit and same-module packages it imports)"
+                "for 20 lines of Go in 5 files (the unit and same-module packages it imports)"
             ),
             "{check:?}"
         );
