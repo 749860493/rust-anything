@@ -612,15 +612,14 @@ fn uses_float_values(root: Node<'_>, source: &str) -> bool {
             "real_literal" => found = true,
             "type_identifier" if FLOAT_TYPES.contains(&text(node, source)) => found = true,
             "simple_identifier" if FLOAT_TYPES.contains(&text(node, source)) => {
-                if let Some(parent) = node.parent() {
-                    let is_first = parent.named_child(0).is_some_and(|c| c.id() == node.id());
-                    if parent.kind() == "navigation_suffix"
-                        || (matches!(parent.kind(), "call_expression" | "navigation_expression")
-                            && is_first)
-                    {
-                        found = true;
+                found = node.parent().is_some_and(|parent| match parent.kind() {
+                    "navigation_suffix" | "array_literal" | "dictionary_literal"
+                    | "tuple_expression" => true,
+                    "call_expression" | "navigation_expression" => {
+                        parent.named_child(0).is_some_and(|c| c.id() == node.id())
                     }
-                }
+                    _ => false,
+                });
             }
             _ => {}
         }
@@ -2831,5 +2830,29 @@ public func namedObjc(_ x: Int) -> Int { x }
             assert_eq!(facts.parse_errors, 0, "{src}");
             assert!(facts.risks.contains_key(&Risk::DoubleFormatting), "{src}");
         }
+    }
+
+    #[test]
+    fn a_float_type_counts_wherever_an_expression_names_it() {
+        let missed: Vec<&str> = [
+            "[Double]()",
+            "[[Double]]()",
+            "[String: Double]()",
+            "[Double?](repeating: nil, count: 3)",
+            "Array<Double>()",
+            "[CGFloat](repeating: 0, count: 3)",
+            "[(Int, Double)]()",
+            "values.map(Double.init)",
+            "row.compactMap(Double.init(_:))",
+            "try decoder.decode(Double.self, from: data)",
+            "Swift.Double(n)",
+        ]
+        .into_iter()
+        .filter(|value| {
+            let facts = scan(&format!("let x = {value}; print(\"\\(x)\")"));
+            facts.parse_errors > 0 || !facts.risks.contains_key(&Risk::DoubleFormatting)
+        })
+        .collect();
+        assert!(missed.is_empty(), "{missed:?}");
     }
 }
