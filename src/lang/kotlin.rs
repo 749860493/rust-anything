@@ -397,6 +397,11 @@ pub fn resolve(
 }
 
 pub fn lookup(name: &str) -> Option<CrateMatch> {
+    // `org.jetbrains.kotlinx:kotlinx-coroutines-core` has the package `kotlinx.coroutines`
+    if let Some(library) = name.strip_prefix("org.jetbrains.kotlinx:kotlinx-") {
+        return crate::crates::find("kotlin", &format!("kotlinx.{}", library.replace('-', ".")));
+    }
+
     let key = name.split(':').next().unwrap_or(name);
     crate::crates::find("kotlin", key)
 }
@@ -2569,6 +2574,27 @@ mod tests {
             row_sum.params[0].native_type.as_deref(),
             Some("List<Integer>")
         );
+    }
+
+    #[test]
+    fn kotlinx_coordinates_are_the_library_that_is_imported() {
+        for (coordinates, package) in [
+            (
+                "org.jetbrains.kotlinx:kotlinx-coroutines-core",
+                "kotlinx.coroutines",
+            ),
+            (
+                "org.jetbrains.kotlinx:kotlinx-serialization-json",
+                "kotlinx.serialization",
+            ),
+            ("org.jetbrains.kotlinx:kotlinx-datetime", "kotlinx.datetime"),
+        ] {
+            let row = |name| lookup(name).map(|found| found.row);
+            assert!(row(package).is_some(), "{package}");
+            assert_eq!(row(coordinates), row(package), "{coordinates}");
+        }
+        assert!(lookup("org.jetbrains.kotlinx:kotlinx-unknown").is_none());
+        assert!(lookup("org.jetbrains.kotlinx:atomicfu").is_none());
     }
 
     #[test]
