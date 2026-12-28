@@ -6930,7 +6930,7 @@ pub(crate) fn collect_includes(
     files: &mut Vec<PathBuf>,
     remaining: &mut usize,
 ) -> Result<()> {
-    collect_includes_within(root, root, pending, files, remaining)
+    collect_includes_within(root, root, pending, Vec::new(), files, remaining)
 }
 
 /// `allowed` is the widest folder an include may point into. It is `root`, except for a port
@@ -6941,6 +6941,7 @@ fn collect_includes_within(
     root: &Path,
     allowed: &Path,
     mut pending: Vec<PathBuf>,
+    mut followed: Vec<PathBuf>,
     files: &mut Vec<PathBuf>,
     remaining: &mut usize,
 ) -> Result<()> {
@@ -6948,7 +6949,12 @@ fn collect_includes_within(
     let mut fragments = Vec::new();
     let mut data = BTreeSet::new();
     let mut code = BTreeSet::new();
-    while let Some(file) = pending.pop() {
+    // Exhaust ordinary sources and their includes before following dependency binaries.
+    while let Some((file, strict)) = pending
+        .pop()
+        .map(|file| (file, true))
+        .or_else(|| followed.pop().map(|file| (file, false)))
+    {
         if !scanned.insert(file.clone()) {
             continue;
         }
@@ -6969,37 +6975,61 @@ fn collect_includes_within(
         for include in literal_includes(stream, remaining)? {
             let path = file.parent().unwrap_or(root).join(include.path);
             let target = lexical(&path);
-            let asset = !include.code
-                && target
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| {
-                        !crate::lang::Lang::ALL
-                            .iter()
-                            .any(|l| l.extensions().contains(&e))
-                    });
-            anyhow::ensure!(
-                target.starts_with(root) || (asset && target.starts_with(allowed)),
-                "Rust include outside the crate"
-            );
+            // Code can name further modules, which this scan does not read. Only data is
+            // accepted from outside the crate or through a link.
+            let strict_target = strict || include.code;
+            if strict_target {
+                let asset = !include.code
+                    && target
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| {
+                            !crate::lang::Lang::ALL
+                                .iter()
+                                .any(|l| l.extensions().contains(&e))
+                        });
+                anyhow::ensure!(
+                    target.starts_with(root) || (asset && target.starts_with(allowed)),
+                    "Rust include outside the crate"
+                );
+            }
             // A missing file under cfg still contributes an absence marker.
-            // Avoid following links or interpreting a path through a link/..
-            // differently than the compiler does.
             if path.try_exists()? {
-                anyhow::ensure!(path.canonicalize()? == target, "linked Rust include");
+                let same = path.canonicalize()? == target;
+                anyhow::ensure!(!strict_target || same, "linked Rust include");
+                let target = if same { target } else { path };
+                anyhow::ensure!(
+                    strict_target || target.is_file(),
+                    "expected a regular Rust include"
+                );
                 if include.code {
                     code.insert(target.clone());
-                    pending.push(target);
+                    if strict { &mut pending } else { &mut followed }.push(target);
                     continue;
                 }
                 data.insert(target.clone());
+                files.push(target);
             } else {
+                let dangling = path.is_symlink();
+                let unambiguous = match target.try_exists() {
+                    Ok(false) => !target.is_symlink() && !dangling,
+                    Err(err) if strict_target => return Err(err.into()),
+                    _ => false,
+                };
                 anyhow::ensure!(
-                    !target.try_exists()? && !target.is_symlink() && !path.is_symlink(),
+                    !strict_target || unambiguous,
                     "ambiguous or dangling Rust include path"
                 );
+                files.push(if unambiguous {
+                    target
+                } else if dangling {
+                    // The fingerprint accepts absent paths, but rejects dangling final links.
+                    // An additional `..` stays in the path when it is made relative.
+                    path.join("..")
+                } else {
+                    path
+                });
             }
-            files.push(target);
         }
     }
     for file in fragments {
@@ -7039,6 +7069,7 @@ pub(crate) fn evidence_sources(dir: &Path) -> Result<Vec<PathBuf>> {
         if !seen.insert(root.clone()) {
             continue;
         }
+        let own_root = seen.len() == 1;
         anyhow::ensure!(seen.len() <= 64, "evidence exceeds 64 local crates");
         let manifest = root.join("Cargo.toml");
         let manifest_text = std::fs::read_to_string(&manifest)?;
@@ -7047,7 +7078,7 @@ pub(crate) fn evidence_sources(dir: &Path) -> Result<Vec<PathBuf>> {
             &root,
             &doc,
             ALL_DEPENDENCIES,
-            seen.len() == 1,
+            own_root,
             &mut files,
         )?);
         files.push(manifest);
@@ -7056,21 +7087,26 @@ pub(crate) fn evidence_sources(dir: &Path) -> Result<Vec<PathBuf>> {
         cargo_sources(&root, Some(&doc), &mut sources)?;
         // Proof screening reads explicit binaries, so the pin must cover them too. They stay out
         // of `cargo_sources`: a dependency's binary cannot make a built library stale.
+        let mut bins = Vec::new();
         for path in explicit_cargo_targets(&root, Some(&doc), &["bin"]) {
             if path.try_exists()? || path.is_symlink() {
                 // One spelling per file, so the include scan reads each file once.
                 let target = lexical(&path);
                 let same = path.canonicalize().is_ok_and(|real| real == target);
-                sources.push(if same { target } else { path });
+                bins.push(if same { target } else { path });
             }
+        }
+        if own_root {
+            sources.append(&mut bins);
         }
         if dir != root && dir.starts_with(&root) {
             sources.retain(|f| !f.starts_with(dir));
+            bins.retain(|f| !f.starts_with(dir));
         }
         // Only the hand-ported app crate may reach around itself into its repository; a path
         // dependency keeps its own crate as the include boundary.
         let allowed = app_include_root(&root).unwrap_or_else(|| root.clone());
-        collect_includes_within(&root, &allowed, sources, &mut files, &mut remaining)?;
+        collect_includes_within(&root, &allowed, sources, bins, &mut files, &mut remaining)?;
     }
     Ok(files)
 }
@@ -13550,6 +13586,256 @@ mod guard_tests {
                 && runtime.detail.contains("is stale"),
             "{runtime:?}"
         );
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    fn add_excluded_binary(lib: &Path, source: &str) -> PathBuf {
+        let manifest = lib.join("Cargo.toml");
+        let mut cargo = std::fs::read_to_string(&manifest).unwrap();
+        cargo.push_str("[[bin]]\nname = \"tool\"\npath = \"node_modules/tool.rs\"\n");
+        std::fs::write(manifest, cargo).unwrap();
+        std::fs::create_dir(lib.join("node_modules")).unwrap();
+        let binary = lib.join("node_modules/tool.rs");
+        std::fs::write(&binary, source).unwrap();
+        binary.canonicalize().unwrap()
+    }
+
+    #[test]
+    fn a_dependency_binary_with_an_outside_include_cannot_block_a_receipt() {
+        let (repo, krate, lib, _) = bridge_over_library("guard-receipt-unproved-bin");
+        std::fs::write(lib.join("src/lib.rs"), "pub fn frame() {}\n").unwrap();
+        std::fs::write(repo.join("fixture.txt"), "workspace fixture").unwrap();
+        let binary = add_excluded_binary(
+            &lib,
+            "fn main() { let _ = include_str!(\"../../../../fixture.txt\"); }\n",
+        );
+
+        let before = crate::state::gate_source_id(&krate, true).unwrap();
+        assert!(crate::state::gate_source_id(&lib, true).is_err());
+        std::fs::write(repo.join("fixture.txt"), "updated workspace fixture").unwrap();
+        let after = crate::state::gate_source_id(&krate, true).unwrap();
+        assert_ne!(after, before);
+        std::fs::write(binary, "fn main() {}\n").unwrap();
+        assert_ne!(crate::state::gate_source_id(&krate, true).unwrap(), after);
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn a_receipt_covers_outside_includes_in_a_binary_used_as_a_module() {
+        let (repo, krate, lib, _) = bridge_over_library("guard-receipt-bin-module");
+        std::fs::write(
+            lib.join("src/lib.rs"),
+            "#[path = \"../node_modules/tool.rs\"] mod tool;\npub use tool::frame;\n",
+        )
+        .unwrap();
+        add_excluded_binary(
+            &lib,
+            "pub fn frame() -> &'static str { include_str!(\"../../../../fixture.txt\") }\n\
+             fn main() {}\n",
+        );
+        let fixture = repo.join("fixture.txt");
+        std::fs::write(&fixture, "first").unwrap();
+        let before = crate::state::gate_source_id(&krate, true).unwrap();
+        std::fs::write(fixture, "second").unwrap();
+        assert_ne!(crate::state::gate_source_id(&krate, true).unwrap(), before);
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_receipt_follows_a_linked_include_in_a_dependency_binary() {
+        let (repo, krate, original_lib, _) = bridge_over_library("guard-receipt-bin-link");
+        // Exercise relative fingerprint paths by putting the dependency under the port.
+        let lib = krate.join("dep");
+        std::fs::rename(original_lib, &lib).unwrap();
+        let manifest = krate.join("Cargo.toml");
+        let cargo = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(manifest, cargo.replace("../core/lib", "dep")).unwrap();
+        std::fs::write(lib.join("src/lib.rs"), "pub fn frame() {}\n").unwrap();
+        let binary =
+            add_excluded_binary(&lib, "fn main() { let _ = include_str!(\"tool.txt\"); }\n");
+        let target = repo.join("tool.txt");
+        std::os::unix::fs::symlink(&target, binary.with_file_name("tool.txt")).unwrap();
+        let dangling = crate::state::gate_source_id(&krate, true).unwrap();
+
+        std::fs::write(&target, "one").unwrap();
+        let present = crate::state::gate_source_id(&krate, true).unwrap();
+        assert_ne!(present, dangling);
+
+        std::fs::write(&target, "two").unwrap();
+        assert_ne!(crate::state::gate_source_id(&krate, true).unwrap(), present);
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn a_dependency_binary_cannot_include_outside_code() {
+        let (repo, krate, lib, _) = bridge_over_library("guard-receipt-bin-outside-code");
+        std::fs::write(
+            lib.join("src/lib.rs"),
+            "#[path = \"../node_modules/tool.rs\"] mod tool;\npub use tool::frame;\n",
+        )
+        .unwrap();
+        let binary = add_excluded_binary(&lib, "include!(\"inner.rs\");\nfn main() {}\n");
+        std::fs::write(repo.join("fixture.txt"), "one").unwrap();
+        // Code inside the crate is followed, and its outside data is covered.
+        let inner = binary.with_file_name("inner.rs");
+        let text = "pub fn frame() -> &'static str { include_str!(\"../../../../fixture.txt\") }\n";
+        std::fs::write(&inner, text).unwrap();
+        let before = crate::state::gate_source_id(&krate, true).unwrap();
+        std::fs::write(repo.join("fixture.txt"), "two").unwrap();
+        assert_ne!(crate::state::gate_source_id(&krate, true).unwrap(), before);
+
+        // Outside code could declare modules the scan does not read.
+        std::fs::write(repo.join("outside.rs"), "mod leaf;\n").unwrap();
+        std::fs::write(inner, "include!(\"../../../../outside.rs\");\n").unwrap();
+        let err = evidence_sources(&krate).unwrap_err();
+        assert!(
+            err.to_string().contains("Rust include outside the crate"),
+            "{err}"
+        );
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn a_receipt_tracks_a_missing_outside_include_in_a_dependency_binary() {
+        let (repo, krate, lib, _) = bridge_over_library("guard-receipt-bin-missing");
+        std::fs::write(lib.join("src/lib.rs"), "pub fn frame() {}\n").unwrap();
+        add_excluded_binary(
+            &lib,
+            "fn main() { let _ = include_str!(\"../../../../fixture.txt\"); }\n",
+        );
+        let fixture = repo.join("fixture.txt");
+        let absent = crate::state::gate_source_id(&krate, true).unwrap();
+        std::fs::write(&fixture, "").unwrap();
+        assert_ne!(crate::state::gate_source_id(&krate, true).unwrap(), absent);
+
+        std::fs::remove_file(&fixture).unwrap();
+        std::fs::create_dir(fixture).unwrap();
+        assert!(evidence_sources(&krate).is_err());
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn an_ordinary_dependency_source_stays_strict_when_included_by_a_binary() {
+        let (repo, krate, lib, _) = bridge_over_library("guard-receipt-bin-shared-source");
+        std::fs::write(
+            lib.join("src/lib.rs"),
+            "pub fn frame() -> &'static str { include_str!(\"../../../../fixture.txt\") }\n",
+        )
+        .unwrap();
+        std::fs::write(repo.join("fixture.txt"), "workspace fixture").unwrap();
+        let check = || {
+            let err = crate::state::gate_source_id(&krate, true).unwrap_err();
+            assert!(
+                err.to_string().contains("Rust include outside the crate"),
+                "{err}"
+            );
+        };
+        check();
+        add_excluded_binary(&lib, "include!(\"../src/lib.rs\");\nfn main() {}\n");
+        check();
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn a_dependency_binary_must_pass_the_fragment_and_macro_checks() {
+        let (repo, krate, lib, _) = bridge_over_library("guard-receipt-bin-invalid");
+        std::fs::write(lib.join("src/lib.rs"), "pub fn frame() {}\n").unwrap();
+        let bin = add_excluded_binary(&lib, "fn main() { include!(\n");
+        let err = evidence_sources(&krate).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("cannot inspect Rust include paths"),
+            "{err}"
+        );
+        std::fs::write(
+            bin,
+            "macro_rules! fixture { () => { include_str!(\"tool.txt\") }; }\nfn main() {}\n",
+        )
+        .unwrap();
+        let err = evidence_sources(&krate).unwrap_err();
+        assert!(
+            err.to_string().contains("literal include in macro_rules!"),
+            "{err}"
+        );
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn a_dependency_binary_can_mark_a_walked_rust_file_as_data() {
+        let (repo, krate, lib, _) = bridge_over_library("guard-receipt-bin-data");
+        std::fs::write(lib.join("src/lib.rs"), "pub fn frame() {}\n").unwrap();
+        let data = lib.join("tests/fixtures/data.rs");
+        std::fs::create_dir_all(data.parent().unwrap()).unwrap();
+        std::fs::write(&data, b"\xff include").unwrap();
+        add_excluded_binary(
+            &lib,
+            "fn main() { let _ = include_bytes!(\"../tests/fixtures/data.rs\"); }\n",
+        );
+
+        let evidence = evidence_sources(&krate).unwrap();
+        assert!(
+            evidence.contains(&data.canonicalize().unwrap()),
+            "{evidence:?}"
+        );
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn dependency_binaries_share_the_include_limit() {
+        let (repo, krate, lib, _) = bridge_over_library("guard-receipt-bin-limit");
+        std::fs::write(lib.join("src/lib.rs"), "pub fn frame() {}\n").unwrap();
+        let include = "include_str!(\"tool.txt\");";
+        let half = include.repeat(MAX_LITERAL_INCLUDES / 2);
+        let binary = add_excluded_binary(&lib, &format!("fn main() {{ {half} }}\n"));
+        std::fs::write(binary.with_file_name("tool.txt"), "data").unwrap();
+        let other = binary.with_file_name("other.rs");
+        let manifest = lib.join("Cargo.toml");
+        let mut cargo = std::fs::read_to_string(&manifest).unwrap();
+        cargo.push_str("[[bin]]\nname = \"other\"\npath = \"node_modules/other.rs\"\n");
+        std::fs::write(manifest, cargo).unwrap();
+
+        std::fs::write(&other, format!("fn main() {{ {half} }}\n")).unwrap();
+        crate::state::gate_source_id(&krate, true).unwrap();
+        std::fs::write(&other, format!("fn main() {{ {half} {include} }}\n")).unwrap();
+        assert!(crate::state::gate_source_id(&krate, true).is_err());
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn a_receipt_covers_what_a_gated_dependency_binary_includes() {
+        let (repo, krate, lib, m) = dependency_that_needs_proof("guard-receipt-gated-bin");
+        let binary =
+            add_excluded_binary(&lib, "fn main() { let _ = include_str!(\"tool.txt\"); }\n");
+        let data = binary.with_file_name("tool.txt");
+        std::fs::write(&data, "one").unwrap();
+        mark_dependency_gated(&lib, &m);
+        let size = size_check(&krate, &m, &mut Vec::new()).unwrap();
+        assert!(size.passed, "{size:?}");
+        let before = crate::state::gate_source_id(&krate, true).unwrap();
+
+        // The dependency's own receipt is stale now, so the port's must be too.
+        std::fs::write(data, "two").unwrap();
+        let size = size_check(&krate, &m, &mut Vec::new()).unwrap();
+        assert!(!size.passed, "{size:?}");
+        assert_ne!(crate::state::gate_source_id(&krate, true).unwrap(), before);
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn a_receipt_covers_an_explicit_binary_of_a_proved_dependency() {
+        let (repo, krate, lib, mut m) = dependency_that_needs_proof("guard-receipt-proved-bin");
+        let binary = add_excluded_binary(&lib, "fn main() {}\n");
+        prove_dependency(&mut m, &lib);
+        std::fs::write(
+            krate.join(crate::bridge::MANIFEST),
+            serde_json::to_vec(&m).unwrap(),
+        )
+        .unwrap();
+
+        let before = crate::state::gate_source_id(&krate, true).unwrap();
+        std::fs::write(binary, "fn main() { let _ = 1; }\n").unwrap();
+        assert_ne!(crate::state::gate_source_id(&krate, true).unwrap(), before);
         std::fs::remove_dir_all(repo).unwrap();
     }
 
