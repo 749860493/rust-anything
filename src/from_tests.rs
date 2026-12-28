@@ -1707,6 +1707,7 @@ mod tests {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         (root.join("lib.ts"), manifest)
     }
@@ -2076,6 +2077,7 @@ mod tests {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let crate_dir = root.join("port");
         save_manifest(&crate_dir, &m);
@@ -2194,6 +2196,7 @@ mod tests {
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let crate_dir = root.join("port");
         save_manifest(&crate_dir, &m);
@@ -2261,6 +2264,7 @@ echo({'$set': {'b': 2}})
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let crate_dir = root.join("port");
         save_manifest(&crate_dir, &m);
@@ -2334,6 +2338,7 @@ echo({'$set': {'b': 2}})
             no_messages: false,
             end_state: None,
             domain: Default::default(),
+            proved_dependencies: Vec::new(),
         };
         let crate_dir = root.join("port");
         save_manifest(&crate_dir, &m);
@@ -2425,6 +2430,7 @@ echo({'$set': {'b': 2}})
                 no_messages: false,
                 end_state: None,
                 domain: Default::default(),
+                proved_dependencies: Vec::new(),
             };
             let crate_dir = root.join("port");
             save_manifest(&crate_dir, &m);
