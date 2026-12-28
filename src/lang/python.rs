@@ -119,6 +119,17 @@ pub fn discover(root: &Path) -> Result<Workspace> {
     Ok(Workspace { packages, files })
 }
 
+/// Files of a `requirements/` folder that name what the app runs with.
+const RUNTIME_REQUIREMENTS: [&str; 7] = [
+    "base",
+    "common",
+    "default",
+    "main",
+    "prod",
+    "production",
+    "requirements",
+];
+
 fn read_package(root: &Path, dir: &str) -> Package {
     let join = |name: &str| {
         if dir.is_empty() {
@@ -211,12 +222,17 @@ fn read_package(root: &Path, dir: &str) -> Package {
         deps.extend(pipfile_packages(&text));
     }
     let root_canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    requirements_from(
-        &root_canon,
-        &root.join(join("requirements.txt")),
-        &mut deps,
-        &mut BTreeSet::new(),
-    );
+    let mut seen = BTreeSet::new();
+    let requirements = root.join(join("requirements.txt"));
+    requirements_from(&root_canon, &requirements, &mut deps, &mut seen);
+    if !requirements.is_file() {
+        // `requirements/base.txt` and `requirements/production.txt`; `local.txt`, `dev.txt` and
+        // `test.txt` hold tools.
+        for name in RUNTIME_REQUIREMENTS {
+            let file = root.join(join(&format!("requirements/{name}.txt")));
+            requirements_from(&root_canon, &file, &mut deps, &mut seen);
+        }
+    }
     let mut unique_deps = Vec::with_capacity(deps.len());
     for dep in deps {
         if !unique_deps.contains(&dep) {
@@ -8375,6 +8391,26 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
                 "{files} imports of unknown libraries scanned {n} paths of {files}"
             );
         }
+    }
+
+    #[test]
+    fn a_requirements_folder_names_the_runtime_packages() {
+        let root = std::env::temp_dir().join(format!("ra-py-req-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("requirements")).unwrap();
+        for (name, text) in [
+            ("base", "django==5.0\nredis\n"),
+            ("production", "-r base.txt\ngunicorn\n"),
+            ("local", "-r base.txt\npytest\n"),
+        ] {
+            std::fs::write(root.join(format!("requirements/{name}.txt")), text).unwrap();
+        }
+        let deps = || discover(&root).unwrap().packages[0].deps.clone();
+        assert_eq!(deps(), ["django", "redis", "gunicorn"]);
+
+        std::fs::write(root.join("requirements.txt"), "flask\n").unwrap();
+        assert_eq!(deps(), ["flask"]);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
