@@ -40,6 +40,10 @@ pub fn named_children<'t>(node: Node<'t>) -> Vec<Node<'t>> {
     node.named_children(&mut cursor).collect()
 }
 
+pub fn is_comment(node: Node) -> bool {
+    matches!(node.kind(), "comment" | "documentation_comment")
+}
+
 /// The text of `node` with every `comment` inside it replaced by a space, so a parameter list
 /// copied into generated source cannot carry a `//` or `#` that swallows what follows. A comment
 /// can sit deeper than the list itself (`int /* note */ $v` puts it inside the parameter), so
@@ -51,7 +55,7 @@ pub fn text_without_comments(node: Node, source: &str) -> String {
     // in document order, and a comment has no children to visit.
     let mut found = Vec::new();
     walk(node, |c| {
-        if c.kind() == "comment" {
+        if is_comment(c) {
             found.push(c);
         }
     });

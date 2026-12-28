@@ -7,6 +7,7 @@
 - Python: a recorded dataclass that holds a plain `Enum` member replays in `diff`, `batch` and `bench` (#2974, #2975 by @aris1009). A field that holds a class of your own is still refused.
 - Go: `gate` reads the same-module packages a unit imports when its `literals`, `runtime`, `spawns` and `stdlib_copies` checks read the original, as `size` already did (#2934).
 - `setup` and `doctor` support AtomCode: the MCP server in `~/.atomcode/mcp.json` and the skill in `~/.atomcode/skills` (requested in #3048 by @TheoCui-Saulcy). A file that uses `servers`, the older name for `mcpServers`, keeps it. A file with both is left as it is, because AtomCode rejects it.
+- C#: a product as an argument, such as `Math.Round(net * rate, 2)`, no longer counts as a pointer, and methods inside `#if` and `#else` are listed (#2893).
 
 ## 6.4.1 (2026-12-27)
 

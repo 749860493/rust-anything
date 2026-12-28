@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::Result;
-use tree_sitter::Node;
+use tree_sitter::{Node, Tree};
 
 use super::syntax::{self, named_children, text};
 use crate::risks::{Risk, regex_needs_fancy};
@@ -17,6 +17,37 @@ use crate::ts::scan::{FileFacts, Import};
 
 fn language() -> tree_sitter::Language {
     tree_sitter_c_sharp::LANGUAGE.into()
+}
+
+fn parse(source: &str) -> Option<Tree> {
+    if let Some(open) = every_branch(source)
+        && let Some(tree) = syntax::parse(&language(), &open)
+        && !tree.root_node().has_error()
+    {
+        return Some(tree);
+    }
+    syntax::parse(&language(), source)
+}
+
+fn every_branch(source: &str) -> Option<String> {
+    let mut has_else = false;
+    let mut open = String::with_capacity(source.len());
+    for line in source.split_inclusive(['\r', '\n']) {
+        let word = line.trim_start().strip_prefix('#').and_then(|rest| {
+            rest.trim_start()
+                .split(|c: char| !c.is_ascii_alphabetic())
+                .next()
+        });
+        if matches!(word, Some("if" | "elif" | "else" | "endif")) {
+            has_else |= matches!(word, Some("elif" | "else"));
+            let directive = line.trim_end_matches(['\r', '\n']);
+            open.push_str(&" ".repeat(directive.len()));
+            open.push_str(&line[directive.len()..]);
+        } else {
+            open.push_str(line);
+        }
+    }
+    has_else.then_some(open)
 }
 
 pub(crate) const SKIP_DIRS: &[&str] = &[
@@ -601,7 +632,7 @@ pub fn scan(source: &str) -> FileFacts {
         loc: syntax::loc(source, crate::lang::Lang::Csharp),
         ..FileFacts::default()
     };
-    let Some(tree) = syntax::parse(&language(), source) else {
+    let Some(tree) = parse(source) else {
         return facts;
     };
     let root = tree.root_node();
@@ -753,7 +784,7 @@ pub fn scan(source: &str) -> FileFacts {
 
 /// The file's `using` directives as written (`using static`, aliases and `global using` too).
 pub fn using_directives(source: &str) -> Vec<String> {
-    let Some(tree) = syntax::parse(&language(), source) else {
+    let Some(tree) = parse(source) else {
         return Vec::new();
     };
     using_directives_in(tree.root_node(), source)
@@ -1022,7 +1053,7 @@ pub(crate) fn unit_alias_collisions(
             continue;
         };
         // One parse serves the aliases, the directives and the exports of this file.
-        let Some(tree) = syntax::parse(&language(), &source) else {
+        let Some(tree) = parse(&source) else {
             continue;
         };
         let root = tree.root_node();
@@ -1416,7 +1447,7 @@ fn shape_members(node: Node, source: &str) -> Members {
         }
         for p in named_children(*list)
             .into_iter()
-            .filter(|p| p.kind() != "comment")
+            .filter(|p| !syntax::is_comment(*p))
         {
             let ty = p.child_by_field_name("type")?;
             let name = p.child_by_field_name("name")?;
@@ -1431,7 +1462,7 @@ fn shape_members(node: Node, source: &str) -> Members {
                 "constructor_declaration" => {
                     let takes = m
                         .child_by_field_name("parameters")
-                        .is_some_and(|l| named_children(l).iter().any(|p| p.kind() != "comment"));
+                        .is_some_and(|l| named_children(l).iter().any(|p| !syntax::is_comment(*p)));
                     if takes {
                         return None;
                     }
@@ -1522,7 +1553,7 @@ pub fn use_shapes(root: &Path) {
             let Some((source, _)) = crate::analyze::read_source(&root.join(&file.path)) else {
                 continue;
             };
-            if let Some(tree) = syntax::parse(&language(), &source) {
+            if let Some(tree) = parse(&source) {
                 collect_shapes(tree.root_node(), &source, &mut shapes);
                 collect_declared_type_names(tree.root_node(), &source, &mut type_names);
             }
@@ -1896,7 +1927,11 @@ fn method_export(method: Node, scope: &ExportScope<'_>, out: &mut Vec<ExportedFn
     let mut signature = Vec::new();
     if let Some(list) = method.child_by_field_name("parameters") {
         for p in named_children(list) {
-            if p.kind() == "comment" {
+            if syntax::is_comment(p) {
+                continue;
+            }
+            if p.kind().starts_with("preproc_") {
+                blocker.get_or_insert_with(|| "has a preprocessor line in its parameters".into());
                 continue;
             }
             if p.kind() != "parameter" {
@@ -1931,7 +1966,7 @@ fn method_export(method: Node, scope: &ExportScope<'_>, out: &mut Vec<ExportedFn
                 .map_or(usize::MAX, |n| n.end_byte());
             let default_node = named_children(p)
                 .into_iter()
-                .find(|c| c.start_byte() >= after && c.kind() != "comment");
+                .find(|c| c.start_byte() >= after && !syntax::is_comment(*c));
             if let Some(d) = default_node.filter(|d| !literal_default(*d)) {
                 // The wrapper is another class, so a name the default reads is not in scope there.
                 let d = text(d, source).trim();
@@ -2318,15 +2353,23 @@ fn collect(
     project_alias_collisions: &std::collections::HashSet<String>,
     out: &mut Vec<ExportedFn>,
 ) {
-    let mut namespace = namespace.to_string();
     let mut active_aliases = file_aliases.to_vec();
     let mut active_project_alias_collisions = project_alias_collisions.clone();
     for child in named_children(node) {
         match child.kind() {
             "file_scoped_namespace_declaration" => {
-                namespace = child
+                let name = child
                     .child_by_field_name("name")
-                    .map_or(String::new(), |n| text(n, source).to_string());
+                    .map_or("", |n| text(n, source));
+                collect(
+                    child,
+                    name,
+                    path,
+                    source,
+                    &active_aliases,
+                    &active_project_alias_collisions,
+                    out,
+                );
             }
             "namespace_declaration" => {
                 let name = child
@@ -2450,7 +2493,7 @@ pub fn exports_with_alias_collisions(
     if !path.ends_with(".cs") {
         return Vec::new();
     }
-    let Some(tree) = syntax::parse(&language(), source) else {
+    let Some(tree) = parse(source) else {
         return Vec::new();
     };
     exports_in(path, tree.root_node(), source, unit_alias_collisions)
@@ -3978,6 +4021,75 @@ mod tests {
             .map(|p| (p.name.as_str(), p.ts_type.as_str()))
             .collect();
         assert_eq!(params, [("v", "int"), ("lo", "int"), ("hi", "int")]);
+    }
+
+    #[test]
+    fn a_documentation_comment_inside_the_parameter_list_is_not_a_parameter() {
+        let src = "namespace Demo;\npublic static class Calc\n{\n    public static int Pad(\n        /// <summary>width</summary>\n        int n) => n;\n}\n";
+        let fns = exports("src/Calc.cs", src);
+        assert_eq!(fns.len(), 1, "{fns:?}");
+        assert_eq!(fns[0].blocker, None);
+        assert_eq!(fns[0].params.len(), 1, "{fns:?}");
+    }
+
+    #[test]
+    fn a_product_as_an_argument_is_not_a_pointer() {
+        let facts = scan(
+            "public static class Money\n{\n    public static decimal Tax(decimal net) => Math.Round(net * Rate, 2);\n}\n",
+        );
+        assert!(!facts.risks.contains_key(&Risk::Pointers), "{facts:?}");
+        assert_eq!(facts.risks[&Risk::IntegerSemantics], [3]);
+    }
+
+    #[test]
+    fn code_in_every_branch_of_an_if_directive_is_read() {
+        let src = "using System;\n#if NET8_0\nusing Shop.Fast;\n#elif NET6_0\nusing Shop.Middle;\n#else // é\nusing Shop.Slow;\n#endif\n\
+                   namespace Demo;\npublic static class Calc\n{\n\
+                   #if NET8_0\n    public static int Fast(int n) => n / 2;\n    public static int Both(int n) => n;\n\
+                   # else\n    public static int Slow(int n) => n / 3;\n    public static int Both(int n, int m) => n;\n\
+                   #endif\n    public static int Last(int n) => n;\n}\n";
+        let facts = scan(src);
+        assert_eq!(facts.parse_errors, 0);
+        let imports: Vec<&str> = facts.imports.iter().map(|i| i.specifier.as_str()).collect();
+        assert_eq!(imports, ["System", "Shop.Fast", "Shop.Middle", "Shop.Slow"]);
+        assert_eq!(facts.risks[&Risk::DivisionSemantics], [13, 16]);
+        let fns = exports("src/Calc.cs", src);
+        let blocked: Vec<(&str, bool)> = fns
+            .iter()
+            .map(|f| (f.name.as_str(), f.blocker.is_some()))
+            .collect();
+        assert_eq!(
+            blocked,
+            [
+                ("Fast", false),
+                ("Both", true),
+                ("Slow", false),
+                ("Both", true),
+                ("Last", false)
+            ]
+        );
+    }
+
+    #[test]
+    fn branches_that_do_not_fit_together_leave_the_first_one() {
+        let src = "namespace Demo;\npublic static class Calc\n{\n\
+                   #if NET8_0\n    public static int Size(string text)\n#else\n    public static int Size(object text)\n#endif\n    { return 1; }\n\
+                   public static int Pad(\n#if NET8_0\n        int n\n#else\n        string n\n#endif\n        ) => 1;\n\
+                   public static int Next(int n) => n;\n}\n";
+        assert_eq!(scan(src).parse_errors, 0);
+        let fns = exports("src/Calc.cs", src);
+        let found: Vec<(&str, Option<&str>)> = fns
+            .iter()
+            .map(|f| (f.name.as_str(), f.blocker.as_deref()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("Size", None),
+                ("Pad", Some("has a preprocessor line in its parameters")),
+                ("Next", None)
+            ]
+        );
     }
 
     #[test]
