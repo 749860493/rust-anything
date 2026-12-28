@@ -14,7 +14,7 @@ use crate::report::count;
 
 const LIMITS: &str = "This is a test result, not a proof. Other inputs may differ.";
 const NAMED: usize = 3;
-const COMPARISONS: [&str; 3] = ["behavior", "batch", "held-out"];
+const COMPARISONS: [&str; 4] = ["behavior", "batch", "canary", "held-out"];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -265,9 +265,9 @@ fn replayed(outcome: &GateOutcome) -> bool {
 }
 
 fn answer(outcome: &GateOutcome) -> Answer {
-    if compared(outcome).any(|c| c.outcome() == Outcome::Failed) {
+    if compared(outcome).any(|c| c.id() != "canary" && c.outcome() == Outcome::Failed) {
         Answer::Differs
-    } else if !outcome.passed {
+    } else if compared(outcome).any(|c| c.outcome() == Outcome::Failed) || !outcome.passed {
         Answer::NotReady
     } else if replayed(outcome) && !outcome.moved {
         Answer::Matches
@@ -921,6 +921,33 @@ mod tests {
         assert!(
             shown.contains("The port differs in 1 listed difference"),
             "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_failed_canary_is_not_ready_not_a_difference() {
+        let canary = Check::new(
+            "canary",
+            false,
+            "1 of 8 recorded calls with a changed expected answer came back as matching".into(),
+        )
+        .with_claim(Claim::tested(
+            "canary",
+            Against::Original,
+            false,
+            "the replay with 8 changed answers",
+        ));
+        let outcome = settled(vec![replay(200, 0), canary], Some((200, 200)));
+        assert_eq!(outcome.answer, Answer::NotReady, "{}", outcome.say);
+        assert!(
+            outcome.say.starts_with("Not ready.") && outcome.say.contains("a check failed"),
+            "{}",
+            outcome.say
+        );
+        assert!(
+            !outcome.say.starts_with("Differs from the original."),
+            "{}",
+            outcome.say
         );
     }
 
