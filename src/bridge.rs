@@ -226,7 +226,8 @@ pub struct Manifest {
 pub struct ProvedDependency {
     /// The Cargo dependency name, including a renamed dependency's local name.
     pub name: String,
-    /// The test, golden file, or other reviewable evidence that proves this dependency.
+    /// The test of the port that proves this dependency, `tests/<file>.rs::<test>`: `gate` runs it
+    /// with the port's other tests.
     pub evidence: String,
     /// The complete dependency input fingerprint the evidence proved.
     #[serde(default, skip_serializing_if = "Option::is_none")]

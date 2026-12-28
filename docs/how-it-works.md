@@ -728,7 +728,8 @@ checks for each of these.
   code it has now (its `.rust-anything/last-gate.json`) is named as gated, with when its gate
   passed and on how many cases; it is still read like the port, so a table of this port's results
   fails there too, but `size` leaves it out. Edit it and it is counted again until its own gate
-  passes.
+  passes. A path dependency that cannot be a rust-anything crate, such as a core that several ports
+  share, can be [proved by a test](#a-dependency-proved-by-a-test) of the port instead.
 - **`accepted diffs`**. Review new or changed entries in `known-diffs.jsonl` and pass
   `--accept-known-diffs <N>` with the number the gate prints. Replacing a result, changing
   the input or switching to a `when` rule counts as a new entry even if you deleted another
@@ -863,7 +864,8 @@ Some flags make a green result weaker than an exact match. None is silent: the f
 `comparison: exact` or `comparison loosened:` with the float tolerance, ignored key order, the
 number of known differences, the number of known failures and the number of inputs `record` left
 out. A smaller recording and
-`enable --force` are named in the `recording` check and the audit log instead.
+`enable --force` are named in the `recording` check and the audit log instead, and a dependency
+proved by a test in a `note:` line, the audit log and the checks that leave something of it out.
 
 Error messages are compared only for a unit recorded with `record --messages` (saved in
 `rust-anything.json` and in `recorded-from.json`, which fails the recording if it is turned off
@@ -897,6 +899,7 @@ error is compared as its `Type: message` text.
 | Few recorded cases | `go --min-cases N` (default 20 cases where the original did not throw) | A thin recording proves little |
 | No held-out inputs | `gate --held-out-cases 0` | A port that matches only the recorded cases passes |
 | A larger port | `obligations size` writes a `[[size]]` decision and its ADR | A port that re-implements what a crate provides, or handles cases one by one, passes `size` |
+| A dependency proved by a test | `proved_dependencies` in `rust-anything.json` | A table of recorded answers in that crate passes `literals`, and a test that asserts little proves little |
 
 ### A larger port by decision
 
@@ -960,6 +963,36 @@ missing or does not name the unit, a `max` of 3 or less, or an unknown key makes
 the fault, for a port over 3x. The last entry for a unit counts. The decision still belongs to the
 user: the skill and TASK.md tell a porting agent to ask, never to run the command or write the entry
 on its own. One decision covers one crate: a second crate that names the same unit is counted.
+
+### A dependency proved by a test
+
+A port can take a crate by path that cannot be bridged itself, such as a core that several ports
+share. `size` and `literals` read it like the port and can fail on it. Write a test of the port that
+compares the crate with something the original produced, such as its golden files, and name that test
+in the port's `rust-anything.json`:
+
+```json
+"proved_dependencies": [
+  {
+    "name": "core-lib",
+    "evidence": "tests/core_lib_matches_go.rs::matches_golden_output",
+    "source_id": "<the id gate prints>"
+  }
+]
+```
+
+`name` is the dependency's name in `Cargo.toml`. `evidence` is a test in the port's own `tests/`, which
+`gate` runs with `cargo test`: it may not be ignored, expect a panic or sit behind a `cfg`, and needs
+an assertion in its own body. `source_id` ties the proof to the crate's code: leave it out, and the
+`runtime` line of `gate` prints the current one. When the crate changes, the proof no longer counts
+until you check the test again and pin the new id.
+
+`gate` then leaves the crate out of `size` and does not count the recorded values written in it. It
+still fails when the crate starts a program, loads a library, includes the original or reads the
+recording. The proof counts only in the port that names it: a crate whose own gate passed with one is
+counted again in a port that uses that crate. `gate` runs the test but cannot judge it, so the
+decision belongs to the user, and with `gate --base <ref>` a new or changed entry waits for
+`--accept-trust-changes`.
 
 ## Does the checking work?
 

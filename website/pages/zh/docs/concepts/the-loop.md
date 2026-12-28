@@ -366,7 +366,7 @@ Cargo 只用包名来命名 crate 的库，所以两个同名的 crate 在共用
 - **`spawns`**：移植版自己的文件（不含绑定代码，也不含它的 `#[cfg(test)]` 代码）不启动其他程序：没有 `std::process::Command` 或 `Command::new`，没有异步进程 crate（`tokio::process`、`async_process`），没有 shell 辅助库（`duct`、`xshell`、`cmd_lib`），也没有 libc 的 `system`、`fork` 或 `exec`。如果移植版在每次调用时都用 `node` 或 `python3` 运行原实现，它会通过每一条录制用例，所以 `diff` 看不出来。如果原实现本身就会启动进程（例如一个运行 `git` 的函数），请在那一行标上 `// SPAWNS: <why>`；只有原实现的源码也启动进程（`child_process`、`subprocess`、`os/exec`、`ProcessBuilder` 等）时，这个标记才算数，所以它不能为纯函数的移植版开脱。无论有没有标记，`runtime` 都会拒绝 `Command::new` 和 `std::process::Command`，所以这个标记只对 `spawns` 单独查找的内容有意义。这项检查读取移植版及其路径依赖的 Rust 代码；来自注册表或 git 的 crate 仍然可能启动程序，所以请读一遍它的 `Cargo.toml`。
 - **`tests`**：每次 `gate` 通过时，crate 的 `#[test]` 函数、断言和 `#[ignore]`（在 `src/` 和 `tests/` 中）都会保存到 `.rust-anything/tests.json`。如果测试或断言变少，或者忽略的测试变多，下一次运行就会失败。如果这是有意的改动，请删除该文件，并运行 `gate --accept-missing-baseline "<reason>"`：否则，这个文件夹里的上一次门禁明明通过了，基线却不见了，`tests baseline` 检查就会失败。写明的原因会记入结论和审计日志。
 - **`recording`**：`record` 会在 `recorded-from.json` 中保存 `cases.jsonl` 的行数和这些行的哈希，以及它生成了多少个输入、有多少个未能录制。录制的行被编辑或删除就会失败；在它们之后追加的用例（`fuzz --keep`）没有问题。`recorded-from.json` 缺失或无法读取同样会失败，所以删除它并不能关掉这些检查；只有清单（manifest）中写明 `"legacy_recording": true` 时才会跳过，而且结论会说明这一点。不只是 `gate`，`diff`、`enable`、`report`、`go` 和 `map --check` 也会运行同一项检查。
-- **`runtime`**：移植版不得启动进程（`Command::new`），不得在运行时加载库或内嵌原实现，不得包含 crate 之外的文件或录制文件，也不得使用 `build.rs`：否则，它就可以靠运行原实现来答出录制用例。扫描会读取 crate 的每个 `.rs` 文件，包括隐藏文件夹和 `lib.rs`；每个路径依赖，连同这些依赖自己的路径依赖，也都视为移植版的一部分（只看 `[dependencies]`；dev-dependency 不会链接进实际运行的移植版）：除 `tests/`、`benches/` 和 `examples/` 之外的每个 `.rs` 文件，以及它的 `Cargo.toml` 和 `build.rs`，都适用同样的规则。详细信息会列出每个路径依赖和从中读取的文件；超过 20 个就会失败，因为其余的不会读取。路径依赖中的 `include_str!` 和 `#[path]`，会像 rustc 那样从写出它们的文件开始查找，可以指向该依赖自己的 crate 中的任何位置，除非那个 crate 里包含桥接出来的 crate 或原实现单元；但它绝不能包含录制结果，也不能包含用原实现的语言编写的文件。如果某个路径依赖本身就是一个 rust-anything crate，而且它最近一次 `gate` 是在它现在的代码上通过的（见它的 `.rust-anything/last-gate.json`），就会注明它已通过门禁，以及门禁在什么时候、在多少条用例上通过；它仍然会像移植版一样被读取，所以把这个移植版的结果表放在那里同样会失败，只是 `size` 不会计入它。一旦编辑过它，就会重新计入，直到它自己的门禁通过。
+- **`runtime`**：移植版不得启动进程（`Command::new`），不得在运行时加载库或内嵌原实现，不得包含 crate 之外的文件或录制文件，也不得使用 `build.rs`：否则，它就可以靠运行原实现来答出录制用例。扫描会读取 crate 的每个 `.rs` 文件，包括隐藏文件夹和 `lib.rs`；每个路径依赖，连同这些依赖自己的路径依赖，也都视为移植版的一部分（只看 `[dependencies]`；dev-dependency 不会链接进实际运行的移植版）：除 `tests/`、`benches/` 和 `examples/` 之外的每个 `.rs` 文件，以及它的 `Cargo.toml` 和 `build.rs`，都适用同样的规则。详细信息会列出每个路径依赖和从中读取的文件；超过 20 个就会失败，因为其余的不会读取。路径依赖中的 `include_str!` 和 `#[path]`，会像 rustc 那样从写出它们的文件开始查找，可以指向该依赖自己的 crate 中的任何位置，除非那个 crate 里包含桥接出来的 crate 或原实现单元；但它绝不能包含录制结果，也不能包含用原实现的语言编写的文件。如果某个路径依赖本身就是一个 rust-anything crate，而且它最近一次 `gate` 是在它现在的代码上通过的（见它的 `.rust-anything/last-gate.json`），就会注明它已通过门禁，以及门禁在什么时候、在多少条用例上通过；它仍然会像移植版一样被读取，所以把这个移植版的结果表放在那里同样会失败，只是 `size` 不会计入它。一旦编辑过它，就会重新计入，直到它自己的门禁通过。如果路径依赖不可能是 rust-anything crate，例如几个移植版共用的核心库，可以改由移植版的[一个测试来证明](#a-dependency-proved-by-a-test)。
 - **`accepted diffs`**。请审查 `known-diffs.jsonl` 中新增或有改动的条目，并传入 `--accept-known-diffs <N>`，其中的数字由门禁打印。替换结果、改动输入，或者改用 `when` 规则，都算新条目，即使你同时删除了另一个条目。只是调整行的顺序或编辑原因，则不算。如果例外覆盖的用例超过十分之一，门禁还会检查接受的用例数。批准的数量多于需要，也不能留作以后增加时的额度。对于录制的调用、批处理调用和 held-out 调用，门禁使用同一组经过审查的例外。保存基线之前，它会再次检查两个例外文件。如果获准的例外有变化，请审查之后重新运行 `gate`。基线在 `.rust-anything/tests.json` 中为每条获准的例外保存一个摘要。如果基线来自只保存数量的版本，就需要把已有的条目审查一遍。审查之后，请先用打印出的标志运行 `gate`，再启用移植版。带有 `args` 和 `actual` 的条目只允许那一个输入和结果，嵌套键的顺序也包括在内。批处理检查只对原实现的结果应用浮点容差。`int-beyond-i64` 规则是 Python 专用的。在 JavaScript 中，无论是检查这条规则，还是应用容差，带有 `$int` 或 `$float` 键的对象都只是普通数据。
 - **`known failures`**：crate 中的 `known-failures.txt` 列出移植版目前还不匹配的录制用例，每行一个 `<function> <case>`（其中的 case 就是 `diff --redact` 打印的哈希），所以移植可以一个函数一个函数地落地。列在其中的用例失败时，`diff` 和 `gate` 都会把它计为已知失败，而不是失败。列在其中、现在却通过了的用例会让这项检查失败，并指出该删除哪一行，所以这份清单只会越来越短，已有的进展不会丢失。自上一次通过的门禁以来新增的条目会失败，直到用 `--accept-known-failures <N>` 接受。没有测试基线时（例如全新克隆，或者在 CI 中），列出的每一项都视为新增，检查一律按失败处理；请先审查清单，只有在这些失败是有意保留的情况下，才用 `--accept-known-failures <N>` 传入确切的数量。`diff --write-known-failures` 列出目前失败的每条用例，`diff --prune-known-failures` 删除已经通过、或者已不在录制结果中的用例所在的行。如果有导出项缺失、C 驱动跳过了某条用例，或者有人在回放期间编辑过清单，这两条命令都会保留清单原样并报错。请解决缺失或跳过的用例，或者手动审查这些条目。每次门禁都会打印 `progress`（总数中通过、已知失败和失败的用例各有多少），并连同时间和 commit 追加到 `.rust-anything/progress.jsonl`；`gate --history` 打印最近几次运行的结果，不会运行门禁。
 - `gate-settings.json` 中的 **`budgets`** 为每个点名的函数或类设置预算。`*` 预算适用于没有单独设置预算的函数和类。设置的格式是 `{"budgets": {"slugify": {"max_times_original": 1.5, "max_ms": 0.05}}}`。类的预算使用类名。如果保存的 bench 结果中没有这个类的数据行，gate 会报告这项预算没有计时。gate 把预算与同一移植版本最近一次 `bench` 的结果比较，`bench` 会把它保存在 `.rust-anything/last-bench.json` 中。gate 自己从不运行 `bench`；没有当前版本的测量结果时，它会说明预算没有检查。字段名拼错，或者为该单元没有移植的函数或类设置预算，都会让检查失败。
@@ -377,7 +377,7 @@ Cargo 只用包名来命名 crate 的库，所以两个同名的 crate 在共用
 
 ## 哪些做法会放宽结论 {#what-loosens-a-verdict}
 
-有些标志会让通过的结果弱于精确一致。它们都不会悄悄生效：`diff`、`gate`、`enable`、`report` 和卡片的第一行（以及 `--json` 和 MCP 结果中的 `comparison`）要么是 `comparison: exact`，要么是 `comparison loosened:`，后面列出浮点容差、忽略键的顺序、已知差异的数量、已知失败的数量，以及 `record` 漏掉的输入数量。录制结果变小和 `enable --force` 则分别在 `recording` 检查和审计日志中注明。
+有些标志会让通过的结果弱于精确一致。它们都不会悄悄生效：`diff`、`gate`、`enable`、`report` 和卡片的第一行（以及 `--json` 和 MCP 结果中的 `comparison`）要么是 `comparison: exact`，要么是 `comparison loosened:`，后面列出浮点容差、忽略键的顺序、已知差异的数量、已知失败的数量，以及 `record` 漏掉的输入数量。录制结果变小和 `enable --force` 则分别在 `recording` 检查和审计日志中注明。由测试证明的依赖会在一行 `note:`、审计日志，以及不计入它的各项检查中注明。
 
 只有用 `record --messages` 录制的单元才会比较错误消息（这个设置保存在 `rust-anything.json` 和 `recorded-from.json` 中；如果之后有人手动关掉它，后者会让录制结果无法通过检查）。没有这个设置时，只要录制结果中有错误，`diff` 和 `gate` 的下一行就会写明 `error messages not compared: N recorded errors checked by class only`，`--json` 中的 `comparison` 则带有 `messages` 和 `unchecked_messages`。Go、C 和 Swift 默认比较错误的文本，因为 Go 或 C 的错误没有类，而 Swift 错误的文本就是它的枚举 case，所以它们不会打印这一行。`record --no-messages` 也能关掉这项比较：这时，对于同一条用例，Go 或 C 的错误与移植版返回的任何错误都算一致（Go sentinel 仍然必须是同一个，Rust panic 则永远不算一致），Swift 的错误按类型匹配，那一行会写明 `error text not compared: N recorded errors only have to fail in the port too`。
 
@@ -396,6 +396,7 @@ Cargo 只用包名来命名 crate 的库，所以两个同名的 crate 在共用
 | 录制用例很少 | `go --min-cases N`（默认要求 20 条原实现没有抛出错误的用例） | 单薄的录制结果证明不了多少 |
 | 没有 held-out 输入 | `gate --held-out-cases 0` | 只与录制用例一致的移植版也会通过 |
 | 更大的移植版 | `obligations size` 会写入一条 `[[size]]` 决策及其 ADR | 重新实现 crate 已有功能的移植版，或者逐条应付用例的移植版，也会通过 `size` |
+| 由测试证明的依赖 | `rust-anything.json` 中的 `proved_dependencies` | 即使那个 crate 里写着录制答案的表，也会通过 `literals`；断言很少的测试，能证明的也很少 |
 
 ### 经决定允许更大的移植版 {#a-larger-port-by-decision}
 
@@ -423,6 +424,24 @@ max = 6                  # 原实现行数的倍数，另加 50 行；必须大�
 这五个字段都是必填的：`adr` 是 `DECISIONS.md` 中的 `ADR-NNN` 标题；`date` 是作出决策的日期（`YYYY-MM-DD`）；`reason` 是一行可打印的文本；`unit` 必须与 crate 的 `rust-anything.json` 中的 `unit` 完全相同；`max` 是一个大于 3 的数字。`gate` 会先解析清单（manifest）中的 `root`，再读取 `<root>/rust/obligations-decisions.toml` 和 `<root>/rust/DECISIONS.md`。当 `root` 指向一个源码子目录时，它不会使用 crate 文件夹，也不会向上查找外层的 Git 仓库，所以请把决策文件放在配置好的这个 root 之下。如果 crate 的原实现是它自己 `testdata/` 中的适配器，可以把 `testdata` 设为 root，这时它的条目和 ADR 就放在 `testdata/rust/` 中。
 
 之后，只要不超过 `max`，`gate` 就会让 `size` 通过，并加以说明：详细信息以 `allowed up to 6x by ADR-004: <reason>` 结尾，各项检查上方还有一行 `note:`，写明这条 ADR 和原因。行数超过原实现的 `max` 倍加 50 行的移植版仍然会失败。与 `obligations waive` 一样，读取这个文件时很严格：如果 ADR 缺失或没有写出该单元、`max` 不大于 3，或者有未知的键，超过 3 倍的移植版就会在 `size` 上失败，并指出问题所在。一个单元有多个条目时，以最后一个为准。决定权仍然属于用户：技能和 TASK.md 都要求负责移植的智能体先询问，绝不能自行运行这条命令或写入条目。一条决策只适用于一个 crate：如果另一个 crate 也写着同一个单元，它仍会计入。
+
+### 由测试证明的依赖 {#a-dependency-proved-by-a-test}
+
+移植版可以按路径引用一个本身无法桥接的 crate，例如几个移植版共用的核心库。`size` 和 `literals` 会像读取移植版一样读取它，并可能因此失败。请为移植版写一个测试，把这个 crate 与原实现产生的内容（例如它的 golden 文件）比较，再把这个测试写进移植版的 `rust-anything.json`：
+
+```json
+"proved_dependencies": [
+  {
+    "name": "core-lib",
+    "evidence": "tests/core_lib_matches_go.rs::matches_golden_output",
+    "source_id": "<gate 打印的 id>"
+  }
+]
+```
+
+`name` 是这个依赖在 `Cargo.toml` 中的名字。`evidence` 是移植版自己的 `tests/` 中的一个测试，`gate` 会用 `cargo test` 运行它：它不能标为 ignored，不能预期 panic，不能放在 `cfg` 之后，而且自己的函数体中必须有断言。`source_id` 把证明与这个 crate 的代码绑定：如果没有写，`gate` 的 `runtime` 那一行会打印当前的值。这个 crate 一有改动，证明就不再算数，直到你重新检查这个测试，并写入新的值。
+
+之后，`gate` 的 `size` 不再计入这个 crate，写在其中的录制值也不算数。但如果这个 crate 启动程序、加载库、包含原实现或读取录制结果，检查仍然会失败。证明只对写明它的移植版有效：如果某个 crate 自己的门禁是靠证明通过的，在使用它的移植版中仍会计入。`gate` 会运行这个测试，但无法判断它写得好不好，所以决定权属于用户；使用 `gate --base <ref>` 时，新增或有改动的条目需要 `--accept-trust-changes`。
 
 ## 校验本身可靠吗？
 
