@@ -657,6 +657,42 @@ const JDK_JAVAX: &[&str] = &[
     "xml",
 ];
 
+/// A library the crate table does not know, by the coordinates that declare it:
+/// `org.jsoup.nodes.Document` is in `org.jsoup:jsoup`. A group with several artifacts says nothing
+/// about which one it is.
+pub(super) fn with_coordinates(
+    found: super::Resolution,
+    lang: super::Lang,
+    spec: &str,
+    ws: &Workspace,
+) -> super::Resolution {
+    let name = library_name(spec);
+    let is_unknown = super::lookup(lang, &name).is_none();
+    if !is_unknown || !matches!(&found, super::Resolution::External(n) if *n == name) {
+        return found;
+    }
+
+    let mut declared: Vec<(&str, &String)> = ws
+        .packages
+        .iter()
+        .flat_map(|p| &p.deps)
+        .filter_map(|dep| Some((dep.split_once(':')?.0, dep)))
+        .filter(|(group, _)| {
+            spec.strip_prefix(group)
+                .is_some_and(|rest| group.contains('.') && rest.starts_with('.'))
+        })
+        .collect();
+    let longest = declared.iter().map(|(group, _)| group.len()).max();
+    declared.retain(|(group, _)| Some(group.len()) == longest);
+    declared.sort_unstable();
+    declared.dedup();
+
+    match declared[..] {
+        [(_, dep)] => super::Resolution::External(dep.clone()),
+        _ => found,
+    }
+}
+
 /// Whether an import names a package of the JDK.
 pub(crate) fn is_jdk(spec: &str) -> bool {
     let mut parts = spec.split('.');
@@ -2421,6 +2457,60 @@ public class Totals {
                 .unwrap_or("")
                 .contains("values of any type")
         );
+    }
+
+    #[test]
+    fn an_import_names_the_declared_coordinates_of_its_group() {
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "app".into(),
+                dir: "".into(),
+                src_root: "".into(),
+                deps: [
+                    "androidx.room:room-runtime",
+                    "com.acme.text:slugs",
+                    "org.shop:cart",
+                    "org.shop:order",
+                ]
+                .map(String::from)
+                .to_vec(),
+                dev_deps: Vec::new(),
+                namespaces: Vec::new(),
+            }],
+            files: Vec::new(),
+        };
+        let index = HashMap::new();
+        let dirs = DirIndex::new(&index);
+        for (spec, expected) in [
+            ("com.acme.text.Slug", "com.acme.text:slugs"),
+            ("com.acme.textual.Slug", "com.acme"),
+            // the group has two artifacts
+            ("org.shop.cart.Cart", "org.shop"),
+        ] {
+            let java = resolve(spec, &index, &ws, &dirs);
+            let kotlin = crate::lang::kotlin::resolve(spec, &index, &ws, &dirs);
+            for (lang, found) in [
+                (super::super::Lang::Java, java),
+                (super::super::Lang::Kotlin, kotlin),
+            ] {
+                match with_coordinates(found, lang, spec, &ws) {
+                    crate::lang::Resolution::External(name) => assert_eq!(name, expected),
+                    _ => panic!("{spec}: not external"),
+                }
+            }
+        }
+
+        // the crate table joins this one by itself, but only for Kotlin
+        let spec = "androidx.room.RoomDatabase";
+        let room = |lang| {
+            let found = crate::lang::Resolution::External("androidx.room".into());
+            match with_coordinates(found, lang, spec, &ws) {
+                crate::lang::Resolution::External(name) => name,
+                _ => panic!("{spec}: not external"),
+            }
+        };
+        assert_eq!(room(super::super::Lang::Kotlin), "androidx.room");
+        assert_eq!(room(super::super::Lang::Java), "androidx.room:room-runtime");
     }
 
     #[test]

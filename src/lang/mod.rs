@@ -835,18 +835,14 @@ pub fn resolve_cached<'a>(
         Lang::C => c::resolve(from, spec, index),
         Lang::Go => go::resolve(spec, index, ws),
         Lang::Ruby => ruby::resolve(from, spec, index, ws),
-        Lang::Java => java::resolve(
-            spec,
-            index,
-            ws,
-            cache.java.get_or_init(|| java::DirIndex::new(index)),
-        ),
-        Lang::Kotlin => kotlin::resolve(
-            spec,
-            index,
-            ws,
-            cache.java.get_or_init(|| java::DirIndex::new(index)),
-        ),
+        Lang::Java | Lang::Kotlin => {
+            let dirs = cache.java.get_or_init(|| java::DirIndex::new(index));
+            let found = match lang {
+                Lang::Java => java::resolve(spec, index, ws, dirs),
+                _ => kotlin::resolve(spec, index, ws, dirs),
+            };
+            java::with_coordinates(found, lang, spec, ws)
+        }
         Lang::Php => php::resolve(from, spec, index, ws),
         Lang::Csharp => csharp::resolve(
             spec,
