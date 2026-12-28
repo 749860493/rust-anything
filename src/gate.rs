@@ -593,30 +593,25 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// Ends the sharing when the outermost scope is dropped.
 struct SourceFilesScope {
-    previous: Option<SourceFilesCache>,
-    nested: bool,
+    outermost: bool,
 }
 
 impl Drop for SourceFilesScope {
     fn drop(&mut self) {
-        if !self.nested {
-            SOURCE_FILES_CACHE.replace(self.previous.take());
+        if self.outermost {
+            SOURCE_FILES_CACHE.set(None);
         }
     }
 }
 
 fn source_files_scope() -> SourceFilesScope {
-    if SOURCE_FILES_CACHE.with(|cache| cache.borrow().is_some()) {
-        return SourceFilesScope {
-            previous: None,
-            nested: true,
-        };
+    let outermost = SOURCE_FILES_CACHE.with_borrow(Option::is_none);
+    if outermost {
+        SOURCE_FILES_CACHE.set(Some(HashMap::new()));
     }
-    SourceFilesScope {
-        previous: SOURCE_FILES_CACHE.replace(Some(HashMap::new())),
-        nested: false,
-    }
+    SourceFilesScope { outermost }
 }
 
 fn source_files_key(manifest: &Manifest) -> SourceFilesKey {
