@@ -31,8 +31,8 @@ CLI رایگان و متن‌باز. نسخهٔ اصلی را ضبط کنید، 
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-آیا Rust ارزشش را دارد؟ بازهٔ واقع‌بینانهٔ افزایش سرعت و هزینهٔ توکنی هر طرح، به‌علاوهٔ 52 skill مهاجرت.<br>
-<a href="https://rustanything.ai/pro">دیدن Pro</a>
+آیا Rust برای کد شما ارزشش را دارد؟ بازهٔ واقع‌بینانهٔ افزایش سرعت و هزینهٔ توکنی را پیش از شروع ببینید، به‌علاوهٔ 52 skill مهاجرت. از ماهی 9 دلار.<br>
+<a href="https://rustanything.ai/pro">دیدن Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">ماشین‌حساب رایگان</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>

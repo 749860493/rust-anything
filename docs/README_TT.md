@@ -29,8 +29,8 @@ Rust Anything программаның нәрсә эшләгәнен яза, ш�
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-Rust'ка тора мы? Чынбарлыкка якын тизләнү диапазоны һәм һәр планның token бәясе, өстәвенә 52 күчерү skill'ы.<br>
-<a href="https://rustanything.ai/pro">Pro'ны карагыз</a>
+Кодыгызны Rust'ка күчерергә тора мы? Башлаганчы чынбарлыкка якын тизләнү диапазонын һәм token бәясен белегез, өстәвенә 52 күчерү skill'ы. Аена 9 доллардан.<br>
+<a href="https://rustanything.ai/pro">Pro'ны карагыз</a> · <a href="https://rustanything.ai/pro#speed-budget">Бушлай калькулятор</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>

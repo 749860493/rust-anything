@@ -29,8 +29,8 @@ Free, open source CLI. Original-ஐ record பண்ணுங்க, அதை R
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-Rust-க்கு மாறுவது worth-ஆ? ஒரு realistic speedup range, ஒவ்வொரு plan-ஓட token cost, கூடவே 52 migration skills.<br>
-<a href="https://rustanything.ai/pro">Pro-வைப் பாருங்க</a>
+உங்க code-ஐ Rust-க்கு மாத்துறது worth-ஆ? ஆரம்பிக்கிறதுக்கு முன்னாடியே ஒரு realistic speedup range, token cost, கூடவே 52 migration skills. மாசம் $9-லிருந்து.<br>
+<a href="https://rustanything.ai/pro">Pro-வைப் பாருங்க</a> · <a href="https://rustanything.ai/pro#speed-budget">இலவச calculator</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>

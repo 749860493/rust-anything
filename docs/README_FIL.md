@@ -29,8 +29,8 @@ Ang libre at open source na CLI. I-record ang original, i-replay laban sa Rust, 
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-Sulit ba ang Rust? Makatotohanang saklaw ng pagbilis at ang token cost ng bawat plano, kasama ang 52 migration skill.<br>
-<a href="https://rustanything.ai/pro">Tingnan ang Pro</a>
+Sulit ba ang Rust para sa code mo? Makatotohanang saklaw ng pagbilis at ang token cost bago ka magsimula, kasama ang 52 migration skill. Mula $9 kada buwan.<br>
+<a href="https://rustanything.ai/pro">Tingnan ang Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">Libreng calculator</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>

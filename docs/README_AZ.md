@@ -29,8 +29,8 @@ Pulsuz, açıq mənbəli CLI. Orijinalı qeydə alın, Rust-a qarşı təkrar i�
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-Rust buna dəyərmi? Real sürətlənmə aralığı və hər planın token xərci, üstəlik 52 miqrasiya skill-i.<br>
-<a href="https://rustanything.ai/pro">Pro-ya baxın</a>
+Kodunuz üçün Rust buna dəyərmi? Başlamazdan əvvəl real sürətlənmə aralığını və token xərcini öyrənin, üstəlik 52 miqrasiya skill-i. Ayda 9 dollardan.<br>
+<a href="https://rustanything.ai/pro">Pro-ya baxın</a> · <a href="https://rustanything.ai/pro#speed-budget">Pulsuz kalkulyator</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>

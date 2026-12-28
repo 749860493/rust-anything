@@ -29,8 +29,8 @@ Rust Anything записывает, что делает программа, во
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-Стоит ли переходить на Rust? Реалистичный диапазон ускорения и стоимость каждого плана в токенах, а также 52 навыка для миграции.<br>
-<a href="https://rustanything.ai/pro">Подробнее о Pro</a>
+Стоит ли переносить ваш код на Rust? Реалистичный диапазон ускорения и стоимость в токенах ещё до начала, а также 52 навыка для миграции. От $9 в месяц.<br>
+<a href="https://rustanything.ai/pro">Подробнее о Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">Бесплатный калькулятор</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>

@@ -31,8 +31,8 @@ Rust Anything بىر پروگراممىنىڭ نېمە قىلىدىغانلىق�
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-Rust قا ئەرزىمدۇ؟ رېئال تېزلىنىش دائىرىسى ۋە ھەر بىر پىلاننىڭ token چىقىمى، ئۇنىڭدىن باشقا 52 كۆچۈرۈش skill ى.<br>
-<a href="https://rustanything.ai/pro">Pro نى كۆرۈڭ</a>
+كودىڭىزنى Rust قا كۆچۈرۈشكە ئەرزىمدۇ؟ باشلاشتىن بۇرۇن رېئال تېزلىنىش دائىرىسى ۋە token چىقىمىنى بىلىڭ، ئۇنىڭدىن باشقا 52 كۆچۈرۈش skill ى. ئايلىقى 9 دوللاردىن باشلىنىدۇ.<br>
+<a href="https://rustanything.ai/pro">Pro نى كۆرۈڭ</a> · <a href="https://rustanything.ai/pro#speed-budget">ھەقسىز ھېسابلىغۇچ</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>

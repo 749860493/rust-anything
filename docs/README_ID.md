@@ -29,8 +29,8 @@ CLI gratis dan open source. Rekam versi asli, putar ulang terhadap Rust, periksa
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-Apakah Rust sepadan? Rentang percepatan yang realistis dan biaya token setiap rencana, plus 52 skill migrasi.<br>
-<a href="https://rustanything.ai/pro">Lihat Pro</a>
+Apakah Rust sepadan untuk kode Anda? Rentang percepatan yang realistis dan biaya token sebelum Anda mulai, plus 52 skill migrasi. Mulai $9 per bulan.<br>
+<a href="https://rustanything.ai/pro">Lihat Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">Kalkulator gratis</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>

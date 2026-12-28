@@ -29,8 +29,8 @@ Rust Anything 录制一个程序的行为，把同样的输入在 Rust 上重放
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-值得换成 Rust 吗？给出实际的加速范围和每个方案的 token 成本，另附 52 个迁移 skill。<br>
-<a href="https://rustanything.ai/zh/pro">了解 Pro</a>
+你的代码值得换成 Rust 吗？动手前先看实际的加速范围和 token 成本，另附 52 个迁移 skill。每月 9 美元起。<br>
+<a href="https://rustanything.ai/zh/pro">了解 Pro</a> · <a href="https://rustanything.ai/zh/pro#speed-budget">免费计算器</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>

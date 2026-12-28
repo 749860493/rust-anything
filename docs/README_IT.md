@@ -29,8 +29,8 @@ La CLI gratuita e open source. Registra l'originale, rieseguilo contro Rust, fai
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-Vale la pena passare a Rust? Un intervallo realistico di accelerazione e il costo in token di ogni piano, più 52 skill di migrazione.<br>
-<a href="https://rustanything.ai/pro">Scopri Pro</a>
+Vale la pena passare il tuo codice a Rust? Un intervallo realistico di accelerazione e il costo in token prima di iniziare, più 52 skill di migrazione. Da 9 $ al mese.<br>
+<a href="https://rustanything.ai/pro">Scopri Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">Calcolatore gratuito</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>

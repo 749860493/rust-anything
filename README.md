@@ -30,8 +30,8 @@ The free, open source CLI. Record the original, replay it against Rust, gate the
 <td width="33%" valign="top">
 <img src="docs/assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-Is Rust worth it? A realistic speedup range and the token cost of each plan, plus 52 migration skills.<br>
-<a href="https://rustanything.ai/pro">See Pro</a>
+Is Rust worth it for your code? See a realistic speedup range and the token cost first, plus 52 migration skills. From $9 a month.<br>
+<a href="https://rustanything.ai/pro">See Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">Free calculator</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>

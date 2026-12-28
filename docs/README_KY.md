@@ -29,8 +29,8 @@ Rust Anything программа эмне кыларын жазып алат, о
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-Rust'ка өтүүгө татыйбы? Чыныгы ылдамдоо диапазону жана ар бир пландын token баасы, кошумча 52 көчүрүү skill'и.<br>
-<a href="https://rustanything.ai/pro">Pro'ну көрүү</a>
+Кодуңузду Rust'ка көчүрүүгө татыйбы? Баштоодон мурун чыныгы ылдамдоо диапазонун жана token баасын билиңиз, кошумча 52 көчүрүү skill'и. Айына 9 доллардан.<br>
+<a href="https://rustanything.ai/pro">Pro'ну көрүү</a> · <a href="https://rustanything.ai/pro#speed-budget">Акысыз калькулятор</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
