@@ -44,7 +44,27 @@ installed, ask the user to install it (`cargo install rust-anything`). When a st
 runtime is missing or out of date, run `rust-anything doctor`: it checks each one and prints the
 command that fixes it.";
 
-const DIRECTORY_EDITS: [(&str, &str, &str); 3] = [
+const DIRECTORY_EDITS: [(&str, &str, &str); 7] = [
+    (
+        "SKILL.md",
+        "and topics. If the named [Rust Skills](https://github.com/actionbook/rust-skills) guide is\n  already installed, use it to explore the design. Otherwise use the local check. For instance,\n  before adding",
+        "and topics, then use the local check it names. For instance, before adding",
+    ),
+    (
+        "whole-app.md",
+        "\nWhy this shape, with sources:\nhttps://github.com/erkamyaman/rust-anything/blob/main/docs/research/whole-app-port.md\n",
+        "\n",
+    ),
+    (
+        "whole-app.md",
+        "rust/app-cases/rust-anything.json`; see\n[Saved settings](https://github.com/erkamyaman/rust-anything/blob/main/docs/whole-apps.md#saved-settings-rustapp-casesrust-anythingjson)\nfor which settings stick, merge, or clear on re-record.",
+        "rust/app-cases/rust-anything.json`.",
+    ),
+    (
+        "whole-app.md",
+        "use the opt-in\n[response bindings](https://github.com/erkamyaman/rust-anything/blob/main/docs/whole-apps.md#requests-that-depend-on-a-previous-response)\nin the inputs file: capture the ID, bind later path segments, and check response references.",
+        "use the opt-in\nresponse bindings in the inputs file: capture the ID, bind later path segments, and check\nresponse references. For example `\"flow\":{\"expect_status\":201,\"capture\":{\"order_id\":\"/id\"}}` on the\nrequest that creates it, then `/orders/{{order_id}}` as a later path with\n`\"flow\":{\"expect_status\":200,\"response_refs\":{\"/id\":\"order_id\"}}`.",
+    ),
     (
         "SKILL.md",
         " MCP `bench` accepts `batch_sweep` and `batch_sizes`.",
@@ -109,9 +129,19 @@ fn the_directory_skill_never_asks_for_the_mcp_server() {
         assert!(!skill.contains(needle), "directory skill mentions {needle}");
     }
     for file in ["SKILL.md", "new-app.md", "whole-app.md"] {
+        let text = read(&format!("directory/skills/rust-anything/{file}"));
+        for needle in ["MCP", "https://"] {
+            assert!(
+                !text.contains(needle),
+                "directory/skills/rust-anything/{file} mentions {needle}"
+            );
+        }
+    }
+    let readme = read("directory/README.md");
+    for needle in ["/plugin", "marketplace"] {
         assert!(
-            !read(&format!("directory/skills/rust-anything/{file}")).contains("MCP"),
-            "directory/skills/rust-anything/{file} mentions MCP"
+            !readme.contains(needle),
+            "directory/README.md mentions {needle}"
         );
     }
     let plugin = read("directory/.claude-plugin/plugin.json");
