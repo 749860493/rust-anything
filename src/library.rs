@@ -48,7 +48,7 @@ fn exports_of(root: &Path, lang: Lang, files: &[String]) -> Vec<String> {
                     .map(|c| c.name),
             );
         } else {
-            let (functions, classes) = crate::lang::exports(lang, file, &text);
+            let (functions, classes) = crate::lang::project_exports(root, lang, file, &text);
             out.extend(functions.into_iter().map(|f| f.name));
             out.extend(classes.into_iter().map(|c| c.name));
         }
@@ -603,5 +603,24 @@ mod tests {
         std::fs::write(root.join("legacy/Readme.java"), "class Readme {}\n").unwrap();
         assert_eq!(original_references(&root, &wired), ["legacy/Port.java"]);
         std::fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
+    fn a_powershell_modules_private_functions_stay_out_of_the_public_api() {
+        let root = crate::app::temp_dir("library-ps-exports").unwrap();
+        let source = "function Get-Alpha { 1 }\nfunction Get-Hidden { 2 }\n";
+        std::fs::write(root.join("MyTools.psm1"), source).unwrap();
+        std::fs::write(
+            root.join("MyTools.psd1"),
+            "@{\n    RootModule = 'MyTools.psm1'\n    FunctionsToExport = @('Get-Alpha')\n}\n",
+        )
+        .unwrap();
+        let report = crate::analyze::analyze(&root).unwrap();
+        let api = super::public_api(&root, &report);
+        let exports: Vec<&str> = api
+            .iter()
+            .flat_map(|unit| unit.exports.iter().map(String::as_str))
+            .collect();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(exports, ["Get-Alpha"]);
     }
 }
