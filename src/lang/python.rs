@@ -633,6 +633,19 @@ fn normalized_name(name: &str) -> String {
 
 // ---- scanning --------------------------------------------------------------------------------
 
+/// The module of `import_module("a.b")`, or of `import_module(".b", __package__)`.
+fn literal_module(call: Node, source: &str) -> Option<String> {
+    let args = named_children(call.child_by_field_name("arguments")?);
+    let name = plain_string_literal(*args.first()?, source).filter(|name| !name.is_empty())?;
+    let anchor = args.get(1).map(|arg| {
+        let value = arg.child_by_field_name("value").unwrap_or(*arg);
+        text(value, source)
+    });
+    let is_known = !name.starts_with('.') || anchor == Some("__package__");
+
+    is_known.then_some(name)
+}
+
 /// The names `from module import *` binds that `scan` reads the environment or the machine by, and
 /// those that mark a signature as an overload.
 const READ_BY_NAME: &[(&str, &str)] = &[
@@ -1027,9 +1040,15 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
                 }
             };
             let mut record = |callee: &str| match callee {
-                "eval" | "exec" | "compile" | "__import__" | "importlib.import_module" => {
-                    add(&mut facts, Risk::DynamicCode, node)
-                }
+                "eval" | "exec" | "compile" => add(&mut facts, Risk::DynamicCode, node),
+                "__import__" | "importlib.import_module" => match literal_module(node, source) {
+                    Some(specifier) => facts.imports.push(Import {
+                        specifier,
+                        type_only: false,
+                        dynamic: true,
+                    }),
+                    None => add(&mut facts, Risk::DynamicCode, node),
+                },
                 "getattr" | "setattr" | "hasattr" | "delattr" | "isinstance" | "type" => {
                     add(&mut facts, Risk::DynamicTyping, node);
                 }
@@ -8082,6 +8101,26 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
         match resolve("hooks/stop_guard.py", "yaml", &index, &ws) {
             Resolution::External(name) => assert_eq!(name, "yaml"),
             _ => panic!("yaml: not external"),
+        }
+    }
+
+    #[test]
+    fn import_module_with_a_literal_name_is_an_import() {
+        let facts = scan(
+            "import importlib\nfrom importlib import import_module\na = importlib.import_module('shop.price')\nb = import_module('.tax', package=__package__)\nc = __import__('json')\n",
+        );
+        let imports: Vec<_> = facts.imports.iter().map(|i| &i.specifier[..]).collect();
+        for module in ["shop.price", ".tax", "json"] {
+            assert!(imports.contains(&module), "{module}: {imports:?}");
+        }
+        assert!(!facts.risks.contains_key(&Risk::DynamicCode));
+        for computed in [
+            "importlib.import_module(name)",
+            "importlib.import_module(f'shop.{name}')",
+            "importlib.import_module('.tax', root)",
+        ] {
+            let facts = scan(&format!("import importlib\nm = {computed}\n"));
+            assert!(facts.risks.contains_key(&Risk::DynamicCode), "{computed}");
         }
     }
 
