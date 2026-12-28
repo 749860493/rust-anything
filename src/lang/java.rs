@@ -687,7 +687,39 @@ pub fn resolve(
     if is_jdk(spec) {
         return super::Resolution::Stdlib;
     }
-    let path = spec.strip_suffix(".*").unwrap_or(spec).replace('.', "/");
+    let mut path = spec.strip_suffix(".*").unwrap_or(spec).replace('.', "/");
+    let mut found = find_path(&path, index, ws, Some(dirs));
+    // `import static a.b.Price.total` and `import a.b.Price.Rate` name something inside
+    // `Price.java`.
+    while found.is_none()
+        && let Some((parent, _)) = path.rsplit_once('/')
+        && parent
+            .rsplit('/')
+            .next()
+            .is_some_and(|class| class.starts_with(char::is_uppercase))
+    {
+        path = parent.to_string();
+        found = find_path(&path, index, ws, None);
+    }
+    if let Some(i) = found {
+        return super::Resolution::File(i);
+    }
+    // The table's Java rows are keyed by import prefix (`com.google.common` for Guava), so the
+    // longest configured prefix is the library; two bare segments (`com.google`) name nothing.
+    // `lang/kotlin.rs` already resolves this way.
+    let external = crate::crates::longest_prefix("java", spec)
+        .map(str::to_string)
+        .unwrap_or_else(|| library_name(spec));
+    super::Resolution::External(external)
+}
+
+/// The file of the class `a/b/Price`, or with `folders` the first file of the package `a/b`.
+fn find_path(
+    path: &str,
+    index: &HashMap<&str, usize>,
+    ws: &Workspace,
+    folders: Option<&DirIndex>,
+) -> Option<usize> {
     for (package, p) in ws.packages.iter().enumerate() {
         // A root package can contain nested builds whose files belong to those builds.
         let owns_candidate = |i: usize| {
@@ -700,22 +732,16 @@ pub fn resolve(
         if let Some(&i) = index.get(file.as_str())
             && owns_candidate(i)
         {
-            return super::Resolution::File(i);
+            return Some(i);
         }
-        let dir = join(&p.src_root, &path);
-        if let Some(&(_, i)) = dirs.0.get(dir.as_str())
+        let dir = join(&p.src_root, path);
+        if let Some(&(_, i)) = folders.and_then(|f| f.0.get(dir.as_str()))
             && owns_candidate(i)
         {
-            return super::Resolution::File(i);
+            return Some(i);
         }
     }
-    // The table's Java rows are keyed by import prefix (`com.google.common` for Guava), so the
-    // longest configured prefix is the library; two bare segments (`com.google`) name nothing.
-    // `lang/kotlin.rs` already resolves this way.
-    let external = crate::crates::longest_prefix("java", spec)
-        .map(str::to_string)
-        .unwrap_or_else(|| library_name(spec));
-    super::Resolution::External(external)
+    None
 }
 
 /// Rust counterparts of common Java libraries, by import prefix or Maven coordinates.
@@ -2279,6 +2305,7 @@ json = ["gson", "jackson_core"]
             "src/a/b/Alpha.java",
             "src/a/b/c/Deep.java",
             "src/a/Top.java",
+            "src/a/D/Own.java",
         ];
         let index: HashMap<&str, usize> = paths.iter().enumerate().map(|(i, p)| (*p, i)).collect();
         let dirs = DirIndex::new(&index);
@@ -2288,8 +2315,15 @@ json = ["gson", "jackson_core"]
         };
         assert_eq!(file("a.b.*"), Some("src/a/b/Alpha.java"));
         assert_eq!(file("a.b.Zed"), Some("src/a/b/Zed.java"));
-        // `import a.b.Zed.helper` names a member, not a file or a folder.
-        assert_eq!(file("a.b.Zed.helper"), None);
+        // `import static a.b.Zed.helper` and `import a.b.Zed.Inner` need the file of `Zed`.
+        for inside in ["a.b.Zed.helper", "a.b.Zed.Inner", "a.b.Zed.Inner.*"] {
+            assert_eq!(file(inside), Some("src/a/b/Zed.java"), "{inside}");
+        }
+        assert_eq!(file("a.b.Missing"), None);
+        assert_eq!(file("x.y.Zed.helper"), None);
+        // a package can have an uppercase name, and says nothing about a class it lacks
+        assert_eq!(file("a.D.Own"), Some("src/a/D/Own.java"));
+        assert_eq!(file("a.D.Other"), None);
         assert_eq!(file("a.*"), Some("src/a/Top.java"));
         assert_eq!(file("x.y.*"), None);
     }
