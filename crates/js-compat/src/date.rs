@@ -49,10 +49,14 @@ pub fn make_day(year: f64, month: f64, date: f64) -> f64 {
     if !year.is_finite() || !month.is_finite() || !date.is_finite() {
         return f64::NAN;
     }
-    let (y, m, dt) = (to_int(year), to_int(month), to_int(date));
-    if !(-1_000_000.0..=1_000_000.0).contains(&y) || !(-10_000_000.0..=10_000_000.0).contains(&m) {
+    // V8 checks the raw year and month before `ToInteger`, so a fraction past the
+    // limit is NaN rather than the truncated year or month.
+    if !(-1_000_000.0..=1_000_000.0).contains(&year)
+        || !(-10_000_000.0..=10_000_000.0).contains(&month)
+    {
         return f64::NAN;
     }
+    let (y, m, dt) = (to_int(year), to_int(month), to_int(date));
     let (y, m) = (y as i64, m as i64);
     let ym = y + m.div_euclid(12);
     let mn = m.rem_euclid(12);
@@ -352,6 +356,44 @@ mod tests {
         assert_eq!(
             to_iso_string(from_number(-62_198_755_200_000.0)).as_deref(),
             Some("-000001-01-01T00:00:00.000Z")
+        );
+    }
+
+    #[test]
+    fn checks_the_raw_year_and_month_limits_before_truncating() {
+        // Node 24: new Date(-1000000.5, 10000000, 1).getTime() is NaN, as is
+        // new Date(-1000000, 10000000.5, 1) and new Date(1000000.5, -10000000, 1).
+        let z = utc();
+        for (year, month) in [
+            (-1_000_000.5, 10_000_000.0),
+            (-1_000_000.0, 10_000_000.5),
+            (1_000_000.5, -10_000_000.0),
+            (1_000_000.0, -10_000_000.5),
+        ] {
+            assert!(
+                make_day(year, month, 1.0).is_nan(),
+                "MakeDay({year}, {month}, 1)"
+            );
+            let t = new_local_in(&z, year, month, 1.0, 0.0, 0.0, 0.0, 0.0);
+            assert!(t.is_nan(), "new_local_in({year}, {month}, 1) gave {t}");
+        }
+        // The last whole year and month are valid: Node 24 gives
+        // new Date(-1000000, 10000000, 1).getTime() === -5321659305600000 at TZ=UTC.
+        assert_eq!(
+            new_local_in(&z, -1_000_000.0, 10_000_000.0, 1.0, 0.0, 0.0, 0.0, 0.0),
+            -5_321_659_305_600_000.0
+        );
+        // Inside the limits a fractional year or month still truncates.
+        assert_eq!(make_day(-999_999.5, 10_000_000.0, 1.0), -61_592_914.0);
+        assert!(
+            set_full_year_in(
+                &z,
+                -5_321_659_392_000_000.0,
+                -1_000_000.5,
+                Some(10_000_000.0),
+                Some(1.0)
+            )
+            .is_nan()
         );
     }
 
