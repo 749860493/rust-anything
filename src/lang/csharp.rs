@@ -1293,8 +1293,29 @@ pub fn resolve(spec: &str, ws: &Workspace, folders: &FolderIndex) -> super::Reso
     }
     let external = known
         .map(str::to_string)
+        .or_else(|| declared_package(spec, ws).map(str::to_string))
         .unwrap_or_else(|| spec.split('.').take(2).collect::<Vec<_>>().join("."));
     super::Resolution::External(external)
+}
+
+/// The declared package that holds a namespace: `BenchmarkDotNet` has `BenchmarkDotNet.Attributes`,
+/// and `Asp.Versioning.Http` has `Asp.Versioning` when no other package starts that way.
+fn declared_package<'a>(spec: &str, ws: &'a Workspace) -> Option<&'a str> {
+    let inside = |long: &str, short: &str| {
+        long.strip_prefix(short)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    };
+    let deps = || ws.packages.iter().flat_map(|p| &p.deps).map(String::as_str);
+    let holder = deps()
+        .filter(|dep| inside(spec, dep))
+        .max_by_key(|dep| dep.len());
+    let mut longer: Vec<&str> = deps()
+        .filter(|dep| spec.contains('.') && inside(dep, spec))
+        .collect();
+    longer.sort_unstable();
+    longer.dedup();
+
+    holder.or(longer.first().copied().filter(|_| longer.len() == 1))
 }
 
 /// Rust counterparts of common NuGet packages, by package id or namespace.
@@ -2852,6 +2873,42 @@ mod tests {
                 .as_deref()
                 .is_some_and(|r| r.contains("type `Row`"))
         );
+    }
+
+    #[test]
+    fn a_namespace_names_the_declared_package_that_holds_it() {
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "Shop".into(),
+                dir: "".into(),
+                src_root: "".into(),
+                deps: [
+                    "BenchmarkDotNet",
+                    "Asp.Versioning.Http",
+                    "Acme.Tools.Text",
+                    "Acme.Tools.Json",
+                ]
+                .map(String::from)
+                .to_vec(),
+                dev_deps: Vec::new(),
+                namespaces: Vec::new(),
+            }],
+            files: Vec::new(),
+        };
+        let index = HashMap::new();
+        let folders = FolderIndex::new(&index);
+        for (spec, expected) in [
+            ("BenchmarkDotNet.Attributes", "BenchmarkDotNet"),
+            ("Asp.Versioning", "Asp.Versioning.Http"),
+            // two packages start this way
+            ("Acme.Tools", "Acme.Tools"),
+            ("BenchmarkDotNetExtras.Text", "BenchmarkDotNetExtras.Text"),
+        ] {
+            match resolve(spec, &ws, &folders) {
+                crate::lang::Resolution::External(name) => assert_eq!(name, expected),
+                _ => panic!("{spec}: not external"),
+            }
+        }
     }
 
     #[test]
