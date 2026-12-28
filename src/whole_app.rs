@@ -287,6 +287,16 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
             });
         }
     }
+    if lang == Lang::Ts
+        && let Some((file, script)) = worker_script(root)
+    {
+        out.push(EntryPoint {
+            kind: "server",
+            path: script.trim_start_matches("./").to_string(),
+            name: None,
+            evidence: format!("`{file}` runs it as a Worker"),
+        });
+    }
     if lang == Lang::Go
         && let Ok(entries) = std::fs::read_dir(root.join("cmd"))
     {
@@ -677,6 +687,21 @@ fn code_entries(root: &Path, report: &Report) -> Vec<EntryPoint> {
         }
     }
     out
+}
+
+/// The wrangler config of a Cloudflare Worker, and the script it names as `main`.
+fn worker_script(root: &Path) -> Option<(&'static str, String)> {
+    let toml = read(root, "wrangler.toml").parse::<DocumentMut>().ok();
+    if let Some(main) = toml.as_ref().and_then(|doc| doc.get("main")?.as_str()) {
+        return Some(("wrangler.toml", main.to_string()));
+    }
+
+    ["wrangler.json", "wrangler.jsonc"]
+        .into_iter()
+        .find_map(|file| {
+            let config: Value = json5::from_str(&read(root, file)).ok()?;
+            Some((file, config["main"].as_str()?.to_string()))
+        })
 }
 
 /// Project files under `root`, relative to it, outside build output.
@@ -1773,6 +1798,42 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
             .collect();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(found, ["demo.cli:main", "bin/run.sh", "demo.extra:main"]);
+    }
+
+    #[test]
+    fn a_cloudflare_worker_is_a_server() {
+        for (file, text, shape) in [
+            (
+                "wrangler.toml",
+                "name = \"shop\"\nmain = \"./src/index.ts\"\n",
+                "server",
+            ),
+            (
+                "wrangler.jsonc",
+                "{\n  // the script\n  \"main\": \"src/index.ts\",\n}\n",
+                "server",
+            ),
+            (
+                "wrangler.toml",
+                "name = \"docs\"\n[assets]\ndirectory = \"dist\"\n",
+                "library",
+            ),
+        ] {
+            let dir = repo(&[
+                (file, text),
+                (
+                    "src/index.ts",
+                    "export default { fetch: () => new Response('') };\n",
+                ),
+            ]);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Ts).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{text}: {:?}", plan.entry_points);
+            if shape == "server" {
+                assert_eq!(plan.entry_points[0].path, "src/index.ts");
+            }
+        }
     }
 
     #[test]
