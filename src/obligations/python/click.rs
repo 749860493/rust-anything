@@ -540,7 +540,7 @@ impl<'t> Ctx<'t> {
         let name = args
             .get(1, "name")
             .and_then(|n| literal_string(n, self.source));
-        let target = match args.positional.first().map(|n| self.value_of(*n)) {
+        let target = match args.get(0, "cmd").map(|n| self.value_of(n)) {
             Some(Value::Known(Var::Click(index))) => Some(index),
             _ => None,
         };
@@ -553,16 +553,30 @@ impl<'t> Ctx<'t> {
                     object.detail = None;
                 }
             }
-            (None, Some(name)) => self.click.added.push(Added {
-                parent,
-                name,
-                line: at,
-            }),
-            (None, None) => self.unresolved(
-                Family::Command,
-                at,
-                "command added with add_command is not defined in this file",
-            ),
+            (None, Some(name)) => {
+                self.click.added.push(Added {
+                    parent,
+                    name,
+                    line: at,
+                });
+                self.unresolved(
+                    Family::Flag,
+                    at,
+                    "command added with add_command is not defined in this file",
+                );
+            }
+            (None, None) => {
+                self.unresolved(
+                    Family::Command,
+                    at,
+                    "command added with add_command is not defined in this file",
+                );
+                self.unresolved(
+                    Family::Flag,
+                    at,
+                    "command added with add_command is not defined in this file",
+                );
+            }
         }
     }
 
@@ -732,5 +746,37 @@ impl<'t> Ctx<'t> {
     /// The file imports click or a package that reuses its interface.
     pub(super) fn click_imported(&self) -> bool {
         CLICK_PACKAGES.iter().any(|m| self.imports.has(m))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::surface;
+    use crate::obligations::Family;
+
+    fn flag_sites(source: &str) -> usize {
+        surface("app.py", source)
+            .unresolved
+            .iter()
+            .filter(|u| u.family == Family::Flag)
+            .count()
+    }
+
+    #[test]
+    fn a_command_added_by_name_without_its_definition_leaves_a_flag_site() {
+        let source = "import click\n\ndef register(group, cmd):\n    group.add_command(cmd, name='remote')\n\n@click.group()\ndef cli():\n    pass\n\nregister(cli, make_cmd())\ncli()\n";
+        assert_eq!(flag_sites(source), 1);
+    }
+
+    #[test]
+    fn an_unnamed_command_added_without_its_definition_also_marks_the_unknown_flags() {
+        let source = "import click\n\ndef register(group, cmd):\n    group.add_command(cmd)\n\n@click.group()\ndef cli():\n    pass\n\nregister(cli, make_cmd())\ncli()\n";
+        assert_eq!(flag_sites(source), 1);
+    }
+
+    #[test]
+    fn a_defined_command_passed_by_keyword_cmd_is_not_marked_unknown() {
+        let source = "import click\n\n@click.group()\ndef cli():\n    pass\n\n@click.command()\ndef status():\n    pass\n\ncli.add_command(cmd=status, name='alias')\ncli()\n";
+        assert_eq!(flag_sites(source), 0);
     }
 }
