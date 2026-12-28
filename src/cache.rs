@@ -71,6 +71,13 @@ pub fn target_for(crate_dir: &Path) -> Result<Target> {
     target_in(&shared_dir(), crate_dir)
 }
 
+/// The owners list as JSON, with the UTF-8 BOM editors add on Windows left out. Bytes that are
+/// not UTF-8 are damage like any other and are not read.
+fn read_owners(bytes: &[u8]) -> Result<BTreeMap<String, PathBuf>> {
+    let text = std::str::from_utf8(bytes)?;
+    Ok(serde_json::from_str(crate::lang::without_bom(text))?)
+}
+
 pub fn target_in(shared: &Path, crate_dir: &Path) -> Result<Target> {
     let own = Target {
         dir: crate_dir.join("target"),
@@ -85,7 +92,7 @@ pub fn target_in(shared: &Path, crate_dir: &Path) -> Result<Target> {
     let lock = lock(shared)?;
     let path = shared.join(OWNERS);
     let mut owners: BTreeMap<String, PathBuf> = match std::fs::read(&path) {
-        Ok(bytes) => match serde_json::from_slice(&bytes) {
+        Ok(bytes) => match read_owners(&bytes) {
             Ok(owners) => owners,
             Err(e) => {
                 // Bytes that do not read back are not the folder nobody owns yet: that reading
@@ -922,6 +929,27 @@ mod tests {
             std::fs::read_to_string(shared.join(OWNERS)).unwrap(),
             damaged,
             "the damaged list is left for whoever wrote it to look at"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_utf8_bom_in_the_owners_list_keeps_the_shared_folder() {
+        let root = scratch("owners-bom");
+        let shared = root.join("shared");
+        let a = root.join("a");
+        krate(&a, "fuzzy-rs");
+        assert!(target_in(&shared, &a).unwrap().shared);
+        let path = shared.join(OWNERS);
+        let mut with_bom = b"\xef\xbb\xbf".to_vec();
+        with_bom.extend(std::fs::read(&path).unwrap());
+        std::fs::write(&path, &with_bom).unwrap();
+
+        let again = target_in(&shared, &a).unwrap();
+        assert_eq!(
+            (again.dir, again.shared),
+            (shared.clone(), true),
+            "a readable owners list with a BOM keeps the share"
         );
         std::fs::remove_dir_all(root).unwrap();
     }
