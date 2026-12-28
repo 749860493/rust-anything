@@ -663,18 +663,8 @@ pub fn scan(source: &str) -> FileFacts {
                 "-match" | "-notmatch" | "-replace" | "-split"
             ) && let Some(pattern) = node.next_named_sibling()
             {
-                let mut literal = None;
-                syntax::walk(pattern, |n| {
-                    if literal.is_none()
-                        && n.kind() == "string_literal"
-                        && source[pattern.start_byte()..n.start_byte()]
-                            .trim()
-                            .is_empty()
-                    {
-                        literal = Some(text(n, source));
-                    }
-                });
-                match literal {
+                let allow_array_first = matches!(bare.as_str(), "-replace" | "-split");
+                match static_regex_literal(pattern, source, allow_array_first) {
                     Some(p)
                         if regex_needs_fancy(p.trim_matches(['\'', '"']), "")
                             || p.contains("(?<") =>
@@ -747,6 +737,37 @@ pub fn scan(source: &str) -> FileFacts {
         _ => {}
     });
     facts
+}
+
+fn static_regex_literal<'a>(
+    mut node: Node<'_>,
+    source: &'a str,
+    mut allow_array_first: bool,
+) -> Option<&'a str> {
+    loop {
+        match node.kind() {
+            "string_literal" => {
+                let mut dynamic = false;
+                syntax::walk(node, |n| {
+                    if matches!(n.kind(), "variable" | "sub_expression") {
+                        dynamic = true;
+                    }
+                });
+                return (!dynamic).then(|| text(node, source));
+            }
+            "array_literal_expression" if allow_array_first => {
+                allow_array_first = false;
+                node = node.named_child(0)?;
+            }
+            "parenthesized_expression" if node.named_child_count() == 1 => {
+                node = node.named_child(0)?;
+            }
+            _ if node.child_count() == 1 => {
+                node = node.child(0)?;
+            }
+            _ => return None,
+        }
+    }
 }
 
 fn has_division_operator(node: Node) -> bool {
@@ -2444,5 +2465,31 @@ A "quote" and # inside.
                 "{src}"
             );
         }
+    }
+
+    #[test]
+    fn regex_operator_distinguishes_static_and_dynamic_patterns() {
+        for src in [
+            r#"$s -match "$prefix\d+""#,
+            r#"$s -match "$(Get-Pattern)""#,
+            r#"$s -match ('^' + $p)"#,
+            r#"$s -match '^' + $p"#,
+            r#"$s -replace "$prefix\d+", 'x'"#,
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(facts.risks.contains_key(&Risk::DynamicRegex), "{src}");
+        }
+
+        for src in [r#"$s -match "foo$""#, r#"$s -match "foo`$bar""#] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(!facts.risks.contains_key(&Risk::DynamicRegex), "{src}");
+        }
+
+        let replace = scan(r#"$s -replace '(?<=a)b', 'c'"#);
+        assert_eq!(replace.parse_errors, 0);
+        assert!(!replace.risks.contains_key(&Risk::DynamicRegex));
+        assert!(replace.risks.contains_key(&Risk::RegexSyntax));
     }
 }
