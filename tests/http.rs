@@ -2775,6 +2775,29 @@ fn a_record_that_fails_on_a_later_case_keeps_the_last_recording_and_snapshot() {
 }
 
 #[test]
+fn a_secret_in_the_login_of_a_curl_example_is_refused() {
+    let Some((repo, python)) = data_server_repo("login") else {
+        return;
+    };
+    std::fs::write(repo.join("server.py"), HEADER_SERVER).unwrap();
+    let secret = "supersecret123";
+    let example = format!("curl -u pen:{secret} http://localhost:8080/a");
+    std::fs::write(repo.join("README.md"), format!("```sh\n{example}\n```\n")).unwrap();
+    let args = ["--http", "--no-traps", "--", python, "server.py"];
+    let refused = ra(&repo, Some(secret), &args);
+    let recorded = ra(&repo, None, &args);
+    let _ = std::fs::remove_dir_all(&repo);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "{stderr}");
+    assert!(stderr.contains("MY_RA_TEST_TOKEN"), "{stderr}");
+    assert!(
+        recorded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&recorded.stderr)
+    );
+}
+
+#[test]
 fn an_http_recording_that_would_hold_a_secret_is_refused() {
     let Some((repo, python)) = data_server_repo("secret") else {
         return;

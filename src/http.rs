@@ -1984,6 +1984,16 @@ fn build_multipart(parts: &[FormPart]) -> (String, Vec<u8>) {
     (boundary, out)
 }
 
+/// The login of a `Basic` header, whose encoding would hide a password from the secret check.
+fn basic_login(header: &str) -> Option<Vec<u8>> {
+    let (scheme, token) = header.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("basic") {
+        return None;
+    }
+
+    crate::nested::base64_decode(token.trim()).map(|(login, _, _)| login)
+}
+
 /// `-H 'Name: value'` sends a header, `-H 'Name:'` removes the one curl would send by itself, and
 /// `-H 'Name;'` sends it without a value.
 fn add_curl_header(
@@ -2011,7 +2021,7 @@ fn add_curl_header(
 fn curl_flag_with_value(arg: &str) -> Option<String> {
     let group = arg.strip_prefix('-')?;
     let rest = group.trim_start_matches(|c| "sSivLfk".contains(c));
-    let takes_value = rest.starts_with(|c| "XHdFAbeowm".contains(c));
+    let takes_value = rest.starts_with(|c| "XHdFAbeowmu".contains(c));
 
     (rest.len() < group.len() && takes_value).then(|| format!("-{rest}"))
 }
@@ -2036,6 +2046,7 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     let mut as_query = false;
     let mut url: Option<String> = None;
     let mut cookies: Vec<String> = Vec::new();
+    let mut login: Option<String> = None;
     let mut i = 0;
     let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
     let read_file_bytes = |name: &str| -> Option<Vec<u8>> {
@@ -2136,6 +2147,7 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
             "-e" | "--referer" => {
                 headers.insert("Referer".to_string(), next()?);
             }
+            "-u" | "--user" => login = Some(next()?),
             "-o" | "--output" | "-w" | "--write-out" | "-m" | "--max-time"
             | "--connect-timeout" => {
                 next()?;
@@ -2156,6 +2168,9 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
             }
             other if other.starts_with("-d") && other.len() > 2 => {
                 data.push(data_bytes("-d", other[2..].to_string())?);
+            }
+            other if other.starts_with("-u") && other.len() > 2 => {
+                login = Some(other[2..].to_string());
             }
             other if other.starts_with("-F") && other.len() > 2 => {
                 form_parts.push(parse_form_part(&other[2..], false, &read_file_bytes)?);
@@ -2182,6 +2197,21 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
             {
                 headers.insert(name.to_string(), "application/json".to_string());
             }
+        }
+    }
+    if let Some(login) = login {
+        // curl asks for a password that is not there, a shell variable is not known here, and an
+        // example's own header wins
+        if !login.contains(':') || login.contains('$') {
+            return None;
+        }
+        if !headers
+            .keys()
+            .chain(&removed)
+            .any(|k| k.eq_ignore_ascii_case("authorization"))
+        {
+            let token = crate::nested::base64_encode(login.as_bytes(), false, true);
+            headers.insert("Authorization".to_string(), format!("Basic {token}"));
         }
     }
     let url = url?;
@@ -2832,6 +2862,7 @@ pub(crate) fn record(
         }
         texts.extend(headers.values().map(|v| v.clone().into_bytes()));
         texts.extend(req.headers.values().map(|v| v.clone().into_bytes()));
+        texts.extend(req.headers.values().filter_map(|v| basic_login(v)));
         texts.extend(fx.clone());
         leaked.extend(
             app::leaked_values(&texts, std::iter::empty())
@@ -4270,6 +4301,26 @@ binary = true
             ("POST".into(), Some("-sX".into()), None)
         );
         assert!(parse_curl("curl -sT file http://localhost/x", here, here).is_none());
+    }
+
+    #[test]
+    fn curl_user_becomes_a_basic_authorization_header() {
+        let here = Path::new(".");
+        let login = |args: &str| {
+            parse_curl(&format!("curl {args} http://localhost/x"), here, here)
+                .map(|req| req.headers.get("Authorization").cloned())
+        };
+        let basic = |login: &str| {
+            let token = crate::nested::base64_encode(login.as_bytes(), false, true);
+            Some(Some(format!("Basic {token}")))
+        };
+        for args in ["-u pen:red", "--user pen:red", "-upen:red", "-su pen:red"] {
+            assert_eq!(login(args), basic("pen:red"), "{args}");
+        }
+        assert_eq!(login("-u pen:red -H 'authorization: Bearer x'"), Some(None));
+        assert_eq!(login("-u pen:"), basic("pen:"));
+        assert_eq!(login("-u pen"), None);
+        assert_eq!(login("-u pen:$COLOR"), None);
     }
 
     #[test]
