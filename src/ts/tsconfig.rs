@@ -164,7 +164,35 @@ impl Config {
 fn load(root: &Path, rel: &str, depth: usize) -> Option<Config> {
     let mut visited = std::collections::HashSet::new();
     let mut active = std::collections::HashSet::new();
-    load_inner(root, rel, depth, &mut visited, &mut active)
+    let mut config = load_inner(root, rel, depth, &mut visited, &mut active)?;
+    // Vite's templates keep `paths` in a `tsconfig.app.json` that `tsconfig.json` only refers to.
+    if config.paths.is_none() && config.base_url.is_none() {
+        let named = referenced_configs(root, rel)
+            .iter()
+            .filter_map(|part| load_inner(root, part, depth, &mut visited, &mut active))
+            .find(|part| part.paths.is_some());
+        config = named.unwrap_or(config);
+    }
+
+    Some(config)
+}
+
+/// The files under `references`. A folder there is another project, which has its own config.
+fn referenced_configs(root: &Path, rel: &str) -> Vec<String> {
+    let dir = rel.rsplit_once('/').map_or("", |(d, _)| d);
+    let json: Value = std::fs::read_to_string(root.join(rel))
+        .ok()
+        .and_then(|text| json5::from_str(&text).ok())
+        .unwrap_or_default();
+
+    json["references"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|reference| reference["path"].as_str())
+        .filter(|path| path.ends_with(".json"))
+        .filter_map(|path| join_checked(dir, path))
+        .collect()
 }
 
 fn load_inner(
@@ -635,6 +663,40 @@ mod tests {
             aliases.candidates("@shared/date"),
             ["node_modules/shared-config/src/date"]
         );
+    }
+
+    #[test]
+    fn paths_of_a_referenced_config_are_read() {
+        let root = std::env::temp_dir().join(format!("ra-tsconfig-refs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+        for (file, text) in [
+            (
+                "tsconfig.json",
+                r#"{"files":[],"references":[{"path":"./tsconfig.node.json"},{"path":"./tsconfig.app.json"},{"path":"./lib"}]}"#,
+            ),
+            (
+                "tsconfig.node.json",
+                r#"{"compilerOptions":{"baseUrl":"."}}"#,
+            ),
+            (
+                "tsconfig.app.json",
+                r#"{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}"#,
+            ),
+            (
+                "lib/tsconfig.json",
+                r#"{"compilerOptions":{"paths":{"~/*":["./*"]}},"references":[{"path":"../tsconfig.app.json"}]}"#,
+            ),
+        ] {
+            std::fs::write(root.join(file), text).unwrap();
+        }
+        let app = PathAliases::nearest(&root, "src");
+        let lib = PathAliases::nearest(&root, "lib");
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(app.candidates("@/price"), ["src/price"]);
+        assert!(app.candidates("~/price").is_empty());
+        assert_eq!(lib.candidates("~/price"), ["lib/price"]);
+        assert!(lib.candidates("@/price").is_empty());
     }
 
     #[test]
