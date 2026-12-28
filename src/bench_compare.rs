@@ -54,7 +54,8 @@ pub struct Comparison<'a> {
 
 pub fn load(path: &Path) -> Result<BTreeMap<String, SavedRow>> {
     let read = || -> Result<_> {
-        let rows: Vec<SavedRow> = serde_json::from_slice(&std::fs::read(path)?)
+        let text = std::fs::read_to_string(path)?;
+        let rows: Vec<SavedRow> = serde_json::from_str(rust_anything::lang::without_bom(&text))
             .context("expected the array from bench --json (without --baseline)")?;
         let mut by_name = BTreeMap::new();
         for row in rows {
@@ -208,5 +209,22 @@ mod tests {
             assert_eq!(result[0].status, expected);
             assert!(result[0].change_pct.is_none());
         }
+    }
+    #[test]
+    fn a_bench_json_file_with_a_utf8_bom_loads() {
+        let dir = std::env::temp_dir().join(format!(
+            "ra-bench-bom-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bench.json");
+        std::fs::write(&path, "\u{feff}[{\"fn\":\"parse\",\"cases\":1,\"original_ns\":10.0,\"rust_ns\":5.0,\"speedup\":2.0}]").unwrap();
+        let loaded = load(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(loaded.contains_key("parse"));
     }
 }
