@@ -169,6 +169,11 @@ pub fn discover(root: &Path) -> Result<Workspace> {
         same
     });
     files.sort_by(|a, b| a.0.cmp(&b.0));
+    for package in &mut packages {
+        package.namespaces = omitted_package(root, &package.src_root, &files)
+            .into_iter()
+            .collect();
+    }
     let files = files
         .into_iter()
         .map(|(path, kind)| {
@@ -186,6 +191,42 @@ pub fn discover(root: &Path) -> Result<Workspace> {
         })
         .collect();
     Ok(Workspace { packages, files })
+}
+
+/// Kotlin projects may leave the package they all share out of the folders: `core/Money.kt` holds
+/// `package com.acme.shop.core`. This is that shared package, `com.acme.shop`.
+fn omitted_package(root: &Path, src_root: &str, files: &[(String, FileKind)]) -> Option<String> {
+    let mut own: Vec<(&str, &str)> = files
+        .iter()
+        .filter(|(_, kind)| *kind == FileKind::Source)
+        .filter_map(|(path, _)| {
+            let inside = match src_root {
+                "" => path,
+                _ => path.strip_prefix(src_root)?.strip_prefix('/')?,
+            };
+            Some((
+                &path[..],
+                inside.rsplit_once('/').map_or("", |(dir, _)| dir),
+            ))
+        })
+        .collect();
+    own.sort_by_key(|(_, dir)| dir.split('/').count());
+    let (package, dir) = own.iter().take(200).find_map(|(path, dir)| {
+        let (text, _) = crate::analyze::read_source(&root.join(path))?;
+        let source = super::without_bom(&text);
+        let tree = syntax::parse(&language(), source)?;
+
+        Some((
+            package_name_in(tree.root_node(), source)?,
+            dir.replace('/', "."),
+        ))
+    })?;
+    let shared = match dir.as_str() {
+        "" => &package[..],
+        _ => package.strip_suffix(&dir)?.strip_suffix('.')?,
+    };
+
+    Some(shared.to_string())
 }
 
 fn join(dir: &str, rest: &str) -> String {
@@ -401,7 +442,20 @@ pub fn resolve(
                 return Some(i);
             }
         }
-        None
+        // `com.acme.shop.core` is the folder `core` when the folders leave `com.acme.shop` out.
+        packages.iter().enumerate().find_map(|(owner, pkg)| {
+            let shared = pkg.namespaces.first()?.replace('.', "/");
+            let rest = p.strip_prefix(&shared)?;
+            let dir = match rest {
+                "" => pkg.src_root.clone(),
+                _ => join(&pkg.src_root, rest.strip_prefix('/')?),
+            };
+            let file = index.get(format!("{dir}.kt").as_str()).copied();
+
+            // a nested module has a package of its own
+            file.or_else(|| dirs.0.get(dir.as_str()).map(|&(_, i)| i))
+                .filter(|&i| ws.files[i].package == owner)
+        })
     };
     if let Some(i) = find(&path, &ws.packages) {
         return super::Resolution::File(i);
@@ -4224,6 +4278,63 @@ fun global(key: String): String = Env.getenv(key)
                 ),
                 "{spec}"
             );
+        }
+    }
+
+    #[test]
+    fn folders_may_leave_out_the_package_the_project_shares() {
+        let root = std::env::temp_dir().join(format!("ra-kt-omitted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (path, text) in [
+            ("build.gradle.kts", ""),
+            ("src/main/kotlin/Main.kt", "fun main() {}\n"),
+            (
+                "src/main/kotlin/core/Money.kt",
+                "/*\npackage docs.example\n*/\npackage\tcom.acme.shop.core\t// all of them\n",
+            ),
+            (
+                "src/main/kotlin/cart/Cart.kt",
+                "package com.acme.shop.cart\n",
+            ),
+            ("lib/build.gradle.kts", ""),
+            (
+                "lib/src/main/kotlin/com/acme/lib/Text.kt",
+                "package com.acme.lib\n",
+            ),
+        ] {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let ws = discover(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        let shared: Vec<_> = ws.packages.iter().map(|p| p.namespaces.join(",")).collect();
+        assert_eq!(shared, ["com.acme.shop", ""]);
+
+        let index: HashMap<&str, usize> = ws
+            .files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.path.as_str(), i))
+            .collect();
+        let dirs = crate::lang::java::DirIndex::new(&index);
+        let file = |spec: &str| match resolve(spec, &index, &ws, &dirs) {
+            crate::lang::Resolution::File(i) => ws.files[i].path.as_str(),
+            _ => "",
+        };
+        for spec in [
+            "com.acme.shop.core.Money",
+            "com.acme.shop.core.add",
+            "com.acme.shop.core.*",
+        ] {
+            assert_eq!(file(spec), "src/main/kotlin/core/Money.kt", "{spec}");
+        }
+        assert_eq!(
+            file("com.acme.lib.Text"),
+            "lib/src/main/kotlin/com/acme/lib/Text.kt"
+        );
+        for spec in ["com.acme.shopping.core.Money", "com.acme.other.Money"] {
+            assert_eq!(file(spec), "", "{spec}");
         }
     }
 
