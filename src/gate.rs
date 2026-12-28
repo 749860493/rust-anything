@@ -8590,7 +8590,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             order.join("order.go"),
-            "package order\nimport \"example.com/project/internal/tables\"\nfunc Value() int { return tables.Value }\n",
+            "package order\nimport \"example.com/project/internal/tables\"\nimport \"path/filepath\"\nfunc Value() int { return tables.Value }\nfunc Extension(name string) string { return filepath.Ext(name) }\n",
         )
         .unwrap();
         std::fs::write(
@@ -8645,7 +8645,12 @@ mod tests {
         .unwrap();
         std::fs::write(
             krate.join("src/port.rs"),
-            "pub fn value() -> [&'static str; 3] { [\"shared value one\", \"shared value two\", \"shared value three\"] }\n",
+            "pub fn value() -> [&'static str; 3] { [\"shared value one\", \"shared value two\", \"shared value three\"] }\npub fn extension(name: &str) -> Option<(&str, &str)> { name.rsplit_once('.') }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            krate.join(crate::gate_settings::FILE),
+            r#"{ "block_stdlib_copies": true }"#,
         )
         .unwrap();
         let manifest: crate::bridge::Manifest = serde_json::from_value(serde_json::json!({
@@ -8682,6 +8687,12 @@ mod tests {
             })
             .collect();
         let check = super::size_check(&krate, &manifest, &mut Vec::new()).unwrap();
+        let originals = super::source_files(&manifest);
+        let ports = [krate.join("src/port.rs")];
+        let mut notes = Vec::new();
+        let stdlib =
+            crate::stdlib_copies::check(&krate, &manifest, &ports, &originals, &mut notes).unwrap();
+        let real_repo_text = real_repo.to_string_lossy().replace('\\', "/");
         std::fs::remove_dir_all(repo).unwrap();
 
         assert_eq!(
@@ -8695,10 +8706,14 @@ mod tests {
             ]
         );
         assert!(literals.passed, "{literals:?}");
+        assert!(!stdlib.passed, "{stdlib:?}");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(stdlib.detail.contains("(order/order.go:5)"), "{stdlib:?}");
+        assert!(!stdlib.detail.contains(&real_repo_text), "{stdlib:?}");
         assert_eq!(original_relative, relative);
         assert!(
             check.detail.contains(
-                "for 18 lines of Go in 5 files (the unit and same-module packages it imports)"
+                "for 20 lines of Go in 5 files (the unit and same-module packages it imports)"
             ),
             "{check:?}"
         );

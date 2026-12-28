@@ -89,7 +89,8 @@ pub struct Finding {
     pub port_at: String,
     /// The hand-written code.
     pub port_code: String,
-    /// `file:line` of the original's first call, relative to the repository.
+    /// `file:line` of the original's first call, relative to the original's root
+    /// (the module root for Go).
     pub original_at: String,
     /// The call.
     pub original_call: String,
@@ -120,11 +121,13 @@ fn is_comment(line: &str) -> bool {
 fn relative(path: &Path, base: &Path) -> String {
     let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     let (real_path, real_base) = (real(path), real(base));
-    path.strip_prefix(base)
-        .or_else(|_| real_path.strip_prefix(&real_base))
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
+    if let Ok(rel) = path.strip_prefix(base) {
+        return rel.to_string_lossy().replace('\\', "/");
+    }
+    if let Ok(rel) = real_path.strip_prefix(&real_base) {
+        return rel.to_string_lossy().replace('\\', "/");
+    }
+    crate::shadow::relative(&real_base, &real_path)
 }
 
 /// Local names imported from standard-library modules, mapped to their original names.
@@ -362,10 +365,17 @@ pub fn check(
     original_files: &[PathBuf],
     notes: &mut Vec<String>,
 ) -> Option<Check> {
+    let original_root = if manifest.language == Lang::Go {
+        crate::harness_go::module_of(manifest)
+            .map(|(root, _, _)| root)
+            .unwrap_or_else(|_| manifest.root.clone())
+    } else {
+        manifest.root.clone()
+    };
     let findings = find(
         crate_dir,
         port_files,
-        &manifest.root,
+        &original_root,
         original_files,
         manifest.language,
     );
