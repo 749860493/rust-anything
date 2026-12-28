@@ -122,7 +122,7 @@ pub fn discover(root: &Path) -> Result<Workspace> {
             },
             name,
             dir: String::new(),
-            deps: Vec::new(),
+            deps: super::tsconfig::deno_packages(root),
             dev_deps: Vec::new(),
             namespaces: Vec::new(),
         });
