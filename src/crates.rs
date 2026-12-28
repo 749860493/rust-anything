@@ -301,6 +301,9 @@ mod tests {
         );
         assert!(find("ts", "left-pad-but-new").is_none());
         assert!(find("nope", "json5").is_none());
+        for name in ["vapor", "hummingbird"] {
+            assert!(find("swift", name).is_some_and(|m| m.fit == Fit::None));
+        }
     }
 
     #[test]

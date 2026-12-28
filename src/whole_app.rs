@@ -197,20 +197,24 @@ fn script_target(item: &toml_edit::Item) -> &str {
         .unwrap_or_default()
 }
 
-/// Entry points named by the manifests.
 /// The script that starts an app whose framework brings the server, like `next start`.
 fn framework_command(pkg: &Value) -> Option<String> {
     let starts = Regex::new(
-        r"(?:^|[\s;&/])((?:next|nuxt)\s+(?:start|dev)|(?:remix|react-router)-serve)(?:$|[\s;&])",
+        r"(?:^|[\s;&/])(?:((?:next|nuxt)\s+(?:start|dev))(?:\s*(?:$|[;&|])|\s+-)|((?:remix|react-router)-serve)(?:$|[\s;&]))",
     )
     .expect("valid regex");
     pkg["scripts"]
         .as_object()?
         .values()
         .filter_map(Value::as_str)
-        .find_map(|script| Some(starts.captures(script)?[1].to_string()))
+        .filter(|script| !script.contains("cd "))
+        .find_map(|script| {
+            let found = starts.captures(script)?;
+            Some(found.get(1).or(found.get(2))?.as_str().to_string())
+        })
 }
 
+/// Entry points named by the manifests.
 fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
     let mut out = Vec::new();
     if let Ok(pkg) = serde_json::from_str::<Value>(&read(root, "package.json")) {
@@ -243,7 +247,7 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
         {
             out.push(EntryPoint {
                 kind: "server",
-                path: ".".into(),
+                path: "package.json".into(),
                 name: Some(name.to_string()),
                 evidence: format!("package.json runs `{command}`"),
             });
@@ -1767,6 +1771,8 @@ mod tests {
                 r#"{"dev": "vite", "build": "next-sitemap start"}"#,
                 "library",
             ),
+            (r#"{"dev": "nuxt dev playground"}"#, "library"),
+            (r#"{"docs": "cd docs && next dev"}"#, "library"),
         ] {
             let dir = repo(&[
                 (
@@ -1780,6 +1786,22 @@ mod tests {
             std::fs::remove_dir_all(&dir).unwrap();
             assert_eq!(plan.shape, shape, "{scripts}: {:?}", plan.entry_points);
         }
+    }
+
+    #[test]
+    fn a_next_app_keeps_the_server_in_its_code() {
+        let dir = repo(&[
+            (
+                "package.json",
+                r#"{"name": "shop", "scripts": {"dev": "next dev"}}"#,
+            ),
+            ("server/index.ts", "createServer(handle).listen(4000);\n"),
+        ]);
+        let report = crate::analyze::analyze_lang(&dir, Lang::Ts).unwrap();
+        let plan = whole_app(&dir, &report);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let paths: Vec<&str> = plan.entry_points.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["package.json", "server/index.ts"]);
     }
 
     #[test]

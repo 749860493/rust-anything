@@ -1280,8 +1280,20 @@ pub fn resolve(spec: &str, ws: &Workspace, folders: &FolderIndex) -> super::Reso
         }
     }
     // the Android and Apple SDKs come with the .NET workload of a mobile app
-    if MOBILE_SDK.contains(&first) && !ws.packages.iter().any(|p| p.deps.iter().any(|d| d == spec))
-    {
+    let from_nuget = [
+        "Android.Arch.",
+        "Android.BillingClient.",
+        "Android.Gms.",
+        "Android.Support.",
+    ]
+    .iter()
+    .any(|start| spec.starts_with(start));
+    let own = ws.packages.iter().any(|p| {
+        std::iter::once(&p.name)
+            .chain(&p.namespaces)
+            .any(|root| root.split('.').next() == Some(first))
+    });
+    if MOBILE_SDK.contains(&first) && !from_nuget && !own && declared_package(spec, ws).is_none() {
         return super::Resolution::Stdlib;
     }
     let known = crate::crates::longest_prefix("csharp", spec)
@@ -4195,7 +4207,7 @@ mod tests {
         }
         let own = resolve("Shop.Foundation", &ws, &folders);
         assert!(matches!(own, crate::lang::Resolution::File(0)));
-        for spec in ["AndroidX.Core", "Serilog.Events"] {
+        for spec in ["AndroidX.Core", "Serilog.Events", "Android.Gms.Maps"] {
             let found = resolve(spec, &ws, &folders);
             assert!(
                 matches!(found, crate::lang::Resolution::External(_)),

@@ -426,10 +426,7 @@ pub fn resolve(
     let spec = spec.trim().trim_end_matches(';').trim_end();
     let spec = spec.split(" as ").next().unwrap_or(spec).trim();
     let wildcard = spec.ends_with(".*");
-    if spec.split('.').next() == Some("kotlin")
-        || super::java::is_jdk(spec)
-        || super::java::is_android_class(spec, index, ws)
-    {
+    if spec.split('.').next() == Some("kotlin") || super::java::is_jdk(spec) {
         return super::Resolution::Stdlib;
     }
     let path = spec.trim_end_matches(".*").replace('.', "/");
@@ -462,6 +459,9 @@ pub fn resolve(
     };
     if let Some(i) = find(&path, &ws.packages) {
         return super::Resolution::File(i);
+    }
+    if super::java::is_android_class(spec, index, ws, dirs) {
+        return super::Resolution::Stdlib;
     }
     // A class import can also resolve to a file in its parent package, and `a.b.Sizes.Large` to
     // the file or the package of `Sizes`.
@@ -4409,7 +4409,11 @@ fun global(key: String): String = Env.getenv(key)
             file("com.acme.lib.Text"),
             "lib/src/main/kotlin/com/acme/lib/Text.kt"
         );
-        for spec in ["com.acme.shopping.core.Money", "com.acme.other.Money"] {
+        for spec in [
+            "com.acme.shopping.core.Money",
+            "com.acme.other.Money",
+            "com.acme.shop.R",
+        ] {
             assert_eq!(file(spec), "", "{spec}");
         }
     }

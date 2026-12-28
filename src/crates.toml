@@ -1457,7 +1457,7 @@ crates = "saphyr, serde_yaml_ng"
 fit = "partial"
 
 [[swift]]
-names = ["swift-nio", "NIO", "NIOCore", "NIOHTTP1", "Vapor", "Hummingbird"]
+names = ["swift-nio", "NIO", "NIOCore", "NIOHTTP1", "Vapor", "vapor", "Hummingbird", "hummingbird"]
 crates = "tokio, hyper, axum"
 fit = "none"
 note = "A server framework is an application rewrite, not a port."

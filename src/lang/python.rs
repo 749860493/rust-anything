@@ -249,11 +249,6 @@ fn read_package(root: &Path, dir: &str) -> Package {
     if let Ok(text) = std::fs::read_to_string(root.join(join("setup.py"))) {
         deps.extend(setup_py_requirements(&text));
     }
-    for file in ["environment.yml", "environment.yaml"] {
-        if let Ok(text) = std::fs::read_to_string(root.join(join(file))) {
-            deps.extend(conda_packages(&text));
-        }
-    }
     if let Ok(text) = std::fs::read_to_string(root.join(join("Pipfile"))) {
         deps.extend(pipfile_packages(&text));
     }
@@ -261,12 +256,19 @@ fn read_package(root: &Path, dir: &str) -> Package {
     let mut seen = BTreeSet::new();
     let requirements = root.join(join("requirements.txt"));
     requirements_from(&root_canon, &requirements, &mut deps, &mut seen);
-    if !requirements.is_file() {
+    if deps.is_empty() {
         // `requirements/base.txt` and `requirements/production.txt`; `local.txt`, `dev.txt` and
         // `test.txt` hold tools.
         for name in RUNTIME_REQUIREMENTS {
             let file = root.join(join(&format!("requirements/{name}.txt")));
             requirements_from(&root_canon, &file, &mut deps, &mut seen);
+        }
+    }
+    if deps.is_empty() {
+        for file in ["environment.yml", "environment.yaml"] {
+            if let Ok(text) = std::fs::read_to_string(root.join(join(file))) {
+                deps.extend(conda_packages(&text));
+            }
         }
     }
     let mut unique_deps = Vec::with_capacity(deps.len());
@@ -725,6 +727,15 @@ fn is_tool_group(name: &str) -> bool {
             | "bench"
             | "style"
             | "format"
+            | "benchmarks"
+            | "check"
+            | "cover"
+            | "coverage"
+            | "devel"
+            | "documentation"
+            | "qa"
+            | "quality"
+            | "type"
     )
 }
 
@@ -1978,7 +1989,9 @@ pub fn resolve_with(
         // A module in a folder the code puts on `sys.path` itself.
         module
     } else {
-        let name = paths.distribution(&segments);
+        let own = normalized_name(top);
+        let is_known = paths.declared.contains(own.as_str()) && lookup(&own).is_some();
+        let name = paths.distribution(&segments).filter(|_| !is_known);
         Resolution::External(name.unwrap_or_else(|| top.to_lowercase().replace('_', "-")))
     }
 }
@@ -7286,7 +7299,7 @@ def first[
         std::fs::create_dir_all(&root).unwrap();
         for (text, expected) in [
             (
-                "[project]\nname = \"shop\"\ndependencies = [\"attrs\"]\n[project.optional-dependencies]\nweb = [\"flask>=2\", \"redis\"]\ntest = [\"pytest\"]\ndev-tools = [\"ruff\"]\npre-processing = [\"numpy\"]\npre-commit = [\"black\"]\nall = [\"shop[web]\"]\n",
+                "[project]\nname = \"shop\"\ndependencies = [\"attrs\"]\n[project.optional-dependencies]\nweb = [\"flask>=2\", \"redis\"]\ntest = [\"pytest\"]\ndev-tools = [\"ruff\"]\npre-processing = [\"numpy\"]\npre-commit = [\"black\"]\ndocumentation = [\"sphinx\"]\nall = [\"shop[web]\"]\n",
                 vec!["attrs", "flask", "redis", "numpy"],
             ),
             (
@@ -8144,6 +8157,20 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
             ["scipy"]
         );
         assert!(conda_packages("name: x\nchannels:\n  - defaults\n").is_empty());
+
+        let root = std::env::temp_dir().join(format!("ra-py-conda-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("environment.yml"),
+            "dependencies:\n  - numpy\n  - sphinx\n",
+        )
+        .unwrap();
+        let deps = || discover(&root).unwrap().packages[0].deps.clone();
+        assert_eq!(deps(), ["numpy", "sphinx"]);
+        std::fs::write(root.join("requirements.txt"), "numpy\n").unwrap();
+        assert_eq!(deps(), ["numpy"]);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -8167,6 +8194,8 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
                     "discord-py",
                     "djangorestframework",
                     "faiss-gpu",
+                    "flask",
+                    "flask-testing",
                 ]
                 .map(String::from)
                 .to_vec(),
@@ -8181,6 +8210,7 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
             ("faiss", "faiss-gpu"),
             ("acme.text.slug", "acme-text"),
             ("acme.other", "acme"),
+            ("flask.testing", "flask"),
             // nothing declares it
             ("telegram", "telegram"),
         ] {
@@ -8670,6 +8700,13 @@ def total(xs: collections.abc.Sequence[int], m: collections.abc.Mapping[str, int
 
         std::fs::write(root.join("requirements.txt"), "flask\n").unwrap();
         assert_eq!(deps(), ["flask"]);
+        std::fs::remove_file(root.join("requirements.txt")).unwrap();
+        std::fs::write(
+            root.join("pyproject.toml"),
+            "[project]\nname = \"shop\"\ndependencies = [\"attrs\"]\n",
+        )
+        .unwrap();
+        assert_eq!(deps(), ["attrs"]);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

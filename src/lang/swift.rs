@@ -769,16 +769,15 @@ pub fn resolve(spec: &str, index: &HashMap<&str, usize>, ws: &Workspace) -> supe
         }
     }
     // a package can have the name of a framework, like the `Charts` of danielgindi
-    let mut deps = ws.packages.iter().flat_map(|pkg| &pkg.deps);
-    if let Some(declared) = deps.find(|dep| dep.eq_ignore_ascii_case(module)) {
-        return super::Resolution::External(declared.clone());
+    if let Some(declared) = package_of(module, ws) {
+        return super::Resolution::External(declared.to_string());
     }
 
     if PLATFORM_MODULES.contains(&module) {
         return super::Resolution::Stdlib;
     }
 
-    super::Resolution::External(package_of(module, ws).unwrap_or(module).to_string())
+    super::Resolution::External(module.to_string())
 }
 
 /// The declared package of a module: `NukeUI` through `.product(name: "NukeUI", package: "Nuke")`,
@@ -2154,6 +2153,15 @@ func rawGreet(_ name: String, note: String = #"hi \#(defaultWidth)"#) -> String 
         assert!(matches!(
             resolve("Charts", &index, &ws),
             crate::lang::Resolution::External(name) if name == "charts"
+        ));
+        let package = &mut ws.packages[0];
+        package.deps.push("swift-translation".into());
+        package
+            .namespaces
+            .push("Translation=swift-translation".into());
+        assert!(matches!(
+            resolve("Translation", &index, &ws),
+            crate::lang::Resolution::External(name) if name == "swift-translation"
         ));
     }
 

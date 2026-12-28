@@ -623,7 +623,9 @@ fn declared_package<'a>(spec: &str, ws: &'a Workspace) -> Option<&'a str> {
     of_vendor.dedup();
     let mut same = of_vendor.iter().filter(|(_, name)| *name == library);
     let named = same.next().filter(|_| same.next().is_none());
-    let only = of_vendor.first().filter(|_| of_vendor.len() == 1);
+    let only = of_vendor
+        .first()
+        .filter(|(dep, _)| of_vendor.len() == 1 && lookup(dep).is_none());
 
     named.or(only).map(|(dep, _)| *dep)
 }
@@ -2949,6 +2951,7 @@ class Extensible {
                     "spatie/image",
                     "acme/foo-bar",
                     "acme/foobar",
+                    "psr/log",
                 ]
                 .map(String::from)
                 .to_vec(),
@@ -2971,6 +2974,7 @@ class Extensible {
             (r"Laravel\Scout\Searchable", "Laravel"),
             (r"Acme\FooBar\Client", "Acme"),
             (r"Money\Money", "Money"),
+            (r"Psr\Container\ContainerInterface", "Psr"),
             (r"Illuminate\Support\Str", "laravel/framework"),
         ] {
             assert_eq!(package(spec), expected, "{spec}");

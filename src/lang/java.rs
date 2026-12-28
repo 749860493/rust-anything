@@ -687,8 +687,18 @@ pub(super) fn with_coordinates(
     declared.sort_unstable();
     declared.dedup();
 
+    let path = spec.replace('.', "-");
+    let named = |dep: &&String| {
+        dep.split_once(':').is_some_and(|(_, artifact)| {
+            artifact.contains('-') && path.contains(&format!("-{artifact}-"))
+        })
+    };
+
     match declared[..] {
-        [(_, dep)] => super::Resolution::External(dep.clone()),
+        [(_, dep)] => {
+            let named = ws.packages.iter().flat_map(|p| &p.deps).find(named);
+            super::Resolution::External(named.unwrap_or(dep).clone())
+        }
         _ => found,
     }
 }
@@ -716,7 +726,12 @@ pub(super) fn library_name(spec: &str) -> String {
 
 /// `R`, `BuildConfig` and the view bindings of an Android module are made by the build, so no
 /// file of the project holds them.
-pub(super) fn is_android_class(spec: &str, index: &HashMap<&str, usize>, ws: &Workspace) -> bool {
+pub(super) fn is_android_class(
+    spec: &str,
+    index: &HashMap<&str, usize>,
+    ws: &Workspace,
+    dirs: &DirIndex,
+) -> bool {
     let parts: Vec<&str> = spec.split('.').collect();
     let generated = |i: usize| {
         i > 0
@@ -728,11 +743,13 @@ pub(super) fn is_android_class(spec: &str, index: &HashMap<&str, usize>, ws: &Wo
     };
     // the `R` of a library, as in `com.google.android.material.R`, belongs to its package
     let end = last - usize::from(parts[last - 1] == "databinding");
-    let own = parts[..end.min(3)].join("/") + "/";
-    let is_own = ws.packages.iter().any(|p| {
-        let dir = join(&p.src_root, &own);
-        index.keys().any(|file| file.starts_with(&dir))
-    });
+    let own = format!("/{}/", parts[..end.min(3)].join("/"));
+    let mut omitted = ws.packages.iter().flat_map(|p| &p.namespaces);
+    let is_own = dirs.0.keys().any(|dir| format!("/{dir}/").contains(&own))
+        || omitted.any(|package| {
+            spec.strip_prefix(package.as_str())
+                .is_some_and(|rest| rest.starts_with('.'))
+        });
     if !is_own {
         return false;
     }
@@ -752,7 +769,7 @@ pub fn resolve(
     ws: &Workspace,
     dirs: &DirIndex,
 ) -> super::Resolution {
-    if is_jdk(spec) || is_android_class(spec, index, ws) {
+    if is_jdk(spec) || is_android_class(spec, index, ws, dirs) {
         return super::Resolution::Stdlib;
     }
     let mut path = spec.strip_suffix(".*").unwrap_or(spec).replace('.', "/");
@@ -2533,8 +2550,10 @@ public class Totals {
                 dir: "".into(),
                 src_root: "".into(),
                 deps: [
+                    "acme-tools:acme-tools",
                     "androidx.room:room-runtime",
                     "com.acme.text:slugs",
+                    "org.acme:base",
                     "org.shop:cart",
                     "org.shop:order",
                 ]
@@ -2550,6 +2569,8 @@ public class Totals {
         for (spec, expected) in [
             ("com.acme.text.Slug", "com.acme.text:slugs"),
             ("com.acme.textual.Slug", "com.acme"),
+            ("org.acme.Base", "org.acme:base"),
+            ("org.acme.tools.Saw", "acme-tools:acme-tools"),
             // the group has two artifacts
             ("org.shop.cart.Cart", "org.shop"),
         ] {
