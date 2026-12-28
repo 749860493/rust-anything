@@ -128,8 +128,8 @@ use std::fmt;
 use std::sync::Arc;
 
 /// Whether the code point `c` has the Unicode property `name` (`Cased`,
-/// `Case_Ignorable`, `Changes_When_Lowercased`), read from the tables V8 13.6
-/// (Unicode 17) gave, not from the compiler's own Unicode version.
+/// `Case_Ignorable`, `Changes_When_Lowercased`, `Changes_When_Uppercased`), read from the tables
+/// V8 13.6 (Unicode 17) gave, not from the compiler's own Unicode version.
 pub(crate) fn has_unicode_property(name: &str, c: char) -> bool {
     let cp = c as u32;
     unicode::property(name, None).is_some_and(|ranges| {
