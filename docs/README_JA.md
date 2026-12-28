@@ -300,7 +300,7 @@ rust-anything はあなたのマシン上で動きます。CLI、そのローカ
 <p align="center">
   Türkiye 🇹🇷 で <a href="https://github.com/erkamyaman">erKam Yaman</a> が制作<br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
-  ほかのプロジェクト: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>（Blood 言語で作る iOS と Android アプリ）<br>
+  ほかのプロジェクト: <a href="https://github.com/erkamyaman/unslop-anything">Unslop</a>（AI が作ったように見える UI を直す）、<a href="https://github.com/erkamyaman/sleepytoken">sleepytoken</a>（余った AI トークンを寝ている間に使う）、<a href="https://github.com/erkamyaman/safe-anything">safe-anything</a>（セキュリティの穴を見つける）、<a href="https://github.com/erkamyaman/blood-native">Blood Native</a>（Blood 言語で作る iOS と Android アプリ）<br>
   Rust Anything は無料のオープンソースです。お仕事の役に立っているなら、スポンサーが開発を支えます。
 </p>
 

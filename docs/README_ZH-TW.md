@@ -297,7 +297,7 @@ rust-anything 在你的電腦上執行。CLI、它的本機 MCP 伺服器和隨�
 <p align="center">
   由 <a href="https://github.com/erkamyaman">erKam Yaman</a> 在 Türkiye 🇹🇷 製作<br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
-  我的另一個專案：<a href="https://github.com/erkamyaman/blood-native">Blood Native</a>，用 Blood 語言編寫的 iOS 和 Android 應用程式<br>
+  我的其他專案：<a href="https://github.com/erkamyaman/unslop-anything">Unslop</a>（修正一看就是 AI 做的介面）、<a href="https://github.com/erkamyaman/sleepytoken">sleepytoken</a>（在你睡覺時用掉剩餘的 AI token）、<a href="https://github.com/erkamyaman/safe-anything">safe-anything</a>（找出安全漏洞）和 <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>（用 Blood 語言編寫的 iOS 和 Android 應用程式）<br>
   Rust Anything 免費且開源。如果它對你的工作有幫助，你的贊助能讓它持續發展。
 </p>
 

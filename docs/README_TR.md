@@ -297,7 +297,7 @@ Bir kod tabanını Rust'a mı taşıyorsunuz? Rust geçişleri için danışmanl
 <p align="center">
   Türkiye'de 🇹🇷 <a href="https://github.com/erkamyaman">erKam Yaman</a> tarafından yapıldı<br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
-  Bir diğer projem: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>, Blood diliyle iOS ve Android uygulamaları<br>
+  Diğer projelerim: <a href="https://github.com/erkamyaman/unslop-anything">Unslop</a> (yapay zekâ yapmış gibi duran arayüzleri düzeltir), <a href="https://github.com/erkamyaman/sleepytoken">sleepytoken</a> (artan yapay zekâ token'larını sen uyurken harcar), <a href="https://github.com/erkamyaman/safe-anything">safe-anything</a> (güvenlik açıklarını bulur) ve <a href="https://github.com/erkamyaman/blood-native">Blood Native</a> (Blood diliyle iOS ve Android uygulamaları)<br>
   Rust Anything ücretsiz ve açık kaynaktır. İşinize yarıyorsa, sponsor olmanız geliştirmeyi sürdürür.
 </p>
 

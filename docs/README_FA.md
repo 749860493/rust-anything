@@ -302,7 +302,7 @@ rust-anything روی دستگاه شما اجرا می‌شود. CLI، سرور 
 <p align="center">
   ساخت Türkiye 🇹🇷، توسط <a href="https://github.com/erkamyaman">erKam Yaman</a><br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
-  پروژهٔ دیگر من: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>، اپ‌های iOS و Android با زبان Blood<br>
+  پروژه‌های دیگر من: <a href="https://github.com/erkamyaman/unslop-anything">Unslop</a> (رابط‌هایی را که انگار هوش مصنوعی ساخته درست می‌کند)، <a href="https://github.com/erkamyaman/sleepytoken">sleepytoken</a> (توکن‌های باقی‌ماندهٔ هوش مصنوعی را وقتی خوابید مصرف می‌کند)، <a href="https://github.com/erkamyaman/safe-anything">safe-anything</a> (حفره‌های امنیتی را پیدا می‌کند) و <a href="https://github.com/erkamyaman/blood-native">Blood Native</a> (اپ‌های iOS و Android با زبان Blood)<br>
   Rust Anything رایگان و متن‌باز است. اگر به کارتان می‌آید، حمایت مالی شما آن را پیش می‌برد.
 </p>
 

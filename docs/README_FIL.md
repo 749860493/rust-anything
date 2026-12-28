@@ -300,7 +300,7 @@ Naglilipat ka ba ng codebase sa Rust? Nag-aalok ako ng konsultasyon para sa Rust
 <p align="center">
   Ginawa sa Türkiye 🇹🇷 ni <a href="https://github.com/erkamyaman">erKam Yaman</a><br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
-  Isa ko pang proyekto: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>, mga iOS at Android app sa wikang Blood<br>
+  Iba ko pang proyekto: <a href="https://github.com/erkamyaman/unslop-anything">Unslop</a> (inaayos ang UI na mukhang gawa ng AI), <a href="https://github.com/erkamyaman/sleepytoken">sleepytoken</a> (ginagamit ang natitira mong AI token habang tulog ka), <a href="https://github.com/erkamyaman/safe-anything">safe-anything</a> (naghahanap ng mga butas sa seguridad) at <a href="https://github.com/erkamyaman/blood-native">Blood Native</a> (mga iOS at Android app sa wikang Blood)<br>
   Libre at open source ang Rust Anything. Kung nakakatulong ito sa trabaho mo, makakatulong ang sponsorship mo para magpatuloy ito.
 </p>
 

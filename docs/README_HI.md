@@ -300,7 +300,7 @@ rust-anything आपकी मशीन पर चलता है। CLI, उ�
 <p align="center">
   Türkiye 🇹🇷 में <a href="https://github.com/erkamyaman">erKam Yaman</a> द्वारा बनाया गया<br>
   X: <a href="https://x.com/RustAnything">@RustAnything</a> · <a href="https://x.com/erkamyaman_ng">@erkamyaman_ng</a><br>
-  मेरा एक और प्रोजेक्ट: <a href="https://github.com/erkamyaman/blood-native">Blood Native</a>, Blood भाषा में iOS और Android ऐप<br>
+  मेरे दूसरे प्रोजेक्ट: <a href="https://github.com/erkamyaman/unslop-anything">Unslop</a> (AI से बने दिखने वाले UI को ठीक करता है), <a href="https://github.com/erkamyaman/sleepytoken">sleepytoken</a> (आपके बचे हुए AI टोकन आपके सोते समय खर्च करता है), <a href="https://github.com/erkamyaman/safe-anything">safe-anything</a> (सुरक्षा की खामियाँ ढूँढता है) और <a href="https://github.com/erkamyaman/blood-native">Blood Native</a> (Blood भाषा में iOS और Android ऐप)<br>
   Rust Anything मुफ़्त और ओपन सोर्स है। अगर यह आपके काम आता है, तो आपका प्रायोजन इसे आगे बढ़ाता है।
 </p>
 
