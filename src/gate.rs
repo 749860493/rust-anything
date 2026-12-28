@@ -362,6 +362,8 @@ fn with_local_go_imports(manifest: &Manifest, files: Vec<PathBuf>) -> Vec<PathBu
     let Ok((module_root, _, module_path)) = crate::harness_go::module_of(manifest) else {
         return files;
     };
+    // Discovery and every file check below ask Go for its target once, not once per file.
+    let _target = crate::lang::go::target_scope();
     let Ok(workspace) = crate::lang::go::discover(&module_root) else {
         return files;
     };
@@ -8823,7 +8825,7 @@ mod tests {
 
         let literals = super::literals_check(&krate, &manifest).unwrap();
         let sources = super::size_sources(&krate, &manifest).0;
-        let real_repo = repo.canonicalize().unwrap_or_else(|_| repo.clone());
+        let real_repo = repo.canonical().unwrap_or_else(|_| repo.clone());
         let relative: Vec<String> = sources
             .iter()
             .map(|file| {
