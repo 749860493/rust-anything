@@ -299,9 +299,23 @@ fn has_interpolation(node: Node) -> bool {
             .any(|c| !matches!(c.kind(), "string_content" | "escape_sequence"))
 }
 
+fn unwrap_parens(mut node: Node) -> Node {
+    while node.kind() == "parenthesized_expression" {
+        let Some(inner) = named_children(node)
+            .into_iter()
+            .find(|c| c.kind() != "comment")
+        else {
+            break;
+        };
+        node = inner;
+    }
+    node
+}
+
 /// The path a `require`/`include` names: `'x.php'`, `__DIR__ . '/x.php'` or
 /// `dirname(__FILE__) . '/x.php'`.
 fn include_target(arg: Node, source: &str) -> Option<String> {
+    let arg = unwrap_parens(arg);
     let literal = |n: Node| -> Option<String> {
         (matches!(n.kind(), "string" | "encapsed_string") && !has_interpolation(n)).then(|| {
             let raw = text(n, source);
@@ -320,8 +334,8 @@ fn include_target(arg: Node, source: &str) -> Option<String> {
         });
     }
     if arg.kind() == "binary_expression" && operator(arg, source) == "." {
-        let left = arg.child_by_field_name("left")?;
-        let right = arg.child_by_field_name("right")?;
+        let left = unwrap_parens(arg.child_by_field_name("left")?);
+        let right = unwrap_parens(arg.child_by_field_name("right")?);
         // Deeper than any real tree: leave it computed instead of building the path.
         if let Some(up) = folders_up(left, source).filter(|up| *up < 64) {
             // `dirname(__DIR__) . '.php'` names a file next to that folder, not one in it.
@@ -3533,6 +3547,35 @@ function one_line() { return 1; }\n";
         ] {
             let facts = scan(src);
             assert!(facts.risks.contains_key(&Risk::Concurrency), "{src}");
+        }
+    }
+
+    #[test]
+    fn parenthesized_include_targets_resolve_statically() {
+        for (src, expected) in [
+            ("<?php require('helper.php');", "./helper.php"),
+            ("<?php require_once(__DIR__ . '/util.php');", "./util.php"),
+            (
+                "<?php include(dirname(__FILE__) . '/cfg.php');",
+                "./cfg.php",
+            ),
+            ("<?php require((/* c */ __DIR__) . ('/a.php'));", "./a.php"),
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert_eq!(facts.imports.len(), 1, "{src}");
+            assert_eq!(facts.imports[0].specifier, expected, "{src}");
+            assert!(!facts.risks.contains_key(&Risk::DynamicCode), "{src}");
+        }
+
+        for src in [
+            "<?php require($path);",
+            r#"<?php require(__DIR__ . "/$name.php");"#,
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(facts.imports.is_empty(), "{src}");
+            assert!(facts.risks.contains_key(&Risk::DynamicCode), "{src}");
         }
     }
 }
