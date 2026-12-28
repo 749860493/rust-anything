@@ -491,7 +491,8 @@ fn read_open_questions(dir: &Path) -> Result<Vec<String>> {
 }
 
 fn questions_in(text: &str) -> Vec<String> {
-    text.lines()
+    crate::lang::without_bom(text)
+        .lines()
         .filter_map(|l| {
             // Markdown writes an unchecked task item with `-`, `*` or `+` (#1764).
             let l = l.trim_start();
@@ -1584,5 +1585,11 @@ fn real() {
             !again.approved.iter().any(|s| s.name == "hello"),
             "{again:?}"
         );
+    }
+    #[test]
+    fn questions_in_ignore_a_leading_bom() {
+        let text = "\u{feff}- [ ] first\n- [ ] second\n* [ ] third\n";
+        assert_eq!(questions_in(text), ["first", "second", "third"]);
+        assert_eq!(questions_in(text.lines().nth(1).unwrap()), ["second"]);
     }
 }
