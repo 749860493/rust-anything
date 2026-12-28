@@ -96,6 +96,21 @@ pub struct Decision {
 
 const SERVER: &str = r#"WebApplication\.Create(?:Slim)?Builder|\bHttpListener\(|\.UseKestrel\(|\$_SERVER\[\s*['"]REQUEST_(?:METHOD|URI)|\$_(?:GET|POST)\[|\.listen\(|createServer\(|ListenAndServe|HTTPServer\(|HttpServer\.create|uvicorn\.run|\bapp\.run\(|SpringApplication\.run|TCPServer\.new|WEBrick::HTTPServer|Sinatra::Base|FastAPI\(|Flask\(|\bexpress\(\)|\blisten\(\s*\w+\s*,\s*\w+\s*\)|\bserve\(\s*listener|\bembeddedServer\(|\brunApplication<|\b(?:Bun|Deno)\.serve\(|\bweb\.run_app\(|[=(,:]\s*get_[aw]sgi_application\(|\.(?:Run|Start|Listen)\(\s*"(?:localhost|\d+(?:\.\d+){3})?:\d+""#;
 
+/// How an app of a web framework starts when it calls none of `SERVER`.
+fn framework_pattern(lang: Lang) -> Option<&'static str> {
+    Some(match lang {
+        Lang::Go => {
+            r"\b(?:gin\.(?:Default|New)|echo\.New|fiber\.New|iris\.(?:Default|New)|grpc\.NewServer)\("
+        }
+        Lang::Python => {
+            r"\b(?:Starlette|Litestar|Quart|Sanic|falcon\.(?:asgi\.)?App)\(|\bBottle\(\)"
+        }
+        Lang::Ruby => r#"(?m)^require\s+["']sinatra["']"#,
+        Lang::Java | Lang::Kotlin => r"\b(?:Javalin\.create|Micronaut\.run)\(",
+        _ => return None,
+    })
+}
+
 fn main_pattern(lang: Lang) -> Option<&'static str> {
     Some(match lang {
         Lang::Ts => r"^#!.*\bnode\b",
@@ -584,6 +599,7 @@ fn runs_by_name(lang: Lang, file: &str) -> bool {
 /// Entry points found in the code: a `main`, or a server starting.
 fn code_entries(root: &Path, report: &Report) -> Vec<EntryPoint> {
     let server = Regex::new(SERVER).expect("valid regex");
+    let framework = framework_pattern(report.language).map(|p| Regex::new(p).expect("valid regex"));
     let main = main_pattern(report.language).map(|p| {
         regex::RegexBuilder::new(p)
             .multi_line(true)
@@ -610,7 +626,9 @@ fn code_entries(root: &Path, report: &Report) -> Vec<EntryPoint> {
         if report.language == Lang::Go && !code.contains("package main") {
             continue;
         }
-        if let Some(m) = match_in_code(&server, &text, &code) {
+        let served = match_in_code(&server, &text, &code)
+            .or_else(|| match_in_code(framework.as_ref()?, &text, &code));
+        if let Some(m) = served {
             out.push(EntryPoint {
                 kind: "server",
                 path: file.clone(),
@@ -1968,6 +1986,55 @@ s.executables = ["de\x6do", 'it\'s', "na\xc3\xafve"]"#;
             ("<OutputTypeName>Exe</OutputTypeName>", false),
         ] {
             assert_eq!(output_type_is_exe(csproj), exe, "{csproj}");
+        }
+    }
+
+    #[test]
+    fn an_app_of_a_web_framework_is_a_server() {
+        for (lang, file, text, shape) in [
+            (
+                Lang::Go,
+                "main.go",
+                "package main\n\nfunc main() {\n\tr := gin.Default()\n\tr.Run()\n}\n",
+                "server",
+            ),
+            (
+                Lang::Go,
+                "main.go",
+                "package main\n\nfunc main() {\n\ts := grpc.NewServer()\n\ts.Serve(l)\n}\n",
+                "server",
+            ),
+            (
+                Lang::Python,
+                "app.py",
+                "app = Starlette(routes=[])\n",
+                "server",
+            ),
+            (Lang::Python, "app.py", "box = Bottle(3)\n", "library"),
+            (
+                Lang::Ruby,
+                "app.rb",
+                "require \"sinatra\"\n\nget \"/\" do\n  \"hi\"\nend\n",
+                "server",
+            ),
+            (
+                Lang::Ruby,
+                "app.rb",
+                "# require \"sinatra\"\nmodule App; end\n",
+                "library",
+            ),
+            (
+                Lang::Java,
+                "App.java",
+                "class App { public static void main(String[] a) { Javalin.create().start(7070); } }\n",
+                "server",
+            ),
+        ] {
+            let dir = repo(&[(file, text)]);
+            let report = crate::analyze::analyze_lang(&dir, lang).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{text}: {:?}", plan.entry_points);
         }
     }
 
