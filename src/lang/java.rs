@@ -678,13 +678,45 @@ pub(super) fn library_name(spec: &str) -> String {
     }
 }
 
+/// `R`, `BuildConfig` and the view bindings of an Android module are made by the build, so no
+/// file of the project holds them.
+pub(super) fn is_android_class(spec: &str, index: &HashMap<&str, usize>, ws: &Workspace) -> bool {
+    let parts: Vec<&str> = spec.split('.').collect();
+    let generated = |i: usize| {
+        i > 0
+            && (matches!(parts[i], "R" | "BuildConfig")
+                || (parts[i - 1] == "databinding" && parts[i].ends_with("Binding")))
+    };
+    let Some(last) = (0..parts.len()).find(|&i| generated(i)) else {
+        return false;
+    };
+    // the `R` of a library, as in `com.google.android.material.R`, belongs to its package
+    let end = last - usize::from(parts[last - 1] == "databinding");
+    let own = parts[..end.min(3)].join("/") + "/";
+    let is_own = ws.packages.iter().any(|p| {
+        let dir = join(&p.src_root, &own);
+        index.keys().any(|file| file.starts_with(&dir))
+    });
+    if !is_own {
+        return false;
+    }
+
+    let path = parts[..=last].join("/");
+
+    !ws.packages.iter().any(|p| {
+        ["java", "kt"]
+            .iter()
+            .any(|ext| index.contains_key(join(&p.src_root, &format!("{path}.{ext}")).as_str()))
+    })
+}
+
 pub fn resolve(
     spec: &str,
     index: &HashMap<&str, usize>,
     ws: &Workspace,
     dirs: &DirIndex,
 ) -> super::Resolution {
-    if is_jdk(spec) {
+    if is_jdk(spec) || is_android_class(spec, index, ws) {
         return super::Resolution::Stdlib;
     }
     let path = spec.strip_suffix(".*").unwrap_or(spec).replace('.', "/");

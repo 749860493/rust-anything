@@ -347,7 +347,10 @@ pub fn resolve(
     let spec = spec.trim().trim_end_matches(';').trim_end();
     let spec = spec.split(" as ").next().unwrap_or(spec).trim();
     let wildcard = spec.ends_with(".*");
-    if spec.split('.').next() == Some("kotlin") || super::java::is_jdk(spec) {
+    if spec.split('.').next() == Some("kotlin")
+        || super::java::is_jdk(spec)
+        || super::java::is_android_class(spec, index, ws)
+    {
         return super::Resolution::Stdlib;
     }
     let path = spec.trim_end_matches(".*").replace('.', "/");
@@ -3357,6 +3360,53 @@ fun target(n: UInt, x: Widget): Int = 0
             kotlin_to_ts("kotlin . collections . Map< kotlin . String , kotlin . Int >").unwrap(),
             "Record<string, int>"
         );
+    }
+
+    #[test]
+    fn classes_made_by_the_android_build_are_no_files_and_no_packages() {
+        let ws = Workspace {
+            packages: vec![Package {
+                name: "app".into(),
+                dir: "app".into(),
+                src_root: "app/src".into(),
+                deps: Vec::new(),
+                dev_deps: Vec::new(),
+                namespaces: Vec::new(),
+            }],
+            files: Vec::new(),
+        };
+        let index = HashMap::from([
+            ("app/src/com/acme/Main.kt", 0usize),
+            ("app/src/com/acme/own/R.kt", 1),
+        ]);
+        let dirs = crate::lang::java::DirIndex::new(&index);
+        for spec in [
+            "com.acme.R",
+            "com.acme.R.string.title",
+            "com.acme.BuildConfig",
+            "com.acme.databinding.ActivityMainBinding",
+        ] {
+            for found in [
+                resolve(spec, &index, &ws, &dirs),
+                crate::lang::java::resolve(spec, &index, &ws, &dirs),
+            ] {
+                assert!(matches!(found, crate::lang::Resolution::Stdlib), "{spec}");
+            }
+        }
+        for spec in ["com.vendor.material.R", "org.vendor.BuildConfig"] {
+            let found = resolve(spec, &index, &ws, &dirs);
+            assert!(
+                matches!(found, crate::lang::Resolution::External(_)),
+                "{spec}"
+            );
+        }
+        for (spec, file) in [("com.acme.own.R", 1), ("com.acme.Main", 0)] {
+            let found = resolve(spec, &index, &ws, &dirs);
+            assert!(
+                matches!(found, crate::lang::Resolution::File(i) if i == file),
+                "{spec}"
+            );
+        }
     }
 
     #[test]
