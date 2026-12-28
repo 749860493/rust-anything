@@ -84,7 +84,7 @@ static CARD: LazyLock<Regex> = LazyLock::new(|| {
     .expect("the card pattern")
 });
 static PRIVATE_KEY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----")
+    Regex::new(r"(?i)-----BEGIN[ +](?:[A-Z0-9]+[ +])*PRIVATE[ +]KEY(?:[ +]BLOCK)?-----")
         .expect("the private key pattern")
 });
 static ACCESS_KEY: LazyLock<Regex> = LazyLock::new(|| {
@@ -222,6 +222,10 @@ fn in_value(value: &Value, found: &mut BTreeSet<Kind>) {
         }
         _ => {}
     }
+}
+
+pub(crate) fn key(text: &str) -> bool {
+    PRIVATE_KEY.is_match(text) || ACCESS_KEY.is_match(text)
 }
 
 pub(crate) fn likely(text: &str) -> bool {

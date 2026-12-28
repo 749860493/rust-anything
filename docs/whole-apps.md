@@ -455,11 +455,11 @@ an absolute command path and make sure it listens on `PORT`.
 rust-anything app replay sample-01 --build "node /absolute/path/to/server.js"
 ```
 
-- `--save-cases` writes plaintext. Common credential markers in paths, headers and bodies,
-  encoded or non-UTF-8 payloads, protocol upgrades, unsupported methods and ambiguous header
-  wildcards cause the whole case to be omitted. These filters can miss personal data and
-  custom secrets. Use synthetic fixtures and review every file before sharing. The default
-  metadata trace is independent of these filters.
+- `--save-cases` writes plaintext. Common credential markers, private keys (PEM) and access keys
+  in paths, headers and bodies, encoded or non-UTF-8 payloads, protocol upgrades, unsupported
+  methods and ambiguous header wildcards cause the whole case to be omitted. These filters can
+  miss personal data and custom secrets. Use synthetic fixtures and review every file before
+  sharing. The default metadata trace is independent of these filters.
 - At a bounded stop, skipped cases or upstream failures give a nonzero exit. The client still
   gets the original HTTP response for a skipped case. A recorded 404 or 500 is a valid exchange.
   The replay denominator covers saved cases only. Compare it with the capture summary.

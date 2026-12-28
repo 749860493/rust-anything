@@ -244,6 +244,52 @@ fn sensitive_exchanges_and_failed_upstreams_never_become_golden_cases() {
 }
 
 #[test]
+fn a_private_key_in_a_body_is_never_saved() {
+    const KEY: &str =
+        "-----BEGIN RSA PRIVATE KEY-----\nnot-a-real-key\n-----END RSA PRIVATE KEY-----";
+    const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    const IN_JSON: &str = concat!(
+        "HTTP/1.1 200 OK\r\nContent-Length: 54\r\n\r\n",
+        r#"{"file":"-----BEGIN PRIVATE KEY-----\nnot-a-real-key"}"#,
+    );
+    let root = scratch("private-key");
+    let out = root.join("new");
+    let (original, server) = upstream(vec![OK, OK, IN_JSON, OK]);
+    let (child, addr) = start(&out, original, 4, true);
+    for body in [
+        KEY,
+        "file=-----BEGIN+PRIVATE+KEY-----%0Anot-a-real-key",
+        "plain",
+        "How do I rotate a private key?",
+    ] {
+        let len = body.len();
+        let msg = format!("POST / HTTP/1.1\r\nContent-Length: {len}\r\n\r\n{body}");
+        assert!(request(addr, &msg).starts_with("HTTP/1.1 200"));
+    }
+    server.join().unwrap();
+    let result = child.wait_with_output().unwrap();
+    let counts: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(
+        (&counts["saved"], &counts["skipped"]),
+        (&1.into(), &3.into())
+    );
+    for entry in ignore::WalkBuilder::new(&*out)
+        .standard_filters(false)
+        .build()
+    {
+        let entry = entry.unwrap();
+        if entry.file_type().is_some_and(|kind| kind.is_file()) {
+            let text = std::fs::read_to_string(entry.path()).unwrap();
+            assert!(
+                !text.contains("not-a-real-key"),
+                "{}",
+                entry.path().display()
+            );
+        }
+    }
+}
+
+#[test]
 fn replay_uses_the_captured_response_and_detects_a_changed_build() {
     let Some(py) = common::python() else { return };
     let root = scratch("replay");

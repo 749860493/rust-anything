@@ -109,7 +109,11 @@ fn method_name(method: &str) -> &'static str {
 // A guard against common mistakes in explicitly opted-in fixtures. The default trace
 // does not rely on this heuristic. Never replace a secret with a fake golden value.
 fn sensitive(text: &str) -> bool {
-    let text = http::percent_decode(text).to_ascii_lowercase();
+    let text = http::percent_decode(text);
+    if crate::personal_data::key(&text) {
+        return true;
+    }
+    let text = text.to_ascii_lowercase();
     [
         "authorization",
         "x-auth",
@@ -371,6 +375,33 @@ mod tests {
         assert!(sensitive("ProXY-Authorization"));
         assert!(sensitive(r#"{"password":"x"}"#));
         assert!(!sensitive("/items?page=1"));
+    }
+
+    #[test]
+    fn key_blocks_and_access_keys_are_sensitive_without_a_field_name() {
+        for kind in ["", "RSA ", "EC ", "OPENSSH ", "ENCRYPTED ", "pgp "] {
+            let label = format!("-----BEGIN {kind}PRIVATE KEY");
+            for text in [
+                format!("{label}-----\nMII"),
+                format!(r#"{{"file":"{label}-----\nMII"}}"#),
+                format!("file={}-----%0AMII", label.replace(' ', "+")),
+                format!("file={}-----%0AMII", label.replace(' ', "%20")),
+            ] {
+                assert!(sensitive(&text), "{text}");
+            }
+        }
+        assert!(sensitive("-----BEGIN PGP PRIVATE KEY BLOCK-----"));
+        assert!(sensitive(&format!(
+            r#"{{"id":"AKIA{}"}}"#,
+            "A1B2C3D4E5F6G7H8"
+        )));
+        for text in [
+            "The private key is stored safely.",
+            "-----BEGIN PUBLIC KEY-----",
+            "-----BEGIN CERTIFICATE-----",
+        ] {
+            assert!(!sensitive(text), "{text}");
+        }
     }
 
     #[test]
