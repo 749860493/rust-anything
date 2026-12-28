@@ -1944,9 +1944,11 @@ fn collect_function_definitions<'t>(
     out: &mut Vec<(Node<'t>, bool)>,
 ) {
     let alternative = node.child_by_field_name("alternative");
-    let condition = node
-        .child_by_field_name("condition")
-        .map(|c| text(c, source).trim());
+    // `#if (1)` and `#if ((0))` are the same conditions as the bare forms, as `declares_type`
+    // and `pragma_pack_ranges` already read them.
+    let condition = node.child_by_field_name("condition").map(|c| {
+        text(c, source).trim_matches(|c: char| c.is_whitespace() || matches!(c, '(' | ')'))
+    });
     let (skip_body, skip_alternative) = match node.kind() {
         "preproc_if" | "preproc_elif" => (condition == Some("0"), condition == Some("1")),
         _ => (false, false),
@@ -3327,6 +3329,28 @@ int same(struct T p) { struct T { int x; }; return p.x; }
             "#ifndef APP_C\n#define APP_C\nint main(void) { return 0; }\n#endif\n"
         ));
         assert!(defines_main("extern \"C\" int main(void) { return 0; }\n"));
+    }
+
+    #[test]
+    fn parenthesized_if_conditions_are_read_like_the_bare_forms() {
+        // `#if (1)` compiles its branch and `#if ((0))` leaves its branch out.
+        let src = "#if (1)\n\
+                   int picked(int x) { return x + 1; }\n\
+                   #else\n\
+                   int picked(int x) { return x + 2; }\n\
+                   #endif\n\
+                   #if ((0))\n\
+                   int absent(int x) { return x; }\n\
+                   #endif\n";
+        let fns = exports("cond.c", src);
+        let summary: Vec<(&str, bool)> = fns
+            .iter()
+            .map(|f| (f.name.as_str(), f.blocker.is_none()))
+            .collect();
+        assert_eq!(summary, [("picked", true)]);
+        assert!(defines_main(
+            "#if (1)\nint main(void) { return 0; }\n#endif\n"
+        ));
     }
 
     #[test]
