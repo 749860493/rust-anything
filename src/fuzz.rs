@@ -1426,7 +1426,7 @@ fn from_journal(
 fn nothing_recorded(crate_dir: &Path, generated: usize, seed: u64) -> anyhow::Error {
     let timed_out = std::fs::read_to_string(crate_dir.join(WORK_DIR).join(harness::TIMED_OUT))
         .ok()
-        .and_then(|t| serde_json::from_str::<Vec<Value>>(&t).ok())
+        .and_then(|t| serde_json::from_str::<Vec<Value>>(crate::lang::without_bom(&t)).ok())
         .map_or(0, |t| t.len());
     let dropped = harness::last_dropped(crate_dir);
     anyhow::anyhow!(
@@ -3572,5 +3572,23 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn a_timeout_list_saved_with_a_bom_still_says_how_many_timed_out() {
+        let dir = crate::app::temp_dir("nothing-recorded-bom").unwrap();
+        let work = dir.join(WORK_DIR);
+        std::fs::create_dir_all(&work).unwrap();
+        let timed_out = json!([
+            { "fn": "f", "args": [1] },
+            { "fn": "f", "args": [2] },
+        ]);
+        std::fs::write(
+            work.join(harness::TIMED_OUT),
+            format!("\u{feff}{timed_out}"),
+        )
+        .unwrap();
+        let message = nothing_recorded(&dir, 2, 7).to_string();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(message.contains("2 timed out in the original"), "{message}");
     }
 }
