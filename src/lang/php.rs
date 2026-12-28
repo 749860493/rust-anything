@@ -478,16 +478,20 @@ pub fn scan(source: &str) -> FileFacts {
         "object_creation_expression" => {
             if let Some(target) = named_children(node)
                 .into_iter()
-                .next()
-                .filter(|n| matches!(n.kind(), "name" | "qualified_name"))
+                .find(|n| n.kind() != "comment")
             {
-                let class = text(target, source)
-                    .trim_start_matches('\\')
-                    .to_ascii_lowercase();
-                if class.starts_with("reflection") && !class.contains('\\') {
-                    add(&mut facts, Risk::Reflection, node);
-                } else if class == "fiber" || class.starts_with("parallel\\") {
-                    add(&mut facts, Risk::Concurrency, node);
+                let raw = text(target, source).to_ascii_lowercase();
+                let class = match target.kind() {
+                    "name" | "qualified_name" => Some(raw.trim_start_matches('\\')),
+                    "relative_name" if is_global_namespace(node) => raw.strip_prefix("namespace\\"),
+                    _ => None,
+                };
+                if let Some(class) = class {
+                    if class.starts_with("reflection") && !class.contains('\\') {
+                        add(&mut facts, Risk::Reflection, node);
+                    } else if class == "fiber" || class.starts_with("parallel\\") {
+                        add(&mut facts, Risk::Concurrency, node);
+                    }
                 }
             }
         }
@@ -532,6 +536,23 @@ pub fn scan(source: &str) -> FileFacts {
         _ => {}
     });
     facts
+}
+
+fn is_global_namespace(mut node: Node<'_>) -> bool {
+    let start = node.start_byte();
+    while let Some(parent) = node.parent() {
+        if parent.kind() == "namespace_definition" {
+            return parent.child_by_field_name("name").is_none();
+        }
+        if parent.kind() == "program" {
+            return named_children(parent)
+                .into_iter()
+                .rfind(|c| c.kind() == "namespace_definition" && c.start_byte() < start)
+                .is_none_or(|ns| ns.child_by_field_name("name").is_none());
+        }
+        node = parent;
+    }
+    true
 }
 
 /// Namespace roots of common Composer packages: `use GuzzleHttp\Client` needs `guzzlehttp/guzzle`.
@@ -3395,6 +3416,7 @@ function one_line() { return 1; }\n";
             "<?php new LightReflection();",
             r#"<?php new App\ReflectionHelper();"#,
             r#"<?php new class { public string $msg = "Reflection"; };"#,
+            r#"<?php namespace App; new namespace\ReflectionClass($x);"#,
         ] {
             let facts = scan(src);
             assert!(!facts.risks.contains_key(&Risk::Reflection), "{src}");
@@ -3405,6 +3427,7 @@ function one_line() { return 1; }\n";
             "<?php new CarbonFiber();",
             r#"<?php new App\Fiber();"#,
             r#"<?php new Logger("parallel\\worker");"#,
+            r#"<?php namespace App { new namespace\Fiber($fn); }"#,
         ] {
             let facts = scan(src);
             assert!(!facts.risks.contains_key(&Risk::Concurrency), "{src}");
@@ -3413,6 +3436,8 @@ function one_line() { return 1; }\n";
         for src in [
             "<?php new ReflectionClass($x);",
             r#"<?php new \ReflectionMethod($a, $b);"#,
+            "<?php new /* note */ ReflectionClass($x);",
+            r#"<?php new namespace\ReflectionClass($x);"#,
         ] {
             let facts = scan(src);
             assert!(facts.risks.contains_key(&Risk::Reflection), "{src}");
@@ -3423,6 +3448,9 @@ function one_line() { return 1; }\n";
             r#"<?php new \Fiber($fn);"#,
             r#"<?php new parallel\Runtime();"#,
             r#"<?php new \parallel\Runtime();"#,
+            "<?php new /* note */ Fiber($fn);",
+            r#"<?php new /* note */ parallel\Runtime();"#,
+            r#"<?php new namespace\Fiber($fn);"#,
         ] {
             let facts = scan(src);
             assert!(facts.risks.contains_key(&Risk::Concurrency), "{src}");
