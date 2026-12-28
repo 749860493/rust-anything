@@ -555,6 +555,25 @@ impl<'a> Visit<'a> for DecodeFinder {
     }
 }
 
+/// The script of `new URL("./job.ts", import.meta.url)`, how a bundler finds a worker.
+fn script_url(it: &NewExpression<'_>) -> Option<String> {
+    let [
+        Argument::StringLiteral(path),
+        Argument::StaticMemberExpression(base),
+    ] = &it.arguments[..]
+    else {
+        return None;
+    };
+    let path = path.value.display().to_string();
+    let is_script = [".ts", ".mts", ".js", ".mjs", ".tsx", ".jsx"]
+        .iter()
+        .any(|ext| path.ends_with(ext));
+    let is_module_url =
+        matches!(base.object, Expression::ImportMeta(_)) && base.property.name == "url";
+
+    (is_script && is_module_url && path.starts_with('.')).then_some(path)
+}
+
 /// The names an expression reads, outside functions nested in it.
 struct Names(Vec<String>);
 
@@ -836,6 +855,9 @@ impl<'a> Visit<'a> for Collector {
                 self.add(Risk::DateParsing, it.span);
             }
             Some("URL" | "URLSearchParams" | "TextEncoder" | "TextDecoder") => {
+                if let Some(file) = script_url(it) {
+                    self.import(file, false, true);
+                }
                 self.add(Risk::WebApis, it.span);
             }
             Some("Function") => self.add(Risk::DynamicCode, it.span),
@@ -1340,6 +1362,18 @@ mod tests {
         ] {
             assert!(scan("t.ts", code).risks.is_empty(), "{code}");
         }
+    }
+
+    #[test]
+    fn a_worker_file_is_an_import() {
+        let facts = scan(
+            "a.ts",
+            "const w = new Worker(new URL('./job.ts', import.meta.url), { type: 'module' })\n\
+             const logo = new URL('./logo.png', import.meta.url)\n\
+             const site = new URL('./page.js', base)\n",
+        );
+        let imports: Vec<_> = facts.imports.iter().map(|i| &i.specifier[..]).collect();
+        assert_eq!(imports, ["./job.ts"]);
     }
 
     #[test]
