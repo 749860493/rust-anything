@@ -120,10 +120,10 @@ export default function ProPage({
             </div>
             <div className="rounded-xl border border-line bg-card p-4 sm:p-5">
               <p className="text-sm font-semibold">{t.card.title}</p>
-              <dl className="my-3 flex flex-wrap gap-x-6 gap-y-3 border-y border-line py-3 text-sm text-muted">
-                <div><dt>{t.card.free}</dt><dd className="font-display text-xl font-semibold text-fg sm:text-2xl">2.63×</dd></div>
-                <div><dt>{t.card.pro}</dt><dd className="font-display text-xl font-semibold text-rust sm:text-2xl">1.35–2.28×</dd></div>
-                <div className="max-[359px]:hidden"><dt>{t.card.cost}</dt><dd className="font-display text-xl font-semibold text-rust sm:text-2xl">$0.06–0.54</dd></div>
+              <dl className="my-3 flex flex-wrap gap-3 border-y border-line py-3 text-xs text-muted sm:gap-x-6 sm:text-sm">
+                <div><dt>{t.card.free}</dt><dd className="font-display text-lg font-semibold text-fg sm:text-2xl">2.63×</dd></div>
+                <div><dt>{t.card.pro}</dt><dd className="font-display text-lg font-semibold text-rust sm:text-2xl">1.35–2.28×</dd></div>
+                <div className="max-[359px]:hidden"><dt>{t.card.cost}</dt><dd className="font-display text-lg font-semibold text-rust sm:text-2xl">$0.06–0.54</dd></div>
               </dl>
               <p className="text-sm leading-snug text-muted">{t.card.text}</p>
             </div>
