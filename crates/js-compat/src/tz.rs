@@ -128,6 +128,7 @@ impl Zone {
     }
 
     /// `getRawOffset()`: an `OlsonTimeZone`'s raw offset now, a `SimpleTimeZone`'s own.
+    #[cfg(unix)]
     fn raw_offset_now(&self) -> i32 {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -493,6 +494,7 @@ pub fn at_load() -> Arc<Zone> {
 }
 
 /// ICU's `TimeZone::detectHostTimeZone`.
+#[cfg(unix)]
 fn detect() -> Zone {
     let (id, raw_offset) = host::id_and_raw_offset();
     if id.is_empty() {
@@ -820,17 +822,58 @@ mod host {
 }
 
 #[cfg(not(unix))]
-mod host {
-    //! ICU finds the zone through Windows' own settings, which this port does not read: it follows
-    //! `TZ` when ICU knows the ID, and UTC otherwise.
+fn detect() -> Zone {
+    windows_zone(&std::env::var("TZ").unwrap_or_default())
+}
 
-    pub(super) fn id_and_raw_offset() -> (Vec<u8>, i32) {
-        let id = std::env::var("TZ").unwrap_or_default().into_bytes();
-        match super::Zone::named(&id) {
-            Some(zone) => (id, zone.raw_offset_now()),
-            None => (b"Etc/UTC".to_vec(), 0),
+/// On Windows, follow `TZ` as Node does. We don't read the system settings when it is absent.
+#[cfg(any(not(unix), test))]
+fn windows_zone(id: &str) -> Zone {
+    Zone::named(id.as_bytes())
+        .or_else(|| gmt_offset(id).map(Zone::fixed))
+        .unwrap_or_else(Zone::utc)
+}
+
+/// ICU custom IDs such as GMT+5, GMT+0530 and GMT-03:30:15. A plus means east of UTC,
+/// unlike the POSIX TZ strings that the C library handles on Unix.
+#[cfg(any(not(unix), test))]
+fn gmt_offset(id: &str) -> Option<i32> {
+    fn digits(s: &str) -> Option<i32> {
+        if !s.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
         }
+        s.parse().ok()
     }
+
+    let (prefix, rest) = id.split_at_checked(3)?;
+    if !prefix.eq_ignore_ascii_case("GMT") {
+        return None;
+    }
+    let (sign, time) = rest.split_at_checked(1)?;
+    let sign = match sign {
+        "+" => 1,
+        "-" => -1,
+        _ => return None,
+    };
+    let (h, m, s) = if let Some((h, rest)) = time.split_once(':') {
+        let (m, s) = rest.split_once(':').unwrap_or((rest, "00"));
+        if h.len() > 2 || m.len() != 2 || s.len() != 2 {
+            return None;
+        }
+        (digits(h)?, digits(m)?, digits(s)?)
+    } else {
+        let n = digits(time)?;
+        match time.len() {
+            1 | 2 => (n, 0, 0),
+            3 | 4 => (n / 100, n % 100, 0),
+            5 | 6 => (n / 10_000, n / 100 % 100, n % 100),
+            _ => return None,
+        }
+    };
+    if h > 23 || m > 59 || s > 59 {
+        return None;
+    }
+    Some(sign * (h * 3600 + m * 60 + s) * 1000)
 }
 
 #[cfg(test)]
@@ -881,6 +924,35 @@ mod tests {
         assert!(is_valid_olson_id(b"JST-9"));
         assert_eq!(skip_zone_id_prefix(b"posix/Asia/Tokyo"), b"Asia/Tokyo");
         assert_eq!(skip_zone_id_prefix(b"right/UTC"), b"UTC");
+    }
+
+    #[test]
+    fn windows_tz_matches_node_for_gmt_offsets() {
+        // On Windows, TZ=GMT+05:30 puts the epoch at 05:30 and local midnight at -19800000.
+        for (id, seconds) in [
+            ("GMT+05:30", 19_800),
+            ("GMT-3:30", -12_600),
+            ("gmt+8", 28_800),
+            ("GMT+530", 19_800),
+            ("GMT-023045", -9_045),
+            ("GMT+23:59:59", 86_399),
+            ("Etc/GMT+5", -18_000),
+        ] {
+            let zone = windows_zone(id);
+            let offset = f64::from(seconds * 1000);
+            assert_eq!(zone.offset(0.0), offset, "{id}");
+            assert_eq!(crate::date::from_local(&zone, 0.0), -offset, "{id}");
+        }
+        for id in [
+            "GMT+24",
+            "GMT+1:60",
+            "GMT+1:02:60",
+            "GMT+5:3",
+            "GMT++5",
+            "UTC+8",
+        ] {
+            assert_eq!(windows_zone(id).offset(0.0), 0.0, "{id}");
+        }
     }
 
     #[test]
