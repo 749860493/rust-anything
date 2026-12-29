@@ -369,6 +369,13 @@ fn manifest_entries(root: &Path, lang: Lang) -> Vec<EntryPoint> {
                     name: Some(name),
                     evidence: format!("`{project}` uses the web SDK"),
                 });
+            } else if uses_sdk(&text, "Functions") {
+                out.push(EntryPoint {
+                    kind: "server",
+                    path: dir,
+                    name: Some(name),
+                    evidence: format!("`{project}` uses the functions SDK"),
+                });
             } else if uses_sdk(&text, "Worker") {
                 // The SDK sets `OutputType` to `Exe`, so the project file does not say it.
                 out.push(EntryPoint {
@@ -2003,6 +2010,25 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
         let plan = whole_app(&dir, &report);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(plan.shape, "server", "{:?}", plan.entry_points);
+    }
+
+    #[test]
+    fn an_azure_functions_project_is_a_server() {
+        let dir = repo(&[
+            (
+                "Functions.csproj",
+                "<Project Sdk=\"Microsoft.NET.Sdk.Functions\"></Project>\n",
+            ),
+            (
+                "Hello.cs",
+                "public static class Hello { public static void Run() {} }\n",
+            ),
+        ]);
+        let report = crate::analyze::analyze(&dir).unwrap();
+        let plan = whole_app(&dir, &report);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(plan.shape, "server", "{:?}", plan.entry_points);
+        assert_eq!(plan.entry_points[0].kind, "server");
     }
 
     #[test]
