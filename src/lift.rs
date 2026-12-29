@@ -31,7 +31,9 @@ const BINDING_DEPS: [&str; 9] = [
     "jni",
 ];
 const GENERATED_FILES: [&str; 3] = ["build.rs", "index.cjs", "index.d.ts"];
-const GENERATED_DIRS: [&str; 7] = ["python", "go", "ruby", "java", "include", "shadow", "pkg"];
+const GENERATED_DIRS: [&str; 11] = [
+    "python", "go", "ruby", "java", "php", "cs", "ps", "swift", "include", "shadow", "pkg",
+];
 const GENERATED_MODULES: [&str; 6] = ["js", "wire", "pyconv", "rbconv", "utf16", "pynum"];
 const ASSET_DIRS: [&str; 9] = [
     "assets",
@@ -2955,6 +2957,44 @@ mod tests {
         let found = super::path_dependencies(&[rust.join("unit-rs")], &rust);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(found, [rust.join("leaf"), rust.join("shared")]);
+    }
+
+    /// `bridge` writes a wrapper into `php/`, `cs/`, `ps/` or `swift/` for those languages, as
+    /// it writes `go/`, `ruby/` and `java/` for theirs. Lifting the crate makes it a plain
+    /// library: none of those generated wrappers may stay beside the port it no longer calls.
+    #[test]
+    fn strip_unit_removes_all_the_wrappers_bridge_generates() {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("lift-strip-wrappers").unwrap());
+        let dir = scratch.path().join("text-rs");
+        write(
+            &dir,
+            "Cargo.toml",
+            "[package]\nname = \"text-rs\"\nversion = \"0.1.0\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n",
+        );
+        write(&dir, "rust-anything.json", "{}\n");
+        write(&dir, "src/lib.rs", "pub mod port;\n");
+        write(
+            &dir,
+            "src/port.rs",
+            "pub fn len(s: &str) -> usize { s.len() }\n",
+        );
+        for path in [
+            "php/text_rs.php",
+            "cs/TextRs.cs",
+            "ps/text_rs.ps1",
+            "swift/TextRs.swift",
+            "swift/TextRsNative/module.modulemap",
+        ] {
+            write(&dir, path, "// generated wrapper\n");
+        }
+        strip_unit(&dir).unwrap();
+        for wrapper in ["php", "cs", "ps", "swift"] {
+            assert!(
+                !dir.join(wrapper).exists(),
+                "{wrapper}/ is a wrapper bridge generated and is still in the lifted crate"
+            );
+        }
+        assert!(dir.join("src/port.rs").is_file());
     }
 
     use super::*;
