@@ -561,8 +561,12 @@ const DRIVER_RB: &str = r#"
 require "json"
 require "stringio"
 
+def rust_anything_strip_bom(text)
+  text.delete_prefix("\uFEFF")
+end
+
 def lines(path)
-  File.readlines(path, chomp: true).reject { |line| line.strip.empty? }.map { |l| JSON.parse(l) }
+  rust_anything_strip_bom(File.read(path)).lines(chomp: true).reject { |line| line.strip.empty? }.map { |l| JSON.parse(l) }
 end
 
 mode, targets_path, cases_path, out_path, min_ms, *files = ARGV
@@ -649,7 +653,7 @@ case mode
 when "record"
   progress = ENV["RUST_ANYTHING_PROGRESS"]
   File.open(out_path, "w") do |out|
-    JSON.parse(File.read(cases_path)).each_with_index do |c, index|
+    JSON.parse(rust_anything_strip_bom(File.read(cases_path))).each_with_index do |c, index|
       File.open(progress, "a") { |p| p.puts(index) } if progress
       line = { "fn" => c["fn"], "args" => c["args"] }
       line["kwargs"] = c["kwargs"] if c["kwargs"]
@@ -2057,5 +2061,21 @@ end)";
             assert!(!rs.contains(&format!("{name}: magnus::Value")), "{rs}");
             assert!(!rs.contains(&format!("{name}: String, ")), "{rs}");
         }
+    }
+    #[test]
+    fn the_driver_reads_a_cases_file_saved_with_a_utf8_bom() {
+        let d = driver();
+        assert!(
+            d.contains("def rust_anything_strip_bom(text)"),
+            "no BOM helper in the Ruby driver"
+        );
+        assert!(
+            d.contains("rust_anything_strip_bom(File.read(cases_path))"),
+            "record path does not strip the BOM"
+        );
+        assert!(
+            d.contains("rust_anything_strip_bom(File.read(path)).lines"),
+            "lines() does not strip the BOM"
+        );
     }
 }
