@@ -1834,15 +1834,11 @@ fn recorded_values(crate_dir: &Path, manifest: &Manifest) -> Option<Recorded> {
     if manifest.language == crate::lang::Lang::Python {
         let files = source_files(manifest);
         let known: HashSet<_> = files.iter().cloned().collect();
-        recorded.python_imports = harness::python_closure(
-            &manifest.root,
-            files,
-            harness::PythonImports::PreferPackages,
-        )
-        .into_iter()
-        .filter(|file| !known.contains(file))
-        .filter_map(|file| std::fs::read_to_string(file).ok())
-        .collect();
+        recorded.python_imports = harness::python_value_sources(&manifest.root, files)
+            .into_iter()
+            .filter(|file| !known.contains(file))
+            .filter_map(|file| std::fs::read_to_string(file).ok())
+            .collect();
     }
     Some(recorded)
 }
@@ -12282,9 +12278,8 @@ mod guard_tests {
         std::fs::remove_dir_all(repo).unwrap();
     }
 
-    #[test]
-    fn python_imported_values_in_a_path_dependency() {
-        let (repo, krate, _, mut m) = dependency_that_needs_proof("guard-dep-python-imports");
+    fn python_dependency(tag: &str) -> (PathBuf, PathBuf, Manifest) {
+        let (repo, krate, _, mut m) = dependency_that_needs_proof(tag);
         m.language = crate::lang::Lang::Python;
         m.kind = crate::bridge::Kind::Pyo3;
         m.unit = "app/builder.py".into();
@@ -12292,6 +12287,79 @@ mod guard_tests {
         let app = repo.join("app");
         std::fs::create_dir(&app).unwrap();
         std::fs::write(app.join("__init__.py"), "").unwrap();
+        (repo, krate, m)
+    }
+
+    #[test]
+    fn python_package_attributes_can_hide_submodules() {
+        let (repo, krate, m) = python_dependency("guard-dep-python-attr");
+        let rules = repo.join("app/rules");
+        std::fs::create_dir(&rules).unwrap();
+        std::fs::write(repo.join(&m.unit), "from .rules import values as items\n").unwrap();
+        let init = rules.join("__init__.py");
+        std::fs::write(
+            &init,
+            "values = ['hello world ' + n for n in ('one', 'two', 'three')]\n",
+        )
+        .unwrap();
+        let child = rules.join("values.py");
+        std::fs::write(
+            &child,
+            "data = ['hello world one', 'hello world two', 'hello world three']\n",
+        )
+        .unwrap();
+        assert!(harness::imported_closure(&m, vec![repo.join(&m.unit)]).contains(&child));
+        let literals = literals_check(&krate, &m).unwrap();
+        let runtime = runtime_check(&krate, &m);
+        assert!(
+            !literals.passed
+                && !runtime.passed
+                && runtime.detail.contains("holds 3 recorded values"),
+            "{literals:?} {runtime:?}"
+        );
+
+        // Without the binding, Python imports the child. An explicit import also loads it.
+        for source in ["", "from . import values\n"] {
+            std::fs::write(&init, source).unwrap();
+            assert!(literals_check(&krate, &m).unwrap().passed);
+            assert!(runtime_check(&krate, &m).passed);
+        }
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn python_absolute_imports_start_above_the_package() {
+        let (repo, krate, mut m) = python_dependency("guard-dep-python-absolute");
+        let src = repo.join("src");
+        std::fs::create_dir_all(src.join("app")).unwrap();
+        m.unit = "src/app/builder.py".into();
+        m.exports[0].file = m.unit.clone();
+        std::fs::write(src.join("app/__init__.py"), "").unwrap();
+        let table = "values = ['hello world one', 'hello world two', 'hello world three']\n";
+        std::fs::write(repo.join("rules.py"), table).unwrap();
+        std::fs::write(src.join("app/rules.py"), table).unwrap();
+        for source in ["import rules\n", "from rules import values\n"] {
+            std::fs::write(repo.join(&m.unit), source).unwrap();
+            std::fs::write(src.join("rules.py"), "values = []\n").unwrap();
+            let literals = literals_check(&krate, &m).unwrap();
+            let runtime = runtime_check(&krate, &m);
+            assert!(
+                !literals.passed
+                    && !runtime.passed
+                    && runtime.detail.contains("holds 3 recorded values"),
+                "{literals:?} {runtime:?}"
+            );
+            std::fs::write(src.join("rules.py"), table).unwrap();
+            assert!(literals_check(&krate, &m).unwrap().passed);
+            assert!(runtime_check(&krate, &m).passed);
+        }
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn python_imported_values_in_a_path_dependency() {
+        let (repo, krate, m) = python_dependency("guard-dep-python-imports");
+        let app = repo.join("app");
         std::fs::write(
             app.join("builder.py"),
             "from .rules import values\ndef f(i): return values[i]\n",

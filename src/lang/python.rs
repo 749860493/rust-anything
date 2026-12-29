@@ -1999,7 +1999,7 @@ pub fn resolve_with(
 /// Modules compiled into CPython on Linux, macOS and Windows (`sys.builtin_module_names`): the
 /// import system finds them before it looks at `sys.path`, so no file can stand in for them.
 /// Other standard-library modules are files, and a script's sibling of the same name wins.
-const BUILT_IN: &[&str] = &[
+pub(crate) const BUILT_IN: &[&str] = &[
     "sys",
     "builtins",
     "marshal",
@@ -2612,6 +2612,15 @@ fn unwrap_grouped_target(mut node: Node) -> Node {
             _ => return node,
         }
     }
+}
+
+/// Names a package initializer can bind before a caller tries a submodule.
+pub(crate) fn module_bound_names(source: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    if let Some(tree) = parse(source) {
+        bindings(tree.root_node(), source, &mut names);
+    }
+    names
 }
 
 fn bindings(root: Node<'_>, source: &str, out: &mut Vec<String>) {

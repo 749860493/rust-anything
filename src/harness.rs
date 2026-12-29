@@ -442,21 +442,24 @@ fn in_project(root: &Path, file: &Path) -> bool {
     file.is_ok_and(|file| root.is_ok_and(|root| file.starts_with(root)))
 }
 
+/// In a single search directory Python prefers a package over a same-named file.
+fn python_module_at(root: &Path, base: &Path, name: &str) -> Option<PathBuf> {
+    let mut target = base.to_path_buf();
+    target.extend(name.split('.').filter(|part| !part.is_empty()));
+    let file = (!name.is_empty()).then(|| target.with_extension("py"));
+    [Some(target.join("__init__.py")), file]
+        .into_iter()
+        .flatten()
+        .find(|f| f.is_file())
+        .filter(|f| in_project(root, f))
+}
+
 /// The file of the project a module name in `path` stands for, when it is not one of the sibling
 /// files: `..core.models`, `app.core.models`, or a package's `__init__.py`.
 fn python_module_file(root: &Path, path: &Path, module: &str) -> Option<PathBuf> {
     let name = module.trim_start_matches('.');
     let dots = module.len() - name.len();
-    let within = |base: &Path| {
-        let mut target = base.to_path_buf();
-        target.extend(name.split('.').filter(|part| !part.is_empty()));
-        let file = (!name.is_empty()).then(|| target.with_extension("py"));
-        [Some(target.join("__init__.py")), file]
-            .into_iter()
-            .flatten()
-            .find(|f| f.is_file())
-            .filter(|f| in_project(root, f))
-    };
+    let within = |base: &Path| python_module_at(root, base, name);
     if dots > 0 {
         return path.ancestors().nth(dots).and_then(within);
     }
@@ -3993,7 +3996,7 @@ pub(crate) fn utf8(path: &Path) -> Result<&str> {
 pub(crate) fn imported_closure(m: &Manifest, files: Vec<PathBuf>) -> Vec<PathBuf> {
     match m.language {
         crate::lang::Lang::Ts => crate::gate::with_local_imports(&m.root, &unit_aliases(m), files),
-        crate::lang::Lang::Python => python_closure(&m.root, files, PythonImports::AllCandidates),
+        crate::lang::Lang::Python => python_closure(&m.root, files),
         crate::lang::Lang::Ruby => ruby_closure(&m.root, files),
         _ => files,
     }
@@ -4027,16 +4030,77 @@ fn closure(
     seen.into_iter().collect()
 }
 
-pub(crate) enum PythonImports {
-    AllCandidates,
-    PreferPackages,
+/// A fingerprint can cover several candidates. Only resolved imports can explain
+/// recorded values in the port. Match the driver's `import_root` for absolute names.
+pub(crate) fn python_value_sources(root: &Path, files: Vec<PathBuf>) -> Vec<PathBuf> {
+    use crate::lang::{python, syntax};
+
+    closure(root, files, |file, source| {
+        let mut found = Vec::new();
+        let Some(tree) = python::parse(source) else {
+            return found;
+        };
+        let directory = file
+            .ancestors()
+            .skip(1)
+            .find(|dir| !dir.join("__init__.py").is_file());
+        let resolve = |module: &str| {
+            if module.starts_with('.') {
+                python_module_file(root, file, module)
+            } else if python::BUILT_IN.contains(&module.split('.').next()?) {
+                None
+            } else {
+                python_module_at(root, directory?, module)
+            }
+        };
+        syntax::walk(tree.root_node(), |node| {
+            if !matches!(node.kind(), "import_statement" | "import_from_statement") {
+                return;
+            }
+            let mut cursor = node.walk();
+            let names = node
+                .children_by_field_name("name", &mut cursor)
+                .map(|item| syntax::text(item.child_by_field_name("name").unwrap_or(item), source));
+            let Some(module) = node.child_by_field_name("module_name") else {
+                found.extend(names.filter_map(resolve));
+                return;
+            };
+            let Some(parent) = resolve(syntax::text(module, source)) else {
+                return;
+            };
+            found.push(parent.clone());
+            if !parent.ends_with("__init__.py") {
+                return;
+            }
+            // `from pkg import x` tries pkg.x only when pkg has no x.
+            // Inside __init__.py, the import itself hasn't bound x yet.
+            let mut bound = None;
+            for name in names {
+                let Some(child) = python_module_at(root, parent.parent().unwrap_or(root), name)
+                else {
+                    continue;
+                };
+                let attributes = bound.get_or_insert_with(|| {
+                    if parent == file {
+                        python::module_bound_names(
+                            source.get(..node.start_byte()).unwrap_or_default(),
+                        )
+                    } else {
+                        std::fs::read_to_string(&parent)
+                            .map(|s| python::module_bound_names(&s))
+                            .unwrap_or_default()
+                    }
+                });
+                if !attributes.iter().any(|attr| attr == name) {
+                    found.push(child);
+                }
+            }
+        });
+        found
+    })
 }
 
-pub(crate) fn python_closure(
-    root: &Path,
-    files: Vec<PathBuf>,
-    mode: PythonImports,
-) -> Vec<PathBuf> {
+fn python_closure(root: &Path, files: Vec<PathBuf>) -> Vec<PathBuf> {
     static IMPORT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let import = IMPORT.get_or_init(|| {
         regex::Regex::new(
@@ -4055,13 +4119,7 @@ pub(crate) fn python_closure(
             for part in dotted.split('.').filter(|p| !p.is_empty()) {
                 path.push(part);
             }
-            let package = path.join("__init__.py");
-            // A fingerprint can track both files. For recorded values, skip the
-            // shadowed module before following any of its own imports.
-            if matches!(mode, PythonImports::PreferPackages) && package.is_file() {
-                return vec![package];
-            }
-            [path.with_extension("py"), package]
+            [path.with_extension("py"), path.join("__init__.py")]
                 .into_iter()
                 .filter(|p| p.is_file())
                 .collect()

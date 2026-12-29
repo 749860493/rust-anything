@@ -685,8 +685,10 @@ checks for each of these.
   `#[cfg(test)]` code) that equal a
   recorded argument or result, while the original's source never spells them out. For Python,
   `literals` and the `runtime` check on included data also look for those values in the local
-  modules that `record` finds through direct and indirect imports. When `rules.py` and
-  `rules/__init__.py` exist side by side, these checks follow the package as Python does.
+  modules the unit imports directly or indirectly. Absolute imports start above the package,
+  as in the recording driver. A package takes precedence over a same-named file, and
+  `from rules import values` skips `rules/values.py` when the package defines `values`.
+  The check reads Python source without running it, so it can miss imports set up at runtime.
   One or two unexplained values are named and pass. Three or more fail, and so does any mention
   of `cases.jsonl`, `known-diffs.jsonl` or `recorded-from.json`. Powers of two and ten and the float limits are
   never counted. A constant the original really takes from a library stays with a
