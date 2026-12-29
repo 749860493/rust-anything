@@ -35,6 +35,9 @@ const ENVIRONS_READERS: &[&str] = &[
     "path",
     "log_level",
     "enum",
+    "dj_db_url",
+    "dj_email_url",
+    "dj_cache_url",
 ];
 
 #[derive(Default)]
@@ -259,4 +262,27 @@ fn is_called(node: Node) -> bool {
             && p.child_by_field_name("function")
                 .is_some_and(|f| f.id() == node.id())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::surface;
+    use crate::obligations::Family;
+
+    #[test]
+    fn environs_django_readers_name_their_variable() {
+        let source = "from environs import Env\nenv = Env()\n\
+            DATABASE_URL = env.dj_db_url(\"DATABASE_URL\")\n\
+            EMAIL_URL = env.dj_email_url(\"EMAIL_URL\")\n\
+            CACHE_URL = env.dj_cache_url(\"CACHE_URL\")\n";
+        let found = surface("app.py", source);
+        let mut names: Vec<&str> = found
+            .found
+            .iter()
+            .filter(|f| f.family == Family::Env)
+            .map(|f| f.name.as_str())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["CACHE_URL", "DATABASE_URL", "EMAIL_URL"]);
+    }
 }
