@@ -1834,9 +1834,15 @@ fn recorded_values(crate_dir: &Path, manifest: &Manifest) -> Option<Recorded> {
     if manifest.language == crate::lang::Lang::Python {
         let files = source_files(manifest);
         let known: HashSet<_> = files.iter().cloned().collect();
+        let saved = crate::recording::saved_from(crate_dir);
         recorded.python_imports = harness::python_value_sources(&manifest.root, files)
             .into_iter()
             .filter(|file| !known.contains(file))
+            .filter(|file| {
+                saved
+                    .as_ref()
+                    .is_none_or(|saved| crate::recording::covers(saved, manifest, file))
+            })
             .filter_map(|file| std::fs::read_to_string(file).ok())
             .collect();
     }
@@ -12542,6 +12548,29 @@ mod guard_tests {
         assert!(!literals.passed && literals.detail.contains("core/lib/src/lib.rs"));
         assert!(!runtime.passed && runtime.detail.contains("holds 3 recorded values"));
         std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn python_imports_the_recording_does_not_cover_explain_nothing() {
+        let (repo, krate, m) = python_dependency("guard-dep-python-uncovered");
+        let table = "values = ['hello world one', 'hello world two', 'hello world three']\n";
+        let tables = repo.join("app/tables.py");
+        std::fs::write(repo.join(&m.unit), "from .tables import values\n").unwrap();
+        std::fs::write(&tables, table).unwrap();
+        crate::recording::save_fingerprint(&krate, &m, None).unwrap();
+        assert!(literals_check(&krate, &m).unwrap().passed);
+        assert!(runtime_check(&krate, &m).passed);
+
+        std::fs::write(&tables, "values = []\n").unwrap();
+        crate::recording::save_fingerprint(&krate, &m, None).unwrap();
+        std::fs::write(repo.join("app/__init__.py"), table).unwrap();
+        let stale = crate::recording::stale(&krate, &m);
+        let literals = literals_check(&krate, &m).unwrap();
+        let runtime = runtime_check(&krate, &m);
+        std::fs::remove_dir_all(repo).unwrap();
+        assert_eq!(stale, None);
+        assert!(!literals.passed, "{literals:?}");
+        assert!(!runtime.passed, "{runtime:?}");
     }
 
     #[test]

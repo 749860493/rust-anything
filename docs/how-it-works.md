@@ -686,7 +686,9 @@ checks for each of these.
   recorded argument or result, while the original's source never spells them out. For Python,
   `literals` and the `runtime` check on included data also look for those values in the local
   modules the unit imports directly or indirectly. Loading `app/builder.py` also runs
-  `app/__init__.py` if present, so its imports count too. Absolute imports start above the package,
+  `app/__init__.py` if present, so the check follows its imports too. A module counts only when the
+  recording covers it (`file_sha256` in `recorded-from.json`), so that an edit there makes the
+  recording stale. Absolute imports start above the package,
   except for built-ins, the recording driver's imports and common dependencies such as `re`.
   A `pkg.py` takes precedence over a directory without an initializer. For `from rules import values`,
   a package attribute takes precedence over `rules/values.py`. A bare annotation, a skipped

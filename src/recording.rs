@@ -472,6 +472,13 @@ fn digest_key(relative: &Path) -> String {
     parts.join("/")
 }
 
+pub(crate) fn covers(saved: &Value, m: &Manifest, file: &Path) -> bool {
+    saved.get(FILE_DIGESTS).is_none_or(|digests| {
+        file.strip_prefix(&m.root)
+            .is_ok_and(|file| digests.get(digest_key(file)).is_some())
+    })
+}
+
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes)
