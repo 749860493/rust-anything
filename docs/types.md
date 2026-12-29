@@ -82,7 +82,13 @@ the marker `{"$regexp": {"source": "a+", "flags": "gi"}}`: in recordings (`cases
 JSON path of `index.cjs` and on the binary wire (as JSON text, tag 8), and `index.cjs` makes a
 `new RegExp(source, flags)` of a result. A `RegExp` inside a structured value reaches a port that
 takes `serde_json::Value` as that marker; `js::RegExp::from_value` reads it and `to_value` writes
-one. `lastIndex` and other own properties do not cross. A port that takes the user's pattern must
+one. `lastIndex` and other own properties do not cross.
+
+When a port changes an argument in place, `index.cjs` replaces a `RegExp` in an object property,
+array element or map value if its source or flags changed. Otherwise it keeps the caller's
+instance and its `lastIndex`.
+
+A port that takes the user's pattern must
 reproduce the original's engine on it (V8's syntax, its errors and its matching): `bridge` says so
 for each such parameter, and a [domain](../skills/rust-anything/languages/typescript.md#declare-the-domain)
 narrows what `record`, `fuzz` and `gate` draw for it.

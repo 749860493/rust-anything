@@ -1989,7 +1989,7 @@ const fromUnits = (units) => {
 /// object (nested objects keep their identity where the shape did not change), what it printed
 /// goes to `process.stdout`, then the result is returned or the error thrown.
 const EFFECTS_CJS: &str = r#"const kindOf = v => Array.isArray(v) ? 'array' : v instanceof Map ? 'map' : v instanceof Set ? 'set'
-  : v instanceof Date ? 'date' : ArrayBuffer.isView(v) ? 'typed'
+  : v instanceof Date ? 'date' : v instanceof RegExp ? 'regexp' : ArrayBuffer.isView(v) ? 'typed'
   : v !== null && typeof v === 'object' ? 'object' : 'value'
 const merge = (old, fresh) => kindOf(old) !== 'value' && kindOf(old) === kindOf(fresh) && copyBack(old, fresh) ? old : fresh
 const copyBack = (target, source) => {
@@ -2019,6 +2019,9 @@ const copyBack = (target, source) => {
     case 'date':
       target.setTime(source.getTime())
       return true
+    case 'regexp':
+      // Reuse an unchanged pattern with its caller's lastIndex. Otherwise merge takes the new one.
+      return target.source === source.source && target.flags === source.flags
     case 'typed':
       if (target.length !== source.length) return false
       for (let i = 0; i < source.length; i++) target[i] = source[i]
@@ -3559,6 +3562,38 @@ console.log(JSON.stringify(out))
     }
 
     #[test]
+    fn the_cjs_wrapper_copies_back_changed_regexes() {
+        let m = fn_manifest(Kind::Napi, &["update"]);
+        let api =
+            parse_port("/// Port of `update`.\npub fn update(arg: &mut serde_json::Value) {\n}\n");
+        let script = [
+            "function load(require) {\n",
+            &index_cjs(&m, &api),
+            r#"
+}
+const assert = require('node:assert/strict')
+const re = (source, flags) => ({ $regexp: { source, flags } })
+const after = { 0: { patterns: [re('b', 'g'), re('a', 'i'), re('a', 'g'), {}, re('c', '')] } }
+load(() => ({ update: () => JSON.stringify({ after, error: null, ret: null, stdout: '' }) }))
+const shared = /a/g
+shared.lastIndex = 2
+const patterns = [shared, shared, shared, /old/, {}]
+const arg = { patterns }
+module.exports.update(arg)
+assert.equal(arg.patterns, patterns)
+assert.deepEqual(patterns[0], /b/g)
+assert.deepEqual(patterns[1], /a/i)
+assert.equal(patterns[2], shared)
+assert.equal(shared.lastIndex, 2)
+assert.deepEqual(patterns[3], {})
+assert.deepEqual(patterns[4], /c/)
+"#,
+        ]
+        .concat();
+        check_cjs(&script);
+    }
+
+    #[test]
     fn the_cjs_codec_keeps_marker_shaped_data() {
         let script = format!(
             "{CODEC_CJS}\n{}",
@@ -3609,11 +3644,16 @@ assert(encode(/x/y) === '{"$regexp":{"source":"x","flags":"y"}}', 'RegExp marker
 assert(Buffer.isBuffer(round(Buffer.from('hi'))) && round(Buffer.from('hi')).toString() === 'hi', 'Buffer skips Buffer.prototype.toJSON')
 "#
         );
-        let Ok(out) = std::process::Command::new("node")
-            .args(["-e", &script])
+        check_cjs(&script);
+    }
+
+    fn check_cjs(script: &str) {
+        let out = match std::process::Command::new("node")
+            .args(["-e", script])
             .output()
-        else {
-            return;
+        {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            result => result.unwrap(),
         };
         assert!(
             out.status.success(),
