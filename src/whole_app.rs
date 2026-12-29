@@ -100,7 +100,7 @@ const SERVER: &str = r#"WebApplication\.Create(?:Slim)?Builder|\bHttpListener\(|
 fn framework_pattern(lang: Lang) -> Option<&'static str> {
     Some(match lang {
         Lang::Go => {
-            r"\b(?:gin\.(?:Default|New)|echo\.New|fiber\.New|iris\.(?:Default|New)|grpc\.NewServer)\("
+            r"\b(?:gin\.(?:Default|New)|echo\.New|fiber\.New|iris\.(?:Default|New)|grpc\.NewServer|chi\.(?:NewRouter|New))\("
         }
         Lang::Python => {
             r"\b(?:Starlette|Litestar|Quart|Sanic|falcon\.(?:asgi\.)?App)\(|\bBottle\(\)"
@@ -1940,6 +1940,18 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
             "import Fastify from 'fastify';\nconst app = Fastify();\nexport default app;\n",
         )]);
         let report = crate::analyze::analyze_lang(&dir, Lang::Ts).unwrap();
+        let plan = whole_app(&dir, &report);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(plan.shape, "server", "{:?}", plan.entry_points);
+    }
+
+    #[test]
+    fn a_chi_router_is_a_server() {
+        let dir = repo(&[(
+            "main.go",
+            "package main\n\nfunc main() {\n\tr := chi.NewRouter()\n\t_ = r\n}\n",
+        )]);
+        let report = crate::analyze::analyze_lang(&dir, Lang::Go).unwrap();
         let plan = whole_app(&dir, &report);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(plan.shape, "server", "{:?}", plan.entry_points);
