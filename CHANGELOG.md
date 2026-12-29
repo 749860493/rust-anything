@@ -23,6 +23,7 @@
 - Go: the JSON wrapper sends `[]byte` and `[]uint8` arguments as lists of numbers. A port that changed the slice in place or took a `uint64` alongside it used to receive a base64 string that Rust could not decode as `Vec<i64>`. The wrapper rejects overlapping byte slice arguments before calling Rust if the port can write to either one.
 
 - On Windows, `record` and `gate` now follow absolute TypeScript and JavaScript imports with a drive letter. Changing a helper loaded by `require` could leave a recording looking current if none of the recorded cases ran the helper.
+- On Windows, `record` now watches conditions in JavaScript, TypeScript and Python files so it can find inputs that trigger rare exceptions.
 
 ## 6.5.0 (2026-12-29)
 
