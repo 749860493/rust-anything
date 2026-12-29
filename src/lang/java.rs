@@ -546,25 +546,27 @@ pub fn scan(source: &str) -> FileFacts {
                         }) => {}
                 "matches" | "replaceAll" | "replaceFirst" | "split" | "compile" => {
                     // Java regex is close to the `regex` crate; lookaround and backreferences are not.
-                    let pattern = node
+                    let args = node
                         .child_by_field_name("arguments")
-                        .and_then(|a| named_children(a).into_iter().next())
-                        .map(|a| text(a, source).to_string());
-                    // `"[" + chars + "]"` starts with a quote, but it is not a literal.
-                    let literal = node
-                        .child_by_field_name("arguments")
-                        .and_then(|a| named_children(a).into_iter().next())
-                        .is_some_and(|a| a.kind() == "string_literal");
-                    match pattern {
-                        Some(p) if literal => {
-                            let unescaped = p.trim_matches('"').replace("\\\\", "\\");
+                        .map(named_children)
+                        .unwrap_or_default();
+                    let takes_pattern = match name {
+                        "replaceAll" | "replaceFirst" => args.len() == 2,
+                        _ => !args.is_empty(),
+                    };
+                    if let Some(&first) = args.first().filter(|_| takes_pattern) {
+                        // `"[" + chars + "]"` starts with a quote, but it is not a literal.
+                        if first.kind() == "string_literal" {
+                            let unescaped =
+                                text(first, source).trim_matches('"').replace("\\\\", "\\");
                             if regex_needs_fancy(&unescaped, "")
                                 || crate::risks::regex_classes_differ(&unescaped)
                             {
                                 add(&mut facts, Risk::RegexSyntax, node);
                             }
+                        } else {
+                            add(&mut facts, Risk::DynamicRegex, node);
                         }
-                        _ => add(&mut facts, Risk::DynamicRegex, node),
                     }
                 }
                 "hashCode" => add(&mut facts, Risk::IntegerSemantics, node),
@@ -4183,5 +4185,30 @@ class Reader { static String home() { return getenv("HOME"); } }"#;
 
         let sync = r#"public class Sync { @SuppressWarnings("synchronized") public static int f() { return 1; } }"#;
         assert!(!scan(sync).risks.contains_key(&Risk::Concurrency));
+    }
+
+    #[test]
+    fn regex_method_checks_require_pattern_arity() {
+        for src in [
+            "class T { boolean f(Matcher m) { return m.matches(); } }",
+            "class T { void f(List<String> xs) { xs.replaceAll(s -> s.trim()); } }",
+            "class T { String f(Matcher m, String r) { return m.replaceAll(r) + m.replaceFirst(r); } }",
+            "class T { void f(List<String> xs, String a, String b) { Collections.replaceAll(xs, a, b); } }",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(!facts.risks.contains_key(&Risk::DynamicRegex), "{src}");
+            assert!(!facts.risks.contains_key(&Risk::RegexSyntax), "{src}");
+        }
+
+        for src in [
+            "class T { boolean f(String s, String pat) { return s.matches(pat); } }",
+            "class T { String f(String s, String pat, String repl) { return s.replaceAll(pat, repl); } }",
+            "class T { String f(String s, String pat, String repl) { return s.replaceFirst(pat, repl); } }",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(facts.risks.contains_key(&Risk::DynamicRegex), "{src}");
+        }
     }
 }
