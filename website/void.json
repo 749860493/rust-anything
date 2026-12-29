@@ -7,7 +7,9 @@
       "/en/*": { "to": "/:splat", "status": 301 },
       "/docs": { "to": "/docs/introduction/what-is-rust-anything", "status": 301 },
       "/docs/": { "to": "/docs/introduction/what-is-rust-anything", "status": 301 },
-      "/docs/*/": { "to": "/docs/:splat", "status": 301 }
+      "/docs/*/": { "to": "/docs/:splat", "status": 301 },
+      "/blog/": { "to": "/blog", "status": 301 },
+      "/blog/*/": { "to": "/blog/:splat", "status": 301 }
     },
     "rewrites": {
       "/": "/en",
@@ -22,7 +24,9 @@
       "/kvkk": "/en/kvkk",
       "/verify": "/en/verify",
       "/sponsor": "/en/sponsor",
-      "/docs/*": "/en/docs/:splat"
+      "/docs/*": "/en/docs/:splat",
+      "/blog": "/en/blog",
+      "/blog/*": "/en/blog/:splat"
     },
     "headers": {
       "/*.md": ["Content-Type: text/markdown; charset=utf-8"]

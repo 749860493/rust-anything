@@ -623,7 +623,7 @@ test('desktop navigation stays on a single centered row', async ({ page }) => {
     await page.evaluate(() => document.fonts.ready)
     const nav = page.locator('header nav:visible').first()
     const links = nav.locator('a')
-    await expect(links).toHaveText(['Docs', 'Languages', 'Real-world ports', 'Rustify', 'Pro'])
+    await expect(links).toHaveText(['Docs', 'Languages', 'Real-world ports', 'Blog', 'Rustify', 'Pro'])
     const centers = await links.evaluateAll(nodes => nodes.map(node => {
       const rect = node.getBoundingClientRect()
       return rect.top + rect.height / 2

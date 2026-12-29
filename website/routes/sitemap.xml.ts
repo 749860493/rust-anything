@@ -3,13 +3,14 @@ import pages from '@void/md/pages'
 import { publicPath } from '../lib/nav.ts'
 import { LOCALES } from '../lib/locales.ts'
 import { OFFER_PAGES } from '../lib/offers.ts'
+import { BLOG } from '../lib/blog.ts'
 
 declare const __LAST_MODIFIED__: Record<string, string>
 
 export const GET = defineHandler((c) => {
   const origin = new URL(c.req.url).origin
   const homes = LOCALES.filter((l) => l.code !== 'en').map((l) => `/${l.code}`)
-  const paths = ['/', '/about', '/contact', '/pro', '/zh/pro', '/brand', '/verify', '/privacy', '/terms', '/kvkk', ...OFFER_PAGES.map((page) => page.path), ...homes, ...pages.map((p) => publicPath(p.path)).filter((p) => p !== '/')]
+  const paths = ['/', '/about', '/contact', '/pro', '/zh/pro', '/brand', '/verify', '/privacy', '/terms', '/kvkk', ...OFFER_PAGES.map((page) => page.path), BLOG.path, ...homes, ...pages.map((p) => publicPath(p.path)).filter((p) => p !== '/')]
   const body =
     '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' +
     paths

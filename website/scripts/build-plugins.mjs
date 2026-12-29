@@ -41,7 +41,7 @@ const LOCALE_CODES = ['en', 'tr', 'zh', 'zh-tw', 'de', 'fr', 'ru', 'uk', 'ja', '
 function searchEntries(locale = 'en') {
   const prefix = locale === 'en' ? '/docs/' : `/${locale}/docs/`
   return docPages(locale)
-    .filter((p) => p.route.startsWith(prefix))
+    .filter((p) => p.route.startsWith(prefix) || p.route.startsWith('/blog/'))
     .map(({ route, title, description, headings, body }) => ({
       href: route,
       title,

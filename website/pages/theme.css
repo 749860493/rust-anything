@@ -38,6 +38,18 @@
   letter-spacing: -0.01em;
 }
 
+.void-md.post h1 {
+  text-wrap: balance;
+}
+.void-md.post img {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.void-md.post .language-text pre.shiki code {
+  width: auto;
+  white-space: pre-wrap;
+}
+
 .void-md .lead {
   font-size: 1.125rem;
   color: var(--muted);

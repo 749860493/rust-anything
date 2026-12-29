@@ -1,6 +1,6 @@
 ---
 title: Python's humanize in Rust
-description: Python's humanize ported to Rust with its 36 languages. All 43,911 recorded calls give the same answer, error messages included.
+description: Python's humanize ported to Rust with its 36 languages. All 53,467 recorded calls give the same answer, error messages included.
 ---
 
 # Python's humanize in Rust
@@ -33,10 +33,12 @@ Each call ran in humanize 4.17.0 on Python 3.13 first. The port has to return th
 
 | Calls | Same answer |
 | --- | ---: |
-| 1,219 from humanize's own 878 tests and 42,692 generated ones | 43,911 of 43,911 |
-| 91,837 new random calls | all of them |
+| 1,219 from humanize's own 878 tests and 52,248 generated ones | 53,467 of 53,467 |
+| 94,755 new random calls | all of them |
 
-3,017 of the recorded answers are errors, and their messages match too.
+4,872 of the recorded answers are errors, and their messages match too.
+
+The first version matched all 43,911 calls recorded at the time and was still wrong in places. The blog tells [what the checks missed](/blog/python-to-rust-port-still-wrong).
 
 ## Speed
 
@@ -44,18 +46,18 @@ Each call ran in humanize 4.17.0 on Python 3.13 first. The port has to return th
 
 | Function | humanize | python-humanize-rs | Speedup |
 | --- | ---: | ---: | ---: |
-| `precisedelta` | 6,270 ns | 1,311 ns | 4.8x |
-| `naturaltime` | 2,072 ns | 469 ns | 4.4x |
-| `naturaldelta` | 904 ns | 266 ns | 3.4x |
-| `ordinal` | 458 ns | 185 ns | 2.5x |
-| `metric` | 744 ns | 337 ns | 2.2x |
-| `fractional` | 1,822 ns | 910 ns | 2.0x |
-| `natural_list` | 216 ns | 137 ns | 1.6x |
-| `naturalsize` | 686 ns | 591 ns | 1.2x |
-| `intcomma` | 992 ns | 956 ns | 1.0x |
-| `intword` | 535 ns | 601 ns | 0.89x |
+| `precisedelta` | 6,628 ns | 1,430 ns | 4.6x |
+| `naturaltime` | 2,147 ns | 494 ns | 4.3x |
+| `naturaldelta` | 939 ns | 271 ns | 3.5x |
+| `metric` | 773 ns | 312 ns | 2.5x |
+| `ordinal` | 478 ns | 194 ns | 2.5x |
+| `fractional` | 1,866 ns | 939 ns | 2.0x |
+| `natural_list` | 226 ns | 140 ns | 1.6x |
+| `naturalsize` | 712 ns | 621 ns | 1.1x |
+| `intcomma` | 1,027 ns | 992 ns | 1.0x |
+| `intword` | 565 ns | 633 ns | 0.89x |
 
-Time per call, measured on 28 December 2026 on an Apple M4 with Python 3.13.3 and Rust 1.100.0. Python calls humanize, and Rust calls the port. The benchmark is in the [repository](https://github.com/erkamyaman/python-humanize-rs#speed).
+Time per call, measured on 29 December 2026 on an Apple M4 while other programs were running, with Python 3.13.3 and Rust 1.100.0. Python calls humanize, and Rust calls the port. The benchmark is in the [repository](https://github.com/erkamyaman/python-humanize-rs#speed).
 
 ## What a plain rewrite gets wrong
 
@@ -71,7 +73,7 @@ A recorded call caught each of these:
 
 It's for programs written in Rust. There is no Python package, so a program that stays in Python keeps humanize.
 
-Two things work differently. You choose the language with a `Locale` instead of `activate()`, which changes it for the whole process. And arguments have types, so a list where a number belongs doesn't compile.
+Three things work differently. A time without a time zone counts as UTC, so set `local_offset` when your times are local. You choose the language with a `Locale` instead of `activate()`, which changes it for the whole process. And arguments have types, so a list where a number belongs doesn't compile.
 
 ## Check it yourself
 
@@ -81,6 +83,6 @@ cd python-humanize-rs
 cargo test -p python-humanize-verify --test recorded -- --nocapture
 ```
 
-It prints `43911/43911 cases match, 0 known differences, 0 mismatches`. You don't need Python for this.
+It prints `53467/53467 cases match, 0 known differences, 0 mismatches`. You don't need Python for this.
 
 To port a library of your own, start with [Python to Rust](/docs/migrate/python-to-rust).

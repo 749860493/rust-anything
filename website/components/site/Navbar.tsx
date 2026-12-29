@@ -121,6 +121,7 @@ export default function Navbar({
     { title: ui.docs, href: L('/docs/introduction/what-is-rust-anything'), match: '/docs/' },
     { title: ui.languages, href: L('/docs/languages/overview'), match: '/docs/languages/' },
     { title: ui.realWorld, href: L('/docs/real-world/overview'), match: '/docs/real-world/' },
+    { title: 'Blog', href: '/blog', match: '/blog' },
   ]
   const theme = useTheme()
   const [ready, setReady] = useState(false)

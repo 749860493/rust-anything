@@ -44,6 +44,7 @@ export default function Footer({ locale = 'en' }: { locale?: string }) {
     {
       title: ui.footerProject,
       links: [
+        ['Blog', '/blog', 'en'],
         [ui.footerVerification, '/verify'],
         [ui.status, L('/docs/project/status')],
         [ui.footerChangelog, `${REPO_URL}/blob/main/CHANGELOG.md`],

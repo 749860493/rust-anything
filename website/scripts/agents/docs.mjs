@@ -59,6 +59,7 @@ for (const p of [
   "/terms",
   "/kvkk",
   ...OFFER_PAGES.map((page) => page.path),
+  "/blog",
 ])
   paths[p] = p + ".md";
 const pro = proDetails();
@@ -260,7 +261,7 @@ config.observability = {
 writeFileSync("dist/ssr/wrangler.json", JSON.stringify(config, null, 2));
 
 async function markdown(path, assets, next) {
-  if (path === "/pro" || path.includes("/docs/")) return (await assets(path + ".md")).text();
+  if (path === "/pro" || path.includes("/docs/") || path.startsWith("/blog/")) return (await assets(path + ".md")).text();
   // Non-document pages are React. Extract their main content from the same response.
   const source = "https://rustanything.ai" + path;
   const original = await next(

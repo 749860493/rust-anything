@@ -1,6 +1,6 @@
 ---
 title: Rust 版 Python humanize
-description: 移植到 Rust 的 Python humanize，包含它的 36 种语言。43,911 次录制调用的结果全部相同，错误信息也一致。
+description: 移植到 Rust 的 Python humanize，包含它的 36 种语言。53,467 次录制调用的结果全部相同，错误信息也一致。
 ---
 
 # Rust 版 Python humanize
@@ -33,10 +33,12 @@ assert_eq!(fr.intword(1_200_000_000, &IntWordOptions::default()).unwrap(), "1,2 
 
 | 调用 | 结果相同 |
 | --- | ---: |
-| 来自 humanize 自身 878 个测试的 1,219 次，加上生成的 42,692 次 | 43,911/43,911 |
-| 91,837 次新的随机调用 | 全部 |
+| 来自 humanize 自身 878 个测试的 1,219 次，加上生成的 52,248 次 | 53,467/53,467 |
+| 94,755 次新的随机调用 | 全部 |
 
-录制的结果中有 3,017 个是错误，它们的错误信息也一致。
+录制的结果中有 4,872 个是错误，它们的错误信息也一致。
+
+第一个版本与当时录制的 43,911 次调用全部一致，但仍有一些地方是错的。我是怎么发现的，请看[检查漏掉了什么](/blog/python-to-rust-port-still-wrong)（英文）。
 
 ## 速度
 
@@ -44,18 +46,18 @@ assert_eq!(fr.intword(1_200_000_000, &IntWordOptions::default()).unwrap(), "1,2 
 
 | 函数 | humanize | python-humanize-rs | 加速比 |
 | --- | ---: | ---: | ---: |
-| `precisedelta` | 6,270 ns | 1,311 ns | 4.8x |
-| `naturaltime` | 2,072 ns | 469 ns | 4.4x |
-| `naturaldelta` | 904 ns | 266 ns | 3.4x |
-| `ordinal` | 458 ns | 185 ns | 2.5x |
-| `metric` | 744 ns | 337 ns | 2.2x |
-| `fractional` | 1,822 ns | 910 ns | 2.0x |
-| `natural_list` | 216 ns | 137 ns | 1.6x |
-| `naturalsize` | 686 ns | 591 ns | 1.2x |
-| `intcomma` | 992 ns | 956 ns | 1.0x |
-| `intword` | 535 ns | 601 ns | 0.89x |
+| `precisedelta` | 6,628 ns | 1,430 ns | 4.6x |
+| `naturaltime` | 2,147 ns | 494 ns | 4.3x |
+| `naturaldelta` | 939 ns | 271 ns | 3.5x |
+| `metric` | 773 ns | 312 ns | 2.5x |
+| `ordinal` | 478 ns | 194 ns | 2.5x |
+| `fractional` | 1,866 ns | 939 ns | 2.0x |
+| `natural_list` | 226 ns | 140 ns | 1.6x |
+| `naturalsize` | 712 ns | 621 ns | 1.1x |
+| `intcomma` | 1,027 ns | 992 ns | 1.0x |
+| `intword` | 565 ns | 633 ns | 0.89x |
 
-以上是单次调用的耗时，2026 年 12 月 28 日在 Apple M4 上用 Python 3.13.3 和 Rust 1.100.0 测得。Python 调用 humanize，Rust 调用移植版。基准测试在[仓库](https://github.com/erkamyaman/python-humanize-rs#speed)中。
+以上是单次调用的耗时，2026 年 12 月 29 日在 Apple M4 上（同时有其他程序在运行）用 Python 3.13.3 和 Rust 1.100.0 测得。Python 调用 humanize，Rust 调用移植版。基准测试在[仓库](https://github.com/erkamyaman/python-humanize-rs#speed)中。
 
 ## 简单重写会出错的地方
 
@@ -71,7 +73,7 @@ assert_eq!(fr.intword(1_200_000_000, &IntWordOptions::default()).unwrap(), "1,2 
 
 它适合用 Rust 编写的程序。它没有 Python 包，所以仍然使用 Python 的程序请继续用 humanize。
 
-有两点与原版不同。语言通过 `Locale` 选择，而不是 `activate()`，后者会改变整个进程的语言。另外，参数有类型，在需要数字的地方传入列表无法通过编译。
+有三点与原版不同。没有时区的时间按 UTC 处理，如果你的时间是本地时间，请设置 `local_offset`。语言通过 `Locale` 选择，而不是 `activate()`，后者会改变整个进程的语言。另外，参数有类型，在需要数字的地方传入列表无法通过编译。
 
 ## 自己验证
 
@@ -81,6 +83,6 @@ cd python-humanize-rs
 cargo test -p python-humanize-verify --test recorded -- --nocapture
 ```
 
-它会输出 `43911/43911 cases match, 0 known differences, 0 mismatches`。这一步不需要 Python。
+它会输出 `53467/53467 cases match, 0 known differences, 0 mismatches`。这一步不需要 Python。
 
 想移植你自己的库，请从[把 Python 迁移到 Rust](/docs/migrate/python-to-rust) 开始。

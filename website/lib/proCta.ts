@@ -39,4 +39,9 @@ const CTAS: Record<string, ProCta> = {
   },
 }
 
-export const proCtaFor = (path: string): ProCta | undefined => CTAS[path]
+const post: ProCta = {
+  ...crates,
+  text: 'The tool in this post is free. Pro looks up the Rust crate for each package you import and tells you what behaves differently.',
+}
+
+export const proCtaFor = (path: string): ProCta | undefined => CTAS[path] ?? (path.startsWith('/blog/') ? post : undefined)

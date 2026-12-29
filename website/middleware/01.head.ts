@@ -6,6 +6,7 @@ import { defineMiddleware } from 'void'
 import monaSans from '@fontsource-variable/mona-sans/files/mona-sans-latin-wdth-normal.woff2?url'
 import { DESCRIPTION, REPO_URL, SITE_ORIGIN } from '../lib/site.ts'
 import { offerPage, OFFER_PAGES } from '../lib/offers.ts'
+import { BLOG, postAt, posts } from '../lib/blog.ts'
 import { publicPath } from '../lib/nav.ts'
 import { LOCALES, hasTranslation, localeInfo, localeOf, stripLocale, withLocale } from '../lib/locales.ts'
 
@@ -33,7 +34,7 @@ const LOCALE_LINKS = (rest: string) =>
   LOCALES.filter((l) => hasTranslation(rest, l.code)).map((l) => `<link rel="alternate" hreflang="${l.lang}" href="${SITE_ORIGIN}${withLocale(rest, l.code)}">`).join('') +
   `<link rel="alternate" hreflang="x-default" href="${SITE_ORIGIN}${withLocale(rest, 'en')}">`
 
-const ENGLISH_ONLY = new Set(['/about', '/contact', '/brand', '/pro', '/pro/setup', '/verify', '/privacy', '/terms', '/kvkk', ...OFFER_PAGES.map((page) => page.path)])
+const ENGLISH_ONLY = new Set(['/about', '/contact', '/brand', '/pro', '/pro/setup', '/verify', '/privacy', '/terms', '/kvkk', ...OFFER_PAGES.map((page) => page.path), BLOG.path, ...posts.map((post) => post.path)])
 
 const AUTHOR = { '@type': 'Person', name: 'Erkam Yaman', url: `${SITE_ORIGIN}/about` }
 
@@ -162,6 +163,57 @@ function structuredData(path: string, title: string, description: string, html: 
       ],
     })
   }
+  if (rest === BLOG.path) {
+    return jsonLd({
+      '@context': 'https://schema.org',
+      '@graph': [
+        ORGANIZATION,
+        {
+          '@type': 'Blog',
+          '@id': `${url}#blog`,
+          url,
+          name: 'Rust Anything blog',
+          description,
+          publisher: { '@id': ORG_ID },
+          blogPost: posts.map((post) => ({
+            '@type': 'BlogPosting',
+            headline: post.title,
+            url: `${SITE_ORIGIN}${post.path}`,
+            datePublished: post.date,
+            author: AUTHOR,
+          })),
+        },
+      ],
+    })
+  }
+  const post = postAt(rest)
+  if (post) {
+    return jsonLd({
+      '@context': 'https://schema.org',
+      '@graph': [
+        {
+          '@type': 'BlogPosting',
+          headline: title,
+          description,
+          url,
+          mainEntityOfPage: url,
+          image: `${SITE_ORIGIN}${post.image}`,
+          datePublished: post.date,
+          dateModified: [post.date, __LAST_MODIFIED__[path] ?? ''].sort().at(-1),
+          author: AUTHOR,
+          publisher: { '@type': 'Organization', '@id': ORG_ID, name: 'Rust Anything', url: `${SITE_ORIGIN}/` },
+        },
+        {
+          '@type': 'BreadcrumbList',
+          itemListElement: [
+            { '@type': 'ListItem', position: 1, name: 'Rust Anything', item: `${SITE_ORIGIN}/` },
+            { '@type': 'ListItem', position: 2, name: BLOG.title, item: `${SITE_ORIGIN}${BLOG.path}` },
+            { '@type': 'ListItem', position: 3, name: title, item: url },
+          ],
+        },
+      ],
+    })
+  }
   if (rest === '/' || rest === '') {
     return jsonLd({
       '@context': 'https://schema.org',
@@ -238,6 +290,8 @@ const decode = (s: string) =>
 
 function ogImageFor(path: string): string {
   const p = stripLocale(path)
+  const post = postAt(p)
+  if (post) return post.image
   return p.startsWith('/docs/') || offerPage(p) ? `/og${p}.png` : '/og/index.png'
 }
 
@@ -302,6 +356,7 @@ export default defineMiddleware(async (c, next) => {
     found ? `<meta property="og:url" content="${SITE_ORIGIN}${path}">` : '',
     found ? `<link rel="canonical" href="${SITE_ORIGIN}${path}">` : '',
     `<link rel="alternate" type="text/plain" title="llms.txt" href="${SITE_ORIGIN}/llms.txt">`,
+    `<link rel="alternate" type="application/rss+xml" title="Rust Anything blog" href="${SITE_ORIGIN}/rss.xml">`,
     found ? structuredData(path, title, description, html) : '',
   ].join('')
   const info = localeInfo(localeOf(path))

@@ -14,6 +14,7 @@ const STATIC = [
   '/brands/*',
   '/brand/*',
   '/sponsors/*',
+  '/posts/*',
   '/og/**',
   '/favicon.ico',
   '/favicon.svg',
