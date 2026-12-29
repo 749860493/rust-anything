@@ -819,7 +819,12 @@ fn wait_ready(addr: SocketAddr, request: &str, deadline: Option<Instant>) -> Res
 }
 
 fn send(addr: SocketAddr, req: &Req, timeout: Duration, deadline: Option<Instant>) -> Result<Resp> {
-    let mut stream = connect(addr, req, &addr.to_string(), timeout)?;
+    let host = req
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("host"))
+        .map_or_else(|| addr.to_string(), |(_, v)| v.clone());
+    let mut stream = connect(addr, req, &host, timeout)?;
     read_response(&mut stream, req.method == "HEAD", deadline)
 }
 
@@ -5873,5 +5878,36 @@ binary = true
         let _ = std::fs::remove_dir_all(&root);
         let inputs = result.unwrap();
         assert_eq!(inputs.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod tests_host_bom {
+    use super::*;
+
+    #[test]
+    fn a_recorded_request_sends_its_host_header() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let req = read_request(&mut stream).unwrap().req;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .unwrap();
+            req
+        });
+        let req = Req {
+            method: "GET".to_string(),
+            path: "/x".to_string(),
+            headers: BTreeMap::from([("Host".to_string(), "example.test".to_string())]),
+            body: None,
+            body_base64: None,
+            body_file: None,
+        };
+        let resp = send(addr, &req, Duration::from_secs(5), None).unwrap();
+        assert_eq!(resp.status, 200);
+        let seen = server.join().unwrap();
+        assert_eq!(seen.headers["Host"], "example.test");
     }
 }
