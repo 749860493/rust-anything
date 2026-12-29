@@ -391,7 +391,8 @@ in that same run.
 For file-backed state, use `--fresh db.json --arg db.json`. Put the database argument in
 `--arg`, not in the server command, whose file arguments resolve against the repository.
 If JSON key order and formatting are not part of the API contract, use the existing
-`--normalize key-order` option. This also accepts `--normalize json`. Objects with
+`--normalize key-order` option. This also accepts `--normalize json`. Sorting keys keeps
+integer IDs exact, including those outside the 64-bit range, in JSON and JSON Lines. Objects with
 duplicate keys are ambiguous, even when one name uses a Unicode escape. The normalizer
 keeps such records as text. HTTP flows that capture or check response fields reject
 ambiguous JSON before resolving pointers.

@@ -8,6 +8,8 @@
 
 - `js-compat` now quotes only the first 1000 UTF-16 code units of a long invalid `BigInt` input followed by `…`, matching Node's error message.
 
+- `app replay` with `--normalize key-order` (or `json`) keeps large integer IDs distinct. A port returning `18446744073709551617` where the original returned `18446744073709551616` could pass because both rounded to the same float.
+
 ## 6.5.0 (2026-12-29)
 
 - **Security:** `app capture --save-cases` skips a request or response that holds a private key block (`-----BEGIN ... PRIVATE KEY-----`, also inside JSON or a form) or a known access key format, even when no field name gives it away. Such a key used to be saved in the local case files as plain text. Reported by @rjaysolamo.

@@ -10300,7 +10300,7 @@ fn oversized_input_integer<'a>(line: &'a str, case: &Value) -> Result<Option<&'a
 
 /// The first integer on a JSON line that neither `i64` nor `u64` holds: serde_json reads one as
 /// the nearest `f64` without a word.
-fn oversized_integer(line: &str) -> Option<&str> {
+pub(crate) fn oversized_integer(line: &str) -> Option<&str> {
     static TOKEN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     // A whole string is one token, so the digits inside it are never taken for a number.
     let token =
