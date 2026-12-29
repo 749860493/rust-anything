@@ -1678,6 +1678,52 @@ fn custom_codecs(root: Node, source: &str, aliases: &[super::TypeAlias]) -> Vec<
         .collect()
 }
 
+/// Exported methods declared on an exported type name, as `(*Type).Method` or `Type.Method`, with
+/// their lines. Aliases are not resolved.
+pub(crate) fn exported_methods(source: &str) -> Vec<(String, u32)> {
+    let Some(tree) = syntax::parse(&language(), source) else {
+        return Vec::new();
+    };
+    named_children(tree.root_node())
+        .into_iter()
+        .filter(|node| node.kind() == "method_declaration")
+        .filter_map(|node| {
+            let name = text(node.child_by_field_name("name")?, source);
+            if !name.starts_with(char::is_uppercase) {
+                return None;
+            }
+            let receiver = node.child_by_field_name("receiver")?;
+            let param = go_items(receiver)
+                .into_iter()
+                .find(|n| n.kind() == "parameter_declaration")?;
+            let mut ty = param.child_by_field_name("type")?;
+            let mut pointer = false;
+            loop {
+                ty = match ty.kind() {
+                    "parenthesized_type" => *go_items(ty).first()?,
+                    "pointer_type" if !pointer => {
+                        pointer = true;
+                        *go_items(ty).first()?
+                    }
+                    "generic_type" => ty.child_by_field_name("type")?,
+                    "type_identifier" => break,
+                    _ => return None,
+                };
+            }
+            let base = text(ty, source);
+            if !base.starts_with(char::is_uppercase) {
+                return None;
+            }
+            let method = if pointer {
+                format!("(*{base}).{name}")
+            } else {
+                format!("{base}.{name}")
+            };
+            Some((method, syntax::line(node)))
+        })
+        .collect()
+}
+
 /// Exported top-level functions. Methods stay with their types: Go has no classes to bridge.
 pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     exports_with_sources(path, source, &[])
@@ -5906,6 +5952,39 @@ func Slice(v []*Inner) []*Inner { return v }
         assert_eq!(
             fns[4].prototype.as_deref(),
             Some("func Move(p Point) Point")
+        );
+    }
+
+    #[test]
+    fn finds_exported_methods() {
+        let source = "package x\n\
+                      type Verifier struct{}\n\
+                      type Point struct{}\n\
+                      type Stack[T any] struct{}\n\
+                      type État struct{}\n\
+                      type hidden struct{}\n\
+                      func (v *Verifier) Read() {}\n\
+                      func (p Point) Dist() {}\n\
+                      func (s *Stack[T]) Push() {}\n\
+                      func (*Verifier) Reset() {}\n\
+                      func (v (*(Verifier))) Close() {}\n\
+                      func (État) Écrire() {}\n\
+                      func (Verifier) private() {}\n\
+                      func (hidden) Read() {}\n\
+                      func TopLevel() {}\n\
+                      var sample = `func (Verifier) InString() {}`\n\
+                      /* func (Verifier) InComment() {} */\n";
+        assert_eq!(
+            exported_methods(source),
+            [
+                ("(*Verifier).Read", 7),
+                ("Point.Dist", 8),
+                ("(*Stack).Push", 9),
+                ("(*Verifier).Reset", 10),
+                ("(*Verifier).Close", 11),
+                ("État.Écrire", 12),
+            ]
+            .map(|(name, line)| (name.to_string(), line))
         );
     }
 

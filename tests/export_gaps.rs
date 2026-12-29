@@ -185,6 +185,151 @@ fn bridge_and_gate_name_what_a_python_all_leaves_out() {
 }
 
 #[test]
+fn a_go_bridge_refusal_names_the_methods_that_stay() {
+    let root = go_project(
+        "go-pointer",
+        "package demo\ntype Verifier struct{}\nfunc NewVerifier() *Verifier { return nil }\n\
+         func (*Verifier) Read() {}\n",
+    );
+    let refused = try_bridge(&root, "a.go", &[]).unwrap_err();
+    let note = go_methods_note("`(*Verifier).Read` (a.go:4)");
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "every export of `a.go` must stay in Go: NewVerifier (takes or returns a pointer (`*Verifier`)). {note}"
+        )
+    );
+
+    std::fs::write(
+        root.join("a.go"),
+        "package demo\ntype Verifier struct{}\n\nfunc (*Verifier) Read() {}\n",
+    )
+    .unwrap();
+    let refused = try_bridge(&root, "a.go", &[]).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "unit `a.go` exports no functions; bridge a unit with an exported function API. \
+             {note} {}",
+            GO_LIMIT_BESIDE_METHODS.trim_end_matches('.')
+        )
+    );
+}
+
+const GO_LIMIT_BESIDE_METHODS: &str = "The original may export more: types, constants, variables and methods declared on an \
+     unexported type name are not listed.";
+
+const GO_EXPORT_LIMIT: &str = "The original may export more: the Go scan lists exported top-level functions; methods, \
+     types, constants and variables are not listed.";
+
+fn go_project(name: &str, source: &str) -> common::Scratch {
+    let root = project(name, "a.go", source);
+    std::fs::write(root.join("go.mod"), "module example.com/demo\n\ngo 1.22\n").unwrap();
+    root
+}
+
+fn go_methods_note(names: &str) -> String {
+    format!(
+        "Not ported, because `bridge` takes top-level functions only: {names}. To bridge one, \
+         export a function that takes and returns plain data and calls it."
+    )
+}
+
+#[test]
+fn a_go_bridge_lists_methods_in_its_notes() {
+    let root = go_project(
+        "go-method",
+        "package demo\ntype Point struct{}\nfunc (Point) Dist() int { return 0 }\n\
+         func Add(a, b int) int { return a + b }\n",
+    );
+    std::fs::write(
+        root.join("a_test.go"),
+        "package demo\nfunc (Point) TestOnly() {}\n",
+    )
+    .unwrap();
+    let outcome = try_bridge(&root, "a.go", &[]).unwrap();
+    assert_eq!(outcome.exports, ["Add"]);
+    assert!(outcome.left_out.is_empty());
+    let note = go_methods_note("`Point.Dist` (a.go:3)");
+    assert!(
+        outcome
+            .notes
+            .ends_with(&[note.clone(), GO_LIMIT_BESIDE_METHODS.into()]),
+        "{:?}",
+        outcome.notes
+    );
+    let manifest = Manifest::load(&outcome.crate_dir).unwrap();
+    assert_eq!(export_gaps::gate_note(&manifest), None);
+    assert!(export_gaps::package_notes(&manifest).is_empty());
+}
+
+#[test]
+fn a_go_bridge_lists_the_methods_of_every_file_of_the_unit() {
+    let root = go_project("go-package", "package demo\n");
+    std::fs::create_dir(root.join("shape")).unwrap();
+    std::fs::write(
+        root.join("shape/add.go"),
+        "package shape\nfunc Add(a, b int) int { return a + b }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("shape/point.go"),
+        "package shape\ntype Point struct{}\nfunc (*Point) Move() {}\n",
+    )
+    .unwrap();
+    let outcome = try_bridge(&root, "shape", &[]).unwrap();
+    assert!(
+        outcome
+            .notes
+            .contains(&go_methods_note("`(*Point).Move` (shape/point.go:3)")),
+        "{:?}",
+        outcome.notes
+    );
+}
+
+#[test]
+fn a_go_bridge_lists_at_most_ten_methods() {
+    let mut source =
+        "package demo\ntype Point struct{}\nfunc Add(a, b int) int { return a + b }\n".to_string();
+    for i in 1..=12 {
+        source.push_str(&format!("func (Point) M{i}() {{}}\n"));
+    }
+    let root = go_project("go-many-methods", &source);
+    let outcome = try_bridge(&root, "a.go", &[]).unwrap();
+    let names = (1..=10)
+        .map(|i| format!("`Point.M{i}` (a.go:{})", i + 3))
+        .collect::<Vec<_>>()
+        .join(", ");
+    assert!(
+        outcome
+            .notes
+            .contains(&go_methods_note(&format!("{names}, and 2 more"))),
+        "{:?}",
+        outcome.notes
+    );
+}
+
+#[test]
+fn a_go_bridge_without_methods_keeps_its_error_and_notes() {
+    let root = go_project(
+        "go-no-methods",
+        "package demo\ntype Verifier struct{}\nfunc NewVerifier() *Verifier { return nil }\n",
+    );
+    let refused = try_bridge(&root, "a.go", &[]).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "every export of `a.go` must stay in Go: NewVerifier (takes or returns a pointer (`*Verifier`))"
+    );
+    std::fs::write(
+        root.join("a.go"),
+        "package demo\nfunc Add(a, b int) int { return a + b }\n",
+    )
+    .unwrap();
+    let outcome = try_bridge(&root, "a.go", &[]).unwrap();
+    assert_eq!(&outcome.notes[1..], [GO_EXPORT_LIMIT]);
+}
+
+#[test]
 fn refresh_keeps_the_contract_of_a_port_made_before_the_fuller_list() {
     let root = project("contract", "a.js", MIXED);
     let dir = bridged(&root, "a.js");
