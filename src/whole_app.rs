@@ -106,7 +106,7 @@ fn framework_pattern(lang: Lang) -> Option<&'static str> {
             r"\b(?:Starlette|Litestar|Quart|Sanic|falcon\.(?:asgi\.)?App)\(|\bBottle\(\)"
         }
         Lang::Ruby => r#"(?m)^require\s+["']sinatra["']"#,
-        Lang::Java | Lang::Kotlin => r"\b(?:Javalin\.create|Micronaut\.run)\(",
+        Lang::Java | Lang::Kotlin => r"\b(?:Javalin\.create|Micronaut\.run|Quarkus\.run)\(",
         _ => return None,
     })
 }
@@ -1876,6 +1876,18 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
                 assert_eq!(plan.entry_points[0].path, "src/index.ts");
             }
         }
+    }
+
+    #[test]
+    fn a_quarkus_app_is_a_server() {
+        let dir = repo(&[(
+            "src/main/java/App.java",
+            "import io.quarkus.runtime.Quarkus;\npublic class App {\n  public static void main(String[] args) {\n    Quarkus.run(args);\n  }\n}\n",
+        )]);
+        let report = crate::analyze::analyze_lang(&dir, Lang::Java).unwrap();
+        let plan = whole_app(&dir, &report);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(plan.shape, "server", "{:?}", plan.entry_points);
     }
 
     #[test]
