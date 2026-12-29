@@ -143,6 +143,11 @@ impl<'t> Ctx<'t> {
                         line(call),
                         "command name is not a string literal",
                     );
+                    self.unresolved(
+                        Family::Flag,
+                        line(call),
+                        "command name is not a string literal; its options are not enumerated",
+                    );
                 }
                 name
             }
@@ -591,4 +596,26 @@ fn function_name(function: Node, source: &str) -> Option<String> {
 /// The name Typer derives from a function name: lowercase, `_` becomes `-`.
 fn derived(function: &str) -> String {
     function.to_lowercase().replace('_', "-")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::surface;
+    use crate::obligations::Family;
+
+    #[test]
+    fn a_command_whose_name_is_not_a_literal_reports_its_flags_too() {
+        let source = "import typer\napp = typer.Typer()\n\n@app.command(name=make_name())\ndef serve(port: int = 1):\n    pass\n\napp()\n";
+        let s = surface("app.py", source);
+        let flags: Vec<&str> = s
+            .unresolved
+            .iter()
+            .filter(|u| u.family == Family::Flag)
+            .map(|u| u.reason.as_str())
+            .collect();
+        assert_eq!(
+            flags,
+            ["command name is not a string literal; its options are not enumerated"]
+        );
+    }
 }
