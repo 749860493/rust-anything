@@ -510,7 +510,7 @@ fn resolve_import(
     }
     let path = if spec.starts_with('.') {
         dir.join(spec)
-    } else if spec.starts_with('/') {
+    } else if Path::new(spec).has_root() {
         PathBuf::from(spec)
     } else {
         let packages = workspace.get_or_init(|| workspace_sources(root));

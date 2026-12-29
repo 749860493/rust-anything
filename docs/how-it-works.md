@@ -1261,7 +1261,8 @@ so an upstream change cannot pass silently. The files are the unit and what the 
 it imports and, for TS/JS, every file of the repository V8 coverage shows the recorded cases ran
 (`ran` in `recorded-from.json`), so a file loaded in a way the walk does not follow (a
 `package.json` subpath import, a computed `import()`) is covered too; `record` warns and names
-such files.
+such files. The walk follows absolute paths inside the repository, including a Windows path
+like `require('C:/project/src/helper.js')`, even when no recorded case loads that file.
 
 `rust-anything map` shows the whole port at once: every unit of the original, the crate that
 ports it, the functions in Rust and kept in the original, the cases and the last `diff`, the
