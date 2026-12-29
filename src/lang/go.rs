@@ -966,7 +966,6 @@ pub fn scan(source: &str) -> FileFacts {
         "func_literal" | "function_type" => add(&mut facts, Risk::Callbacks, node),
         "defer_statement" => add(&mut facts, Risk::Exceptions, node),
         "range_clause" => {
-            facts.loops += 1;
             // `range counts` where `counts := map[string]int{}`: the text of the operand does not
             // say "map", the name's declaration does. `range s.items` names the field. Only a map
             // literal, a `maps.` call or a name declared as a map counts: `range bitmap` over a
@@ -6431,5 +6430,25 @@ require golang.org/x/sync v0.8.0
             requirements(go_mod),
             vec!["golang.org/x/sync", "github.com/pkg/errors"]
         );
+    }
+
+    #[test]
+    fn range_loops_are_counted_once() {
+        for src in [
+            "package demo\nfunc f(xs []int) { for _, x := range xs { _ = x } }\n",
+            "package demo\nfunc f() { for range 5 {} }\n",
+            "package demo\nfunc f() { for i := 0; i < 5; i++ {} }\n",
+            "package demo\nfunc f() { for {} }\n",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert_eq!(facts.loops, 1, "{src}");
+        }
+
+        let map_src = "package demo\nfunc f(m map[string]int) { for k := range m { _ = k } }\n";
+        let facts = scan(map_src);
+        assert_eq!(facts.parse_errors, 0);
+        assert_eq!(facts.loops, 1);
+        assert!(facts.risks.contains_key(&Risk::UnorderedIteration));
     }
 }
