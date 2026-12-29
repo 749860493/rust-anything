@@ -736,6 +736,9 @@
           "type": "string"
         },
         "type": "array"
+      },
+      "sandbox": {
+        "type": "boolean"
       }
     },
     "required": [

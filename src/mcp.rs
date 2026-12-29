@@ -1575,6 +1575,7 @@ fn tool_schemas() -> Value {
             "inputSchema": { "type": "object", "properties": {
                 "crate": crate_dir,
                 "node_args": { "type": "array", "items": { "type": "string" }, "description": "Extra arguments for node, e.g. [\"--import=tsx\"]." },
+                "sandbox": { "type": "boolean", "description": "Limit network access and writes for the behavior replay. Builds, batch checks and held-out inputs run outside the sandbox. The result is not the default replay receipt." },
                 "accept_known_diffs": { "type": "integer", "description": "Number of entries added to known-diffs.jsonl since the last passing gate, or, when the entries accept more than a tenth of the cases, the number of cases they accept. Without it, those fail the gate." },
                 "accept_smaller_recording": { "type": "boolean", "description": "The recording has fewer cases than at the last passing gate, and that is meant." },
                 "accept_dropped": { "type": "integer", "description": "record could not record this many generated cases and you have looked at them." },
@@ -2784,6 +2785,7 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 accept_known_failures: opt_usize(args, "accept_known_failures")?,
                 accept_missing_baseline: opt_string(args, "accept_missing_baseline")?,
                 build: opt_string(args, "build")?,
+                sandbox: opt_bool(args, "sandbox")?.unwrap_or(false),
                 trust: Default::default(),
             },
         )?)?,
@@ -6121,6 +6123,7 @@ mod tests {
             ),
             ("diff", json!({ "crate": ".", "ignore_key_order": "false" })),
             ("diff", json!({ "crate": ".", "sandbox": "true" })),
+            ("gate", json!({ "crate": ".", "sandbox": "true" })),
             ("drift", json!({ "crate": "nonexistent", "all": "true" })),
             ("package", json!({ "crate": ".", "dry_run": "true" })),
             ("enable", json!({ "crate": ".", "partial": "true" })),

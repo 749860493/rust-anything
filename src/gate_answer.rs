@@ -229,6 +229,9 @@ fn assumptions(outcome: &GateOutcome, manifest: Option<&Manifest>) -> Vec<String
     if c.ignore_key_order {
         out.push("key-order-ignored".into());
     }
+    if c.sandboxed {
+        out.push("sandboxed-comparison".into());
+    }
     if let Some(m) = manifest {
         out.extend(
             m.domain
@@ -703,6 +706,26 @@ mod tests {
         assert_eq!(json["claims"][2]["level"], "unknown");
         assert_eq!(json["claims"][2]["rests_on"], serde_json::json!([]));
         assert!(!outcome.say.contains("PRIVATE"), "{}", outcome.say);
+    }
+
+    #[test]
+    fn a_sandboxed_comparison_is_named_in_the_answer() {
+        let mut outcome = GateOutcome {
+            passed: true,
+            checks: vec![replay(5, 0), tried(4, 0)],
+            cases: Some((5, 5)),
+            ..GateOutcome::default()
+        };
+        outcome.comparison.sandboxed = true;
+        settle(Path::new("no-such-crate"), &mut outcome);
+        assert_eq!(outcome.answer, Answer::Matches);
+        for shown in [
+            text(&outcome),
+            outcome.say.clone(),
+            markdown(Path::new("no-such-crate"), &outcome),
+        ] {
+            assert!(shown.contains("sandboxed comparison"), "{shown}");
+        }
     }
 
     #[test]

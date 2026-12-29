@@ -790,7 +790,7 @@ enum Cmd {
             "crate_dir", "json", "json_events", "history", "held_out_cases", "held_out_seed",
             "node_args", "accept_known_diffs", "accept_smaller_recording", "accept_dropped",
             "accept_known_failures", "accept_missing_baseline", "summary_file",
-            "base", "accept_trust_changes", "build"
+            "base", "accept_trust_changes", "build", "sandbox"
         ])]
         junit_from: Option<PathBuf>,
         /// Crate folder made by `bridge`. For a port translated by hand and checked with `app
@@ -814,6 +814,11 @@ enum Cmd {
         /// Extra arguments for node, e.g. `--node-arg=--import=tsx`.
         #[arg(long = "node-arg", allow_hyphen_values = true)]
         node_args: Vec<String>,
+        /// Run the behavior replay with the network and write limits of `record --sandbox`.
+        /// Builds, batch checks and held-out inputs run outside the sandbox. The result is not
+        /// the default replay receipt.
+        #[arg(long)]
+        sandbox: bool,
         /// Number of entries added to known-diffs.jsonl since the last passing gate, or, when
         /// the entries accept more than a tenth of the cases, the number of cases they accept.
         /// Without it, those fail the gate.
@@ -3721,6 +3726,7 @@ fn run() -> Result<ExitCode> {
             held_out_cases,
             held_out_seed,
             node_args,
+            sandbox,
             accept_known_diffs,
             accept_smaller_recording,
             accept_dropped,
@@ -3764,6 +3770,7 @@ fn run() -> Result<ExitCode> {
                     accept_known_failures,
                     accept_missing_baseline,
                     build,
+                    sandbox,
                     trust: rust_anything::guard::Trust {
                         base,
                         accepted: accept_trust_changes,
