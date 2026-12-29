@@ -8,7 +8,9 @@ use anyhow::{Result, bail, ensure};
 use crate::app;
 use crate::front_door::{KILL_SWITCH_PREFIX, State, ident};
 
-const METHODS: [&str; 7] = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"];
+const METHODS: [&str; 9] = [
+    "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "TRACE", "CONNECT",
+];
 
 /// A wired route: `METHOD /path/{param}`, `/path` (any method), or `*` (everything else).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -938,6 +940,22 @@ mod tests {
         for gone in [".timeout(Duration::from_secs(60))", "answer.bytes()"] {
             assert!(!code.contains(gone), "{gone} still in\n{code}");
         }
+    }
+
+    #[test]
+    fn trace_and_connect_routes_are_accepted() {
+        assert_eq!(
+            Route::parse("TRACE /x").unwrap().method.as_deref(),
+            Some("TRACE")
+        );
+        assert_eq!(
+            Route::parse("CONNECT /tunnel").unwrap().method.as_deref(),
+            Some("CONNECT")
+        );
+        let trace = Route::parse("TRACE /x").unwrap();
+        let connect = Route::parse("CONNECT /tunnel").unwrap();
+        assert_eq!(method_fn(&trace.method), "trace");
+        assert_eq!(method_fn(&connect.method), "connect");
     }
 
     #[test]
