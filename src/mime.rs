@@ -685,7 +685,7 @@ const WINDOWS_1252_HIGH: [char; 32] = [
 
 fn decode_charset(bytes: &[u8], charset: &str) -> String {
     let cs = charset.trim().to_ascii_lowercase();
-    if matches!(cs.as_str(), "windows-1252" | "cp1252") {
+    if matches!(cs.as_str(), "windows-1252" | "x-cp1252" | "cp1252") {
         bytes
             .iter()
             .map(|&b| match b {
@@ -695,7 +695,18 @@ fn decode_charset(bytes: &[u8], charset: &str) -> String {
             .collect()
     } else if matches!(
         cs.as_str(),
-        "iso-8859-1" | "iso8859-1" | "latin1" | "latin-1"
+        "iso-8859-1"
+            | "iso8859-1"
+            | "iso88591"
+            | "iso_8859-1"
+            | "iso_8859-1:1987"
+            | "latin1"
+            | "latin-1"
+            | "l1"
+            | "cp819"
+            | "ibm819"
+            | "csisolatin1"
+            | "iso-ir-100"
     ) {
         bytes.iter().map(|&b| b as char).collect()
     } else if matches!(cs.as_str(), "utf-8" | "utf8" | "us-ascii" | "ascii") {
@@ -1283,6 +1294,25 @@ JVBERi0xLjQ=\r\n\
         assert_eq!(
             decode_charset(&[0xef, 0xbb, 0xbf, 0x41, 0x42], "utf-16"),
             "[utf-16 bytes: efbbbf4142]"
+        );
+    }
+    #[test]
+    fn charset_aliases_decode_like_their_canonical_name() {
+        for label in [
+            "iso_8859-1",
+            "iso_8859-1:1987",
+            "iso88591",
+            "iso-ir-100",
+            "cp819",
+            "ibm819",
+            "l1",
+            "csisolatin1",
+        ] {
+            assert_eq!(decode_charset(&[0x93, 0xe9], label), "\u{93}é", "{label}");
+        }
+        assert_eq!(
+            decode_charset(&[0x93, 0xe9], "x-cp1252"),
+            decode_charset(&[0x93, 0xe9], "windows-1252")
         );
     }
 }
