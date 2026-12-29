@@ -683,9 +683,19 @@ checks for each of these.
 - **`literals`**: string literals of 8 or more characters and numbers with 5 or more significant
   digits in the port's own files and its path dependencies' (not the bindings, not its
   `#[cfg(test)]` code) that equal a
-  recorded argument or result, while the original's source never spells them out. One or two are
-  named and pass; three or more fail, and so does any mention of `cases.jsonl`,
-  `known-diffs.jsonl` or `recorded-from.json`. Powers of two and ten and the float limits are
+  recorded argument or result, while the original's source never spells them out. For Python,
+  `literals` and the `runtime` check on included data also look for those values in the local
+  modules the unit imports directly or indirectly. Loading `app/builder.py` also runs
+  `app/__init__.py` if present, so its imports count too. Absolute imports start above the package,
+  except for built-ins, the recording driver's imports and common dependencies such as `re`.
+  A `pkg.py` takes precedence over a directory without an initializer. For `from rules import values`,
+  a package attribute takes precedence over `rules/values.py`. A bare annotation, a skipped
+  `if False` assignment or a deleted name leaves the submodule available. The check skips imports
+  under `if False` and `if __name__ == '__main__'` and reads literal `__all__` lists for wildcard
+  imports. It can miss runtime changes to attributes and differences between Python versions
+  in which modules are already loaded.
+  One or two unexplained values are named and pass. Three or more fail, and so does any mention
+  of `cases.jsonl`, `known-diffs.jsonl` or `recorded-from.json`. Powers of two and ten and the float limits are
   never counted. A constant the original really takes from a library stays with a
   `// recorded-literal: <reason>` comment on its line; a marker needs a reason, excuses at most
   two values (a table of results does not become a library constant by being marked), and every

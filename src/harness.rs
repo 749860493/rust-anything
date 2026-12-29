@@ -442,21 +442,24 @@ fn in_project(root: &Path, file: &Path) -> bool {
     file.is_ok_and(|file| root.is_ok_and(|root| file.starts_with(root)))
 }
 
+/// In a single search directory Python prefers a package over a same-named file.
+fn python_module_at(root: &Path, base: &Path, name: &str) -> Option<PathBuf> {
+    let mut target = base.to_path_buf();
+    target.extend(name.split('.').filter(|part| !part.is_empty()));
+    let file = (!name.is_empty()).then(|| target.with_extension("py"));
+    [Some(target.join("__init__.py")), file]
+        .into_iter()
+        .flatten()
+        .find(|f| f.is_file())
+        .filter(|f| in_project(root, f))
+}
+
 /// The file of the project a module name in `path` stands for, when it is not one of the sibling
 /// files: `..core.models`, `app.core.models`, or a package's `__init__.py`.
 fn python_module_file(root: &Path, path: &Path, module: &str) -> Option<PathBuf> {
     let name = module.trim_start_matches('.');
     let dots = module.len() - name.len();
-    let within = |base: &Path| {
-        let mut target = base.to_path_buf();
-        target.extend(name.split('.').filter(|part| !part.is_empty()));
-        let file = (!name.is_empty()).then(|| target.with_extension("py"));
-        [Some(target.join("__init__.py")), file]
-            .into_iter()
-            .flatten()
-            .find(|f| f.is_file())
-            .filter(|f| in_project(root, f))
-    };
+    let within = |base: &Path| python_module_at(root, base, name);
     if dots > 0 {
         return path.ancestors().nth(dots).and_then(within);
     }
@@ -4025,6 +4028,163 @@ fn closure(
         }
     }
     seen.into_iter().collect()
+}
+
+/// Load the components in order. A package runs its initializer, a module
+/// ends the search, and a namespace directory can have children without a file.
+fn python_package(
+    root: &Path,
+    base: &Path,
+    dotted: &str,
+    found: &mut Vec<PathBuf>,
+) -> Option<PathBuf> {
+    let mut dir = base.to_path_buf();
+    for part in dotted.split('.') {
+        let source = python_module_at(root, &dir, part);
+        dir.push(part);
+        if let Some(path) = source {
+            let package = path.ends_with("__init__.py");
+            found.push(path);
+            if !package {
+                return None;
+            }
+        } else if !dir.is_dir() || !in_project(root, &dir) {
+            return None;
+        }
+    }
+    Some(dir)
+}
+
+/// A fingerprint can cover several candidates. Only resolved imports can explain
+/// recorded values in the port. Match the driver's `import_root` for absolute names.
+pub(crate) fn python_value_sources(root: &Path, mut files: Vec<PathBuf>) -> Vec<PathBuf> {
+    use crate::lang::{python, syntax};
+
+    // The driver imports these modules before it adds the unit to sys.path.
+    // Include common transitive imports (json loads re, inspect loads tokenize).
+    // Keep the check static: skip version-specific names such as annotationlib.
+    let preloaded: std::collections::HashSet<_> = crate::harness_py::DRIVER_PY
+        .lines()
+        .filter_map(|line| line.strip_prefix("import "))
+        .chain([
+            "abc",
+            "ast",
+            "codecs",
+            "collections",
+            "copy",
+            "copyreg",
+            "dis",
+            "encodings",
+            "fnmatch",
+            "functools",
+            "genericpath",
+            "keyword",
+            "linecache",
+            "opcode",
+            "operator",
+            "posixpath",
+            "re",
+            "reprlib",
+            "stat",
+            "token",
+            "tokenize",
+            "types",
+            "weakref",
+            "zipimport",
+        ])
+        .collect();
+    // Importing app.sub.builder also executes app and app.sub, even if builder
+    // has no imports of its own. Stop at the driver's search directory.
+    let mut roots = std::collections::HashSet::new();
+    let mut initializers = std::collections::HashSet::new();
+    for file in &files {
+        for dir in file.ancestors().skip(1) {
+            let init = dir.join("__init__.py");
+            if !init.is_file() {
+                roots.insert(dir.to_path_buf());
+                break;
+            }
+            if in_project(root, &init) {
+                initializers.insert(init);
+            }
+        }
+    }
+    files.extend(initializers);
+    closure(root, files, |file, source| {
+        let mut found = Vec::new();
+        let Some(tree) = python::parse(source) else {
+            return found;
+        };
+        // A helper in a namespace package still uses the entry point's search root.
+        let Some(directory) = file.ancestors().skip(1).find(|dir| roots.contains(*dir)) else {
+            return found;
+        };
+        let resolve = |module: &str, found: &mut Vec<PathBuf>| {
+            let name = module.trim_start_matches('.');
+            let dots = module.len() - name.len();
+            let base = if dots > 0 {
+                // The directory on sys.path is not itself a package.
+                file.ancestors()
+                    .take_while(|dir| *dir != directory)
+                    .nth(dots)?
+            } else {
+                let top = name.split('.').next()?;
+                if python::BUILT_IN.contains(&top) || preloaded.contains(top) {
+                    return None;
+                }
+                directory
+            };
+            python_package(root, base, name, found)
+        };
+        python::walk_value_imports(tree.root_node(), source, |node| {
+            let mut cursor = node.walk();
+            let mut names: Vec<_> = node
+                .children_by_field_name("name", &mut cursor)
+                .map(|item| syntax::text(item.child_by_field_name("name").unwrap_or(item), source))
+                .collect();
+            let Some(module) = node.child_by_field_name("module_name") else {
+                for name in names {
+                    resolve(name, &mut found);
+                }
+                return;
+            };
+            let Some(parent) = resolve(syntax::text(module, source), &mut found) else {
+                return;
+            };
+            // `from pkg import x` tries pkg.x only when pkg has no x.
+            // Inside __init__.py, the import itself hasn't bound x yet.
+            let init = parent.join("__init__.py");
+            let (bound, exports) = if init == file {
+                python::package_names(source.get(..node.start_byte()).unwrap_or_default())
+            } else if init.is_file() {
+                if !in_project(root, &init) {
+                    return;
+                }
+                let Ok(text) = std::fs::read_to_string(init) else {
+                    return;
+                };
+                python::package_names(&text)
+            } else {
+                Default::default()
+            };
+            if syntax::named_children(node)
+                .iter()
+                .any(|n| n.kind() == "wildcard_import")
+            {
+                names.extend(exports.iter().map(String::as_str));
+            }
+            for name in names {
+                // __all__ contains arbitrary strings. Only look up a single name.
+                if !name.is_empty()
+                    && name.chars().all(|c| c == '_' || c.is_alphanumeric())
+                    && !bound.iter().any(|attr| attr == name)
+                {
+                    found.extend(python_module_at(root, &parent, name));
+                }
+            }
+        });
+        found
+    })
 }
 
 fn python_closure(root: &Path, files: Vec<PathBuf>) -> Vec<PathBuf> {

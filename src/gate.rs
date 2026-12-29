@@ -1620,6 +1620,9 @@ fn well_known(number: &str) -> bool {
 struct Recorded {
     strings: HashSet<String>,
     numbers: HashSet<u64>,
+    // Share the import walk between literals and included data, without changing the
+    // sources that can justify starting a process or reading its arguments.
+    python_imports: Vec<String>,
 }
 
 impl Recorded {
@@ -1765,6 +1768,10 @@ impl Recorded {
     /// as its text and as its number, so a recorded string that spells a recorded number counts
     /// as that number, once.
     fn values_in(&self, text: &str, original_text: &str) -> usize {
+        let spelled = |value: &str| {
+            spelled_in(original_text, value)
+                || self.python_imports.iter().any(|s| spelled_in(s, value))
+        };
         let mut numbers = HashSet::new();
         if let Ok(re) = regex::Regex::new(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?") {
             for n in re.find_iter(text).map(|m| m.as_str()) {
@@ -1775,9 +1782,7 @@ impl Recorded {
                     continue;
                 };
                 let bits = (v + 0.0).to_bits();
-                if self.numbers.contains(&bits)
-                    && !spelled_in(original_text, n.strip_prefix('-').unwrap_or(n))
-                {
+                if self.numbers.contains(&bits) && !spelled(n.strip_prefix('-').unwrap_or(n)) {
                     numbers.insert(bits);
                 }
             }
@@ -1787,12 +1792,12 @@ impl Recorded {
             match s.parse::<f64>().ok().filter(|f| f.is_finite()) {
                 Some(f) if self.numbers.contains(&(f + 0.0).to_bits()) => {
                     // check the recorded string spelling, not a re-rendered float that might appear elsewhere.
-                    if !spelled_in(original_text, s) {
+                    if !spelled(s) {
                         numbers.insert((f + 0.0).to_bits());
                     }
                 }
                 _ => {
-                    if !spelled_in(original_text, s) {
+                    if !spelled(s) {
                         strings += 1;
                     }
                 }
@@ -1808,7 +1813,7 @@ thread_local! {
     pub(crate) static RECORDED_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn recorded_values(crate_dir: &Path) -> Option<Recorded> {
+fn recorded_values(crate_dir: &Path, manifest: &Manifest) -> Option<Recorded> {
     #[cfg(test)]
     RECORDED_PARSES.with(|c| c.set(c.get() + 1));
     let text = std::fs::read_to_string(crate_dir.join(CASES)).ok()?;
@@ -1825,6 +1830,15 @@ fn recorded_values(crate_dir: &Path) -> Option<Recorded> {
                 recorded.add(value);
             }
         }
+    }
+    if manifest.language == crate::lang::Lang::Python {
+        let files = source_files(manifest);
+        let known: HashSet<_> = files.iter().cloned().collect();
+        recorded.python_imports = harness::python_value_sources(&manifest.root, files)
+            .into_iter()
+            .filter(|file| !known.contains(file))
+            .filter_map(|file| std::fs::read_to_string(file).ok())
+            .collect();
     }
     Some(recorded)
 }
@@ -2008,7 +2022,7 @@ fn recording_reads(scan: &Scan, name: &str) -> Vec<String> {
 /// crate and of its path dependencies is read, also the hidden and ignored ones, and everything
 /// but the `#[cfg(test)]` items. In a proved path dependency only a read of the recording counts.
 pub fn literals_check(crate_dir: &Path, manifest: &Manifest) -> Option<Check> {
-    let recorded = recorded_values(crate_dir)?;
+    let recorded = recorded_values(crate_dir, manifest)?;
     literals_check_with(crate_dir, manifest, &recorded)
 }
 
@@ -2022,9 +2036,14 @@ fn literals_check_with(
         .iter()
         .filter_map(|p| std::fs::read_to_string(p).ok())
         .collect();
-    let original = original_sources.join("\n");
-    let original_numbers: HashSet<NumberValue> = original_sources
+    let sources: Vec<_> = original_sources
         .iter()
+        .chain(&recorded.python_imports)
+        .map(String::as_str)
+        .collect();
+    let original = sources.join("\n");
+    let original_numbers: HashSet<NumberValue> = sources
+        .into_iter()
         .map(|text| crate::lang::effects::blank(manifest.language, text))
         .flat_map(|text| numbers_in_blanked(manifest.language, &text))
         .filter_map(|number| number_value(&number))
@@ -3279,7 +3298,7 @@ fn static_checks(
 ) {
     let _source_scope = source_files_scope();
     checks.extend(timed_if(|| size_check(crate_dir, manifest, notes)));
-    let recorded = recorded_values(crate_dir);
+    let recorded = recorded_values(crate_dir, manifest);
     if let Some(recorded) = recorded.as_ref() {
         checks.extend(timed_if(|| {
             literals_check_with(crate_dir, manifest, recorded)
@@ -3603,7 +3622,7 @@ pub fn enable_preflight(crate_dir: &Path, manifest: &Manifest, whole: bool) -> P
             crate::app::cli_path(crate_dir)
         ));
     }
-    let recorded = recorded_values(crate_dir);
+    let recorded = recorded_values(crate_dir, manifest);
     for check in [
         recorded
             .as_ref()
@@ -7455,7 +7474,11 @@ fn proved_dependency_cargo_findings(crate_dir: &Path) -> Vec<String> {
 /// original unit; none of them may include the original's source. In test code the same things
 /// only warn.
 pub fn runtime_check(crate_dir: &Path, manifest: &Manifest) -> Check {
-    runtime_check_with(crate_dir, manifest, recorded_values(crate_dir).as_ref())
+    runtime_check_with(
+        crate_dir,
+        manifest,
+        recorded_values(crate_dir, manifest).as_ref(),
+    )
 }
 
 /// [`runtime_check`] with the recording's values already parsed.
@@ -12252,6 +12275,272 @@ mod guard_tests {
         assert!(!literals.passed && literals.detail.contains("core/lib/src/lib.rs"));
         assert!(!runtime.passed && runtime.detail.contains("holds 3 recorded values"));
         assert!(!spawns.passed && spawns.detail.contains("core/lib/src/lib.rs"));
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    fn python_dependency(tag: &str) -> (PathBuf, PathBuf, Manifest) {
+        let (repo, krate, _, mut m) = dependency_that_needs_proof(tag);
+        m.language = crate::lang::Lang::Python;
+        m.kind = crate::bridge::Kind::Pyo3;
+        m.unit = "app/builder.py".into();
+        m.exports[0].file = m.unit.clone();
+        let app = repo.join("app");
+        std::fs::create_dir(&app).unwrap();
+        std::fs::write(app.join("__init__.py"), "").unwrap();
+        (repo, krate, m)
+    }
+
+    #[test]
+    fn python_package_attributes_can_hide_submodules() {
+        let (repo, krate, m) = python_dependency("guard-dep-python-attr");
+        let rules = repo.join("app/rules");
+        std::fs::create_dir(&rules).unwrap();
+        std::fs::write(repo.join(&m.unit), "from .rules import values as items\n").unwrap();
+        let init = rules.join("__init__.py");
+        std::fs::write(
+            &init,
+            "values = ['hello world ' + n for n in ('one', 'two', 'three')]\n",
+        )
+        .unwrap();
+        let child = rules.join("values.py");
+        std::fs::write(
+            &child,
+            "data = ['hello world one', 'hello world two', 'hello world three']\n",
+        )
+        .unwrap();
+        assert!(harness::imported_closure(&m, vec![repo.join(&m.unit)]).contains(&child));
+        let literals = literals_check(&krate, &m).unwrap();
+        let runtime = runtime_check(&krate, &m);
+        assert!(
+            !literals.passed
+                && !runtime.passed
+                && runtime.detail.contains("holds 3 recorded values"),
+            "{literals:?} {runtime:?}"
+        );
+
+        // Only attributes left on the package can hide the child.
+        let mut mismatches = Vec::new();
+        for (source, loaded) in [
+            ("", true),
+            ("from . import values\n", true),
+            ("if False: values = []\n", true),
+            ("values = []\ndel values\n", true),
+            ("values = []\nif True: del values\n", true),
+            ("if False: pass\nelse: values = []\n", false),
+            ("values = []\ndel values\nvalues = []\n", false),
+            ("values = [0]\ndel values[0]\n", false),
+            (
+                "try:\n    values = []\n    del values\nexcept Exception:\n    pass\n",
+                true,
+            ),
+            (
+                "try:\n    values = []\n    int('bad')\n    del values\nexcept ValueError:\n    pass\n",
+                false,
+            ),
+        ] {
+            std::fs::write(&init, source).unwrap();
+            let literals = literals_check(&krate, &m).unwrap();
+            let runtime = runtime_check(&krate, &m);
+            if literals.passed != loaded || runtime.passed != loaded {
+                mismatches.push((source, literals.passed, runtime.passed));
+            }
+        }
+        std::fs::remove_dir_all(repo).unwrap();
+        assert!(mismatches.is_empty(), "{mismatches:?}");
+    }
+
+    #[test]
+    fn python_entry_loads_its_ancestor_packages() {
+        let (repo, krate, mut m) = python_dependency("guard-dep-python-entry");
+        m.unit = "app/sub/builder.py".into();
+        m.exports[0].file = m.unit.clone();
+        std::fs::create_dir(repo.join("app/sub")).unwrap();
+        std::fs::write(repo.join("app/sub/__init__.py"), "").unwrap();
+        std::fs::write(
+            repo.join("app/catalog.py"),
+            "values = ['hello world one', 'hello world two', 'hello world three']\n",
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join(&m.unit),
+            "import sys\ndef f(i):\n    if 'app.catalog' in sys.modules:\n        return sys.modules['app'].catalog.values[i]\n    return 'hello world ' + ('one', 'two', 'three')[i]\n",
+        )
+        .unwrap();
+        let mut mismatches = Vec::new();
+        for (source, loaded) in [
+            ("from . import catalog", true),
+            ("if False: from . import catalog", false),
+            ("if True: from . import catalog", true),
+            ("if True: pass\nelif True: from . import catalog", false),
+            ("if False: pass\nelse: from . import catalog", true),
+            ("if __name__ == '__main__': from . import catalog", false),
+            ("while False: from . import catalog", false),
+        ] {
+            std::fs::write(repo.join("app/__init__.py"), source).unwrap();
+            let literals = literals_check(&krate, &m).unwrap();
+            let runtime = runtime_check(&krate, &m);
+            if literals.passed != loaded || runtime.passed != loaded {
+                mismatches.push((source, literals.passed, runtime.passed));
+            }
+        }
+        // Without a continuous chain of packages, the driver imports builder directly.
+        std::fs::write(repo.join("app/__init__.py"), "from . import catalog\n").unwrap();
+        std::fs::remove_file(repo.join("app/sub/__init__.py")).unwrap();
+        assert!(!literals_check(&krate, &m).unwrap().passed);
+        assert!(!runtime_check(&krate, &m).passed);
+        std::fs::remove_dir_all(repo).unwrap();
+        assert!(mismatches.is_empty(), "{mismatches:?}");
+    }
+
+    #[test]
+    fn python_imports_only_explain_values_in_loaded_modules() {
+        let (repo, krate, m) = python_dependency("guard-dep-python-packages");
+        let table = "values = ['hello world one', 'hello world two', 'hello world three']\n";
+        for (file, source) in [
+            ("registry/__init__.py", table),
+            ("registry/sub.py", "x = 1\n"),
+            ("namespace/tables.py", table),
+            ("blocked.py", "x = 1\n"),
+            ("blocked/tables.py", table),
+            ("annotated/__init__.py", "tables: list[str]\n"),
+            ("annotated/tables.py", table),
+            ("public/__init__.py", "__all__ = ['tables']\n"),
+            ("public/tables.py", table),
+            ("hidden/__init__.py", "__all__ = ['tables']\ntables = []\n"),
+            ("hidden/tables.py", table),
+            ("json.py", table),
+            ("copy.py", table),
+            ("tokenize.py", table),
+            ("re.py", table),
+            ("app/re.py", table),
+            ("csv.py", table),
+            ("tables.py", table),
+        ] {
+            let path = repo.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, source).unwrap();
+        }
+        let mut mismatches = Vec::new();
+        for (source, explained) in [
+            ("from registry.sub import x", true),
+            ("from namespace import tables", true),
+            (
+                "try:\n    import blocked.tables\nexcept ImportError:\n    pass",
+                false,
+            ),
+            ("from annotated import tables", true),
+            ("from public import *", true),
+            ("from hidden import *", false),
+            (
+                "try:\n    from .. import tables\nexcept ImportError:\n    pass",
+                false,
+            ),
+            // The driver imports json before adding the unit's directory.
+            ("import json", false),
+            // Transitive driver imports also win. Relative imports still reach local files.
+            ("import copy", false),
+            ("import tokenize", false),
+            ("import re", false),
+            ("from . import re", true),
+            ("import csv", true),
+        ] {
+            std::fs::write(repo.join(&m.unit), source).unwrap();
+            let literals = literals_check(&krate, &m).unwrap();
+            let runtime = runtime_check(&krate, &m);
+            if literals.passed != explained || runtime.passed != explained {
+                mismatches.push((source, literals.passed, runtime.passed));
+            }
+        }
+        std::fs::remove_dir_all(repo).unwrap();
+        assert!(mismatches.is_empty(), "{mismatches:?}");
+    }
+
+    #[test]
+    fn python_absolute_imports_start_above_the_package() {
+        let (repo, krate, mut m) = python_dependency("guard-dep-python-absolute");
+        let src = repo.join("src");
+        std::fs::create_dir_all(src.join("app")).unwrap();
+        m.unit = "src/app/builder.py".into();
+        m.exports[0].file = m.unit.clone();
+        std::fs::write(src.join("app/__init__.py"), "").unwrap();
+        let table = "values = ['hello world one', 'hello world two', 'hello world three']\n";
+        std::fs::write(repo.join("rules.py"), table).unwrap();
+        std::fs::write(src.join("app/rules.py"), table).unwrap();
+        for source in ["import rules\n", "from rules import values\n"] {
+            std::fs::write(repo.join(&m.unit), source).unwrap();
+            std::fs::write(src.join("rules.py"), "values = []\n").unwrap();
+            let literals = literals_check(&krate, &m).unwrap();
+            let runtime = runtime_check(&krate, &m);
+            assert!(
+                !literals.passed
+                    && !runtime.passed
+                    && runtime.detail.contains("holds 3 recorded values"),
+                "{literals:?} {runtime:?}"
+            );
+            std::fs::write(src.join("rules.py"), table).unwrap();
+            assert!(literals_check(&krate, &m).unwrap().passed);
+            assert!(runtime_check(&krate, &m).passed);
+        }
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn python_imported_values_in_a_path_dependency() {
+        let (repo, krate, m) = python_dependency("guard-dep-python-imports");
+        let app = repo.join("app");
+        std::fs::write(
+            app.join("builder.py"),
+            "from .rules import values\ndef f(i): return values[i]\n",
+        )
+        .unwrap();
+        std::fs::write(app.join("rules.py"), "from .tables import values\n").unwrap();
+        std::fs::write(
+            app.join("tables.py"),
+            "import sys\nvalues = ['hello world one', 'hello world two', 'hello world three']\n\
+             if __name__ == '__main__': print(sys.argv)\n",
+        )
+        .unwrap();
+
+        // Python loads the package. Only the shadowed rules.py imports tables.py.
+        // The fingerprint still tracks both candidates.
+        std::fs::create_dir(app.join("rules")).unwrap();
+        let init = app.join("rules/__init__.py");
+        std::fs::write(&init, "values = []\n").unwrap();
+        let files = harness::imported_closure(&m, vec![app.join("builder.py")]);
+        assert!(files.contains(&init) && files.contains(&app.join("rules.py")));
+        let literals = literals_check(&krate, &m).unwrap();
+        let runtime = runtime_check(&krate, &m);
+        assert!(!literals.passed, "{literals:?}");
+        assert!(!runtime.passed && runtime.detail.contains("holds 3 recorded values"));
+
+        std::fs::write(&init, "from ..tables import values\n").unwrap();
+        assert!(literals_check(&krate, &m).unwrap().passed);
+        assert!(runtime_check(&krate, &m).passed);
+
+        std::fs::remove_file(init).unwrap();
+        let literals = literals_check(&krate, &m).unwrap();
+        let runtime = runtime_check(&krate, &m);
+        assert!(literals.passed, "{literals:?}");
+        assert!(runtime.passed, "{runtime:?}");
+
+        // Reading a table does not justify reading the replay process's arguments.
+        std::fs::write(
+            krate.join("src/extra.rs"),
+            "fn args() { std::env::args(); }\n",
+        )
+        .unwrap();
+        let runtime = runtime_check(&krate, &m);
+        assert!(
+            !runtime.passed && runtime.detail.contains("reads the arguments"),
+            "{runtime:?}"
+        );
+
+        // The table still exists, but the original no longer imports it.
+        std::fs::write(app.join("rules.py"), "values = []\n").unwrap();
+        let literals = literals_check(&krate, &m).unwrap();
+        let runtime = runtime_check(&krate, &m);
+        assert!(!literals.passed && literals.detail.contains("core/lib/src/lib.rs"));
+        assert!(!runtime.passed && runtime.detail.contains("holds 3 recorded values"));
         std::fs::remove_dir_all(repo).unwrap();
     }
 
