@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bridge::Manifest;
 use crate::enable::Switched;
+use crate::evidence::Outcome;
 use crate::front_door::WireOutcome;
 use crate::gate::{GateOutcome, HeldOutCounts};
 use crate::lift::LiftOutcome;
@@ -335,7 +336,11 @@ pub fn gate(crate_dir: &Path, outcome: &GateOutcome) {
             .map(|(matched, total)| Count { matched, total }),
         gate: Some(GateResult {
             passed: outcome.passed,
-            checks_passed: outcome.checks.iter().filter(|c| c.passed).count(),
+            checks_passed: outcome
+                .checks
+                .iter()
+                .filter(|c| c.outcome() == Outcome::Passed)
+                .count(),
             checks: outcome.checks.len(),
             failed: outcome
                 .checks
@@ -1010,5 +1015,44 @@ mod tests {
             mixed_out.ends_with("1 line in rust/audit.jsonl could not be read and was skipped.\n"),
             "{mixed_out}"
         );
+    }
+
+    #[test]
+    fn a_check_that_did_not_run_is_not_counted_as_passed_in_the_log() {
+        let repo = crate::app::temp_dir("audit-skipped").unwrap();
+        let crate_dir = repo.join("rust/example-rs");
+        std::fs::create_dir_all(&crate_dir).unwrap();
+        let manifest: Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": repo,
+            "unit": "example",
+            "language": "ts",
+            "kind": "napi",
+            "crate_name": "example-rs",
+            "exports": [],
+        }))
+        .unwrap();
+        manifest.save(&crate_dir).unwrap();
+        let outcome = crate::gate::GateOutcome {
+            passed: true,
+            checks: vec![
+                crate::gate::Check::new("behavior", true, "matched".into()),
+                crate::gate::Check::not_run("budgets", "no budget file", "not run".into()),
+            ],
+            ..crate::gate::GateOutcome::default()
+        };
+        gate(&crate_dir, &outcome);
+        let log = read(&repo).unwrap();
+        let entry = &log.entries[0];
+        let gate = entry.gate.as_ref().unwrap();
+        assert_eq!(
+            (gate.checks_passed, gate.checks),
+            (1, 2),
+            "{}",
+            summary(entry)
+        );
+        assert_eq!(gate.not_run, ["budgets"]);
+        assert_eq!(summary(entry), "gate passed, 1/2 checks, not run: budgets");
+        std::fs::remove_dir_all(&repo).unwrap();
     }
 }
