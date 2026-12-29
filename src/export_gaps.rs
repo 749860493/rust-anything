@@ -32,6 +32,8 @@ pub struct Account {
     /// Python functions and classes that look public but that the module's `__all__` leaves out,
     /// each with its place.
     pub outside_all: Vec<String>,
+    /// Exported Go methods, each with its place. `bridge` fills them from the sources it read.
+    pub go_methods: Vec<String>,
 }
 
 impl Account {
@@ -58,6 +60,22 @@ impl Account {
         })
     }
 
+    pub(crate) fn go_methods_note(&self) -> Option<String> {
+        const LIMIT: usize = 10;
+        let count = self.go_methods.len();
+        if count == 0 {
+            return None;
+        }
+        let mut names = self.go_methods[..count.min(LIMIT)].join(", ");
+        if count > LIMIT {
+            names.push_str(&format!(", and {} more", count - LIMIT));
+        }
+        Some(format!(
+            "Not ported, because `bridge` takes top-level functions only: {names}. To bridge one, \
+             export a function that takes and returns plain data and calls it."
+        ))
+    }
+
     pub fn notes(&self, lang: Lang) -> Vec<String> {
         let mut notes = Vec::new();
         let functions = listed(self.functions());
@@ -78,7 +96,14 @@ impl Account {
                 self.unlisted.join("; ")
             ));
         }
-        if let Some(limit) = crate::obligations::export_limit(lang) {
+        if let Some(methods) = self.go_methods_note() {
+            notes.push(methods);
+            notes.push(
+                "The original may export more: types, constants, variables and methods \
+                 declared on an unexported type name are not listed."
+                    .into(),
+            );
+        } else if let Some(limit) = crate::obligations::export_limit(lang) {
             notes.push(format!("The original may export more: {limit}."));
         }
         notes

@@ -3455,6 +3455,13 @@ fn bridge_selected(
         .chain(js_only.iter().map(|j| (j.file.as_str(), j.name.as_str())))
         .collect();
     let mut gaps = crate::export_gaps::account(&root, lang, &named, &unit.files);
+    for (file, text) in &go_package_texts {
+        gaps.go_methods.extend(
+            crate::lang::go::exported_methods(text)
+                .into_iter()
+                .map(|(name, line)| format!("`{name}` ({file}:{line})")),
+        );
+    }
     let mut defined: Vec<(&str, String)> = exports
         .iter()
         .map(|f| (f.name.as_str(), format!("{}:{}", f.file, f.line)))
@@ -3563,8 +3570,11 @@ fn bridge_selected(
         );
     }
     if exports.is_empty() && classes.is_empty() && !js_only.is_empty() {
+        let methods = gaps
+            .go_methods_note()
+            .map_or_else(String::new, |note| format!(". {note}"));
         bail!(
-            "every export of `{}` must stay in {}: {}",
+            "every export of `{}` must stay in {}: {}{methods}",
             unit.id,
             lang.name(),
             js_only
