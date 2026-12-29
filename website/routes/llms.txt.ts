@@ -2,6 +2,7 @@ import { PRO, TEAM_SEAT } from '../lib/pro'
 import { defineHandler } from 'void'
 import { securityChecks } from '../lib/proSecurity'
 import { proSkills, skillGroups } from '../lib/proSkills'
+import { OFFER_PAGES } from '../lib/offers'
 
 const BODY = `# Rust Anything
 
@@ -110,6 +111,10 @@ ${securityChecks.map(c => '- ' + c.id + ' · ' + c.name).join('\n')}
 ${skillGroups.map(group => '### ' + group.title + '\n\n' +
   group.skills.map(skill => '- [' + skill.id + '](https://rustanything.ai/pro#' + skill.id + ') · ' + skill.description).join('\n')
 ).join('\n\n')}
+
+## For companies
+
+${OFFER_PAGES.map((page) => '- [' + page.title + '](https://rustanything.ai' + page.path + ') · ' + page.description).join('\n')}
 
 ## Measured results
 

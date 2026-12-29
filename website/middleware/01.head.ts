@@ -5,6 +5,7 @@ import { CLICK_COUNTER } from '../lib/events.ts'
 import { defineMiddleware } from 'void'
 import monaSans from '@fontsource-variable/mona-sans/files/mona-sans-latin-wdth-normal.woff2?url'
 import { DESCRIPTION, REPO_URL, SITE_ORIGIN } from '../lib/site.ts'
+import { offerPage, OFFER_PAGES } from '../lib/offers.ts'
 import { publicPath } from '../lib/nav.ts'
 import { LOCALES, hasTranslation, localeInfo, localeOf, stripLocale, withLocale } from '../lib/locales.ts'
 
@@ -32,7 +33,7 @@ const LOCALE_LINKS = (rest: string) =>
   LOCALES.filter((l) => hasTranslation(rest, l.code)).map((l) => `<link rel="alternate" hreflang="${l.lang}" href="${SITE_ORIGIN}${withLocale(rest, l.code)}">`).join('') +
   `<link rel="alternate" hreflang="x-default" href="${SITE_ORIGIN}${withLocale(rest, 'en')}">`
 
-const ENGLISH_ONLY = new Set(['/about', '/contact', '/brand', '/pro', '/pro/setup', '/verify', '/privacy', '/terms', '/kvkk'])
+const ENGLISH_ONLY = new Set(['/about', '/contact', '/brand', '/pro', '/pro/setup', '/verify', '/privacy', '/terms', '/kvkk', ...OFFER_PAGES.map((page) => page.path)])
 
 const AUTHOR = { '@type': 'Person', name: 'Erkam Yaman', url: `${SITE_ORIGIN}/about` }
 
@@ -143,6 +144,24 @@ function structuredData(path: string, title: string, description: string, html: 
       ],
     })
   }
+  if (offerPage(rest)) {
+    return jsonLd({
+      '@context': 'https://schema.org',
+      '@graph': [
+        ORGANIZATION,
+        {
+          '@type': 'WebPage',
+          '@id': `${url}#webpage`,
+          url,
+          name: title,
+          description,
+          ...modified(path),
+          author: AUTHOR,
+          publisher: { '@id': ORG_ID },
+        },
+      ],
+    })
+  }
   if (rest === '/' || rest === '') {
     return jsonLd({
       '@context': 'https://schema.org',
@@ -219,7 +238,7 @@ const decode = (s: string) =>
 
 function ogImageFor(path: string): string {
   const p = stripLocale(path)
-  return p.startsWith('/docs/') ? `/og${p}.png` : '/og/index.png'
+  return p.startsWith('/docs/') || offerPage(p) ? `/og${p}.png` : '/og/index.png'
 }
 
 export default defineMiddleware(async (c, next) => {

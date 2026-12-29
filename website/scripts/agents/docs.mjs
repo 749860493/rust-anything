@@ -1,5 +1,6 @@
 import { PLANS } from "../../lib/pro.ts";
 import { proDetails, proMarkdown } from "../../lib/proMarkdown.ts";
+import { OFFER_PAGES } from "../../lib/offers.ts";
 import { catalog } from "./commerce.mjs";
 import { readFileSync, writeFileSync, mkdirSync, readdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -57,6 +58,7 @@ for (const p of [
   "/privacy",
   "/terms",
   "/kvkk",
+  ...OFFER_PAGES.map((page) => page.path),
 ])
   paths[p] = p + ".md";
 const pro = proDetails();

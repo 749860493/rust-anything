@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { createRequire } from 'node:module'
 import { securityChecks } from '../lib/proSecurity'
+import { OFFER_PAGES } from '../lib/offers'
 import { CHECKOUT_URL, LAUNCH, PRO, TEAM_SEAT } from '../lib/pro'
 import {
   isSupportedReleaseDownloadInventory,
@@ -342,7 +343,7 @@ test('plans, setup and replay evidence are usable without client JavaScript', as
 for (const theme of ['light', 'dark']) {
   test(`accessible buyer pages in ${theme} mode`, async ({ page }) => {
     await page.addInitScript((value) => localStorage.setItem('theme', value), theme)
-    for (const path of ['/', '/pro', '/pro/setup', '/verify', '/docs/introduction/quick-start', '/zh', '/zh/pro', '/zh/pro/setup']) {
+    for (const path of ['/', '/pro', '/pro/setup', '/verify', '/docs/introduction/quick-start', '/zh', '/zh/pro', '/zh/pro/setup', ...OFFER_PAGES.map((entry) => entry.path)]) {
       await page.goto(path)
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
       const search = path.startsWith('/zh') ? '搜索文档' : 'Search the docs'

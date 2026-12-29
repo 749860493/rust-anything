@@ -5,6 +5,7 @@ import satori from 'satori'
 import { Resvg, initWasm } from '@resvg/resvg-wasm'
 import { REPO_ROOT, WEBSITE_ROOT, expandIncludes, pageBody } from './md-include.mjs'
 import { docPages, PAGES_DIR } from './pages.mjs'
+import { OFFER_PAGES } from '../lib/offers.ts'
 
 const require = createRequire(import.meta.url)
 const LOGO_FILE = join(REPO_ROOT, 'docs', 'assets', 'icon.svg')
@@ -160,6 +161,7 @@ export function ogImagePlugin(groupOf) {
     async writeBundle(options) {
       if (!isClientDir(this, options)) return
       const pages = [{ route: '/', title: 'Rewrite your whole app in Rust', eyebrow: '', home: true }]
+      for (const p of OFFER_PAGES) pages.push({ route: p.path, title: p.card, eyebrow: '' })
       for (const p of docPages()) {
         if (p.route.startsWith('/docs/')) pages.push({ route: p.route, title: p.title, eyebrow: groupOf(p.route) })
       }

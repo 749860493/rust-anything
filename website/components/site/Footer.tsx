@@ -1,6 +1,7 @@
 import Logo from '../Logo'
 import { REPO_URL } from '../../lib/site'
 import { hasTranslation, messages, withLocale } from '../../lib/i18n'
+import { SPONSOR_PAGE } from '../../lib/offers'
 
 const AUTHOR_LINKS = [
   {
@@ -56,6 +57,7 @@ export default function Footer({ locale = 'en' }: { locale?: string }) {
         ['GitHub', REPO_URL],
         ['Discord', 'https://discord.gg/FXhUEA8eBR'],
         [ui.sponsor, 'https://github.com/sponsors/erkamyaman'],
+        [SPONSOR_PAGE.label, SPONSOR_PAGE.path, 'en'],
         ['hello@rustanything.ai', 'mailto:hello@rustanything.ai'],
       ],
     },
@@ -74,9 +76,9 @@ export default function Footer({ locale = 'en' }: { locale?: string }) {
             <div key={c.title}>
               <div className="mb-4 text-sm font-semibold">{c.title}</div>
               <ul className="space-y-3 text-[15px] text-muted">
-                {c.links.map(([label, href]) => (
+                {c.links.map(([label, href, lang]) => (
                   <li key={href}>
-                    <a className="hover:text-fg" href={href}>
+                    <a className="hover:text-fg" href={href} lang={lang}>
                       {label}
                     </a>
                   </li>

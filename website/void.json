@@ -21,6 +21,7 @@
       "/terms": "/en/terms",
       "/kvkk": "/en/kvkk",
       "/verify": "/en/verify",
+      "/sponsor": "/en/sponsor",
       "/docs/*": "/en/docs/:splat"
     },
     "headers": {

@@ -1,10 +1,11 @@
 import { expect, test } from '@playwright/test'
 import { LOCALES } from '../lib/locales'
+import { OFFER_PAGES } from '../lib/offers'
 import { docPages } from '../scripts/pages.mjs'
 
 test('all published pages, translations and search results resolve', async ({ page }) => {
   test.setTimeout(150_000)
-  const routes = ['/', '/about', '/contact', '/brand', '/verify', '/pro', '/pro/setup', '/zh/pro', '/zh/pro/setup', '/privacy', '/terms', '/kvkk']
+  const routes = ['/', '/about', '/contact', '/brand', '/verify', '/pro', '/pro/setup', '/zh/pro', '/zh/pro/setup', '/privacy', '/terms', '/kvkk', ...OFFER_PAGES.map((entry) => entry.path)]
   for (const { code } of LOCALES) {
     if (code !== 'en') routes.push('/' + code)
     routes.push(...docPages(code).map((entry: { route: string }) => entry.route))
@@ -82,6 +83,7 @@ test('English-only pages redirect from every language', async ({ request }) => {
     ['/zh-tw/brand', '/brand'],
     ['/tr/verify?from=old', '/verify?from=old'],
     ['/ta/about', '/about'],
+    ...OFFER_PAGES.map(({ path }) => ['/de' + path, path]),
   ]) {
     const response = await request.get(from, { maxRedirects: 0 })
     expect(response.status()).toBe(301)

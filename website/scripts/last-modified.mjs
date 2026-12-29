@@ -4,7 +4,11 @@ import { join, relative } from 'node:path'
 import { REPO_ROOT, includedFiles } from './md-include.mjs'
 
 const PAGE = /^website\/pages\/([^/]+)\/(.+?)(?:\.island\.tsx|\.md)$/
-const PARTS = { index: ['website/components/landing/'], pro: ['website/components/pro/', 'website/lib/pro'] }
+const PARTS = {
+  index: ['website/components/landing/'],
+  pro: ['website/components/pro/', 'website/lib/pro'],
+  sponsor: ['website/components/offers/SponsorPage', 'website/components/offers/ReadmePicture', 'website/lib/sponsor'],
+}
 const DATE = /^\d{4}-\d{2}-\d{2}$/
 
 const git = (...args) =>
