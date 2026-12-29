@@ -823,6 +823,16 @@ impl<'t> Ctx<'t> {
         };
         let args = Args::read(call, self.source);
         let at = line(call);
+        let receiver_non_web = self.proven_other(receiver)
+            || (method == "mount"
+                && receiver.kind() == "identifier"
+                && self
+                    .module_assignments(self.text(receiver))
+                    .into_iter()
+                    .any(|(right, _)| {
+                        right.start_position().row <= call.start_position().row
+                            && self.proven_other(right)
+                    }));
         let (child, prefix, keyword, join) = match method {
             "register_blueprint" if fits("flask", &["flask", "quart"]) => (
                 args.get(0, "blueprint"),
@@ -836,7 +846,11 @@ impl<'t> Ctx<'t> {
                 "prefix",
                 Join::Include,
             ),
-            "mount" if matches!(library, Some("starlette" | "fastapi")) => {
+            "mount"
+                if !receiver_non_web
+                    && (fits("starlette", &["starlette", "fastapi"])
+                        || fits("fastapi", &["starlette", "fastapi"])) =>
+            {
                 (args.get(1, "app"), args.get(0, "path"), "path", Join::Mount)
             }
             "add_subapp" if fits("aiohttp", &["aiohttp"]) => (
@@ -912,6 +926,63 @@ impl<'t> Ctx<'t> {
                 let name = key(receiver, self.source).unwrap_or_else(|| clip(self.text(receiver)));
                 self.mounts.pseudo(&name, at)
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::surface;
+    use crate::obligations::Family;
+
+    #[test]
+    fn a_mount_on_an_imported_fastapi_app_is_not_dropped() {
+        let source = "\
+from fastapi import FastAPI
+from elsewhere import app
+sub = FastAPI()
+app.mount('/api', sub)
+
+@sub.get('/ping')
+def ping(): ...
+";
+        let surface = surface("app.py", source);
+        let routes: Vec<String> = surface
+            .found
+            .into_iter()
+            .filter(|f| f.family == Family::Route)
+            .map(|f| match f.scope {
+                Some(scope) => format!("{scope}/{}", f.name),
+                None => f.name,
+            })
+            .collect();
+        assert_eq!(routes, ["GET /api/ping"]);
+        let reasons: Vec<String> = surface
+            .unresolved
+            .into_iter()
+            .filter(|u| u.family == Family::Route)
+            .map(|u| u.reason)
+            .collect();
+        assert!(
+            reasons
+                .iter()
+                .any(|r| r.contains("app is not built in this file")),
+            "{reasons:?}"
+        );
+    }
+    #[test]
+    fn a_requests_session_mount_is_not_a_web_mount() {
+        for source in [
+            "import requests\nfrom fastapi import FastAPI\nrequests.Session().mount(\"https://\", requests.adapters.HTTPAdapter())\n",
+            "import requests\nfrom fastapi import FastAPI\nsession = requests.Session()\nsession.mount(\"https://\", requests.adapters.HTTPAdapter())\n",
+        ] {
+            let surface = surface("app.py", source);
+            let route_sites: Vec<_> = surface
+                .unresolved
+                .iter()
+                .filter(|u| u.family == Family::Route)
+                .collect();
+            assert!(route_sites.is_empty(), "{source}: {route_sites:?}");
         }
     }
 }
