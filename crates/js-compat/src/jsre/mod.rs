@@ -691,7 +691,7 @@ type NamedWriter<'a> = &'a dyn Fn(&[u16], &mut Vec<u16>);
 struct Substitution<'a> {
     s: &'a [u16],
     position: usize,
-    matched_len: usize,
+    matched: &'a [u16],
     capture_count: usize,
     /// Group `i` for `1 <= i <= capture_count`.
     capture: &'a dyn Fn(usize) -> Option<&'a [u16]>,
@@ -720,10 +720,7 @@ fn substitute(template: &[u16], sub: &Substitution<'_>, out: &mut Vec<u16>) {
                 i += 2;
             }
             0x26 => {
-                out.extend_from_slice(
-                    s.get(sub.position..sub.position + sub.matched_len)
-                        .unwrap_or_default(),
-                );
+                out.extend_from_slice(sub.matched);
                 i += 2;
             }
             0x60 => {
@@ -731,7 +728,7 @@ fn substitute(template: &[u16], sub: &Substitution<'_>, out: &mut Vec<u16>) {
                 i += 2;
             }
             0x27 => {
-                let tail = (sub.position + sub.matched_len).min(s.len());
+                let tail = sub.position.saturating_add(sub.matched.len()).min(s.len());
                 out.extend_from_slice(s.get(tail..).unwrap_or_default());
                 i += 2;
             }
@@ -786,6 +783,9 @@ fn substitute(template: &[u16], sub: &Substitution<'_>, out: &mut Vec<u16>) {
 /// `GetSubstitution(matched, str, position, captures, namedCaptures,
 /// replacementTemplate)`: `captures[i]` is group `i + 1`; `named_captures`
 /// holds the properties of the groups object (`None` for `undefined`).
+/// `$&` expands to `matched`, which a custom `exec` can supply independently
+/// of `s`. The prefix and suffix come from `s` at `position` and
+/// `position + matched.len()`, respectively.
 pub fn get_substitution(
     matched: &[u16],
     s: &[u16],
@@ -807,7 +807,7 @@ pub fn get_substitution(
     let sub = Substitution {
         s,
         position,
-        matched_len: matched.len(),
+        matched,
         capture_count: captures.len(),
         capture: &capture,
         named: if named_captures.is_some() {
@@ -846,7 +846,7 @@ fn substitute_match(
     let sub = Substitution {
         s,
         position: m.index,
-        matched_len: m.end - m.index,
+        matched: m.as_slice(s),
         capture_count: m.captures.len().saturating_sub(1),
         capture: &capture,
         named: if m.names.as_deref().is_none_or(<[_]>::is_empty) {
@@ -1173,7 +1173,7 @@ pub fn replace_str(s: &[u16], pattern: &[u16], replacement: &[u16]) -> Vec<u16> 
     let sub = Substitution {
         s,
         position,
-        matched_len: pattern.len(),
+        matched: pattern,
         capture_count: 0,
         capture: &no_capture,
         named: None,
@@ -1217,7 +1217,7 @@ pub fn replace_all_str(s: &[u16], pattern: &[u16], replacement: &[u16]) -> Vec<u
         let sub = Substitution {
             s,
             position: p,
-            matched_len: pattern.len(),
+            matched: pattern,
             capture_count: 0,
             capture: &no_capture,
             named: None,
@@ -1629,6 +1629,23 @@ mod tests {
             );
         }
         assert_eq!(err("a", "v"), "jsre: the v flag is not supported");
+    }
+
+    #[test]
+    fn substitution_uses_the_match_returned_by_exec() {
+        // A custom exec can return text different from the input at its index.
+        let caps = [Some(u("C"))];
+        let template = u("$`|$&|$'|$1");
+        for (matched, position, expected) in [
+            ("AB", 1, "w|AB|z|C"),
+            ("😀", 1, "w|😀|z|C"),
+            ("zxy", 3, "wxy|zxy||C"),
+        ] {
+            assert_eq!(
+                get_substitution(&u(matched), &u("wxyz"), position, &caps, None, &template),
+                u(expected)
+            );
+        }
     }
 
     #[test]
