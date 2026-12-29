@@ -283,6 +283,16 @@ pub(crate) fn diff_from(
     crate::harness::read_driver_result(crate_dir, &out, "python (ctypes)", output)
 }
 
+fn read_cases(path: &Path) -> Result<Vec<Value>> {
+    let text = std::fs::read_to_string(path)?;
+    crate::lang::without_bom(&text)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()
+        .map_err(Into::into)
+}
+
 pub fn bench(crate_dir: &Path, manifest: &Manifest, min_ms: u64) -> Result<Vec<BenchRow>> {
     let cases_path = crate_dir.join(CASES);
     if !cases_path.exists() {
@@ -294,11 +304,7 @@ pub fn bench(crate_dir: &Path, manifest: &Manifest, min_ms: u64) -> Result<Vec<B
     let rust = built_library(crate_dir, manifest)?.canonical()?;
     let work = crate_dir.canonical()?.join(WORK_DIR);
     std::fs::create_dir_all(&work)?;
-    let cases: Vec<Value> = std::fs::read_to_string(&cases_path)?
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(serde_json::from_str)
-        .collect::<Result<_, _>>()?;
+    let cases: Vec<Value> = read_cases(&cases_path)?;
     let source = work.join("bench.c");
     std::fs::write(&source, bench_c(manifest, &cases, min_ms))?;
     // The original, its functions renamed `<name>__original`, and the Rust library, whose
@@ -1113,5 +1119,22 @@ mod tests {
             "the timings of an earlier run were read as this one's: {read:?}"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn bench_cases_saved_with_a_utf8_bom_are_read() {
+        let dir = std::env::temp_dir().join(format!(
+            "ra-harness-c-bom-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cases.jsonl");
+        std::fs::write(&path, "\u{feff}{\"fn\":\"f\",\"args\":[],\"ok\":1}\n").unwrap();
+        let cases = read_cases(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(cases.len(), 1);
     }
 }
