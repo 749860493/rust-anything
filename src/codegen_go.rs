@@ -853,6 +853,7 @@ func rustAnythingMust(err error) {
     if !wired.is_empty() {
         out.push_str(WIRE_HELPERS_GO);
     }
+    let mut need_byte_slice_check = false;
     for f in &m.exports {
         if typed_fns.contains(&f.name.as_str()) {
             out.push_str(&typed_go(f));
@@ -910,12 +911,28 @@ func rustAnythingMust(err error) {
             .enumerate()
             .map(|(i, t)| format!("\tvar r{i} {t}\n"))
             .collect();
-        let effects = api
-            .functions
-            .iter()
-            .find(|p| p.js_name == f.name)
-            .filter(|p| p.has_effects());
+        let effects = port_fn.filter(|p| p.has_effects());
         if let Some(port) = effects {
+            let visible = port.visible();
+            let mut written = Vec::new();
+            let mut read = Vec::new();
+            for (i, (param, &(_, _, mutable))) in f.params.iter().zip(&visible).enumerate() {
+                let ty = param.native_type.as_deref().unwrap_or("").trim();
+                if matches!(ty.strip_prefix("[]").map(str::trim), Some("byte" | "uint8")) {
+                    let group = if mutable { &mut written } else { &mut read };
+                    group.push(wrapper_arg(i));
+                }
+            }
+            let count = written.len();
+            if count > 0 && count + read.len() > 1 {
+                need_byte_slice_check = true;
+                written.extend(read);
+                let _ = writeln!(
+                    out,
+                    "\trustAnythingCheckByteSlices({count}, {})",
+                    written.join(", ")
+                );
+            }
             // The dispatcher answers `{ret, after, error, stdout}`: the changed arguments go back
             // into the caller's slice or map, the text to `os.Stdout`, then the result or error.
             let _ = writeln!(
@@ -925,7 +942,7 @@ func rustAnythingMust(err error) {
                 f.name
             );
             let mut n = 0;
-            for (i, (_, _, mutable)) in port.visible().iter().enumerate() {
+            for (i, (_, _, mutable)) in visible.iter().enumerate() {
                 if *mutable {
                     let ty = f.params[i].native_type.as_deref().unwrap_or("any");
                     let _ = writeln!(
@@ -991,6 +1008,9 @@ func rustAnythingMust(err error) {
         } else {
             let _ = writeln!(out, "\treturn {}\n}}", r.join(", "));
         }
+    }
+    if need_byte_slice_check {
+        out.push_str(BYTE_SLICE_CHECK_GO);
     }
     // Validated with the Rust side in `ffi_bindings`.
     out.push_str(&crate::codegen_batch_native::go_wrapper(m, api).unwrap_or_default());
@@ -1171,6 +1191,28 @@ fn typed_prototypes(m: &Manifest, api: &crate::codegen::PortApi) -> String {
     }
     out
 }
+
+const BYTE_SLICE_CHECK_GO: &str = r#"
+// Rust receives independent vectors. Check each writable slice against the
+// remaining arguments before dispatch so copying back cannot lose shared writes.
+func rustAnythingCheckByteSlices(written int, slices ...[]byte) {
+	for i, a := range slices[:written] {
+		if len(a) == 0 {
+			continue
+		}
+		start := reflect.ValueOf(a).Pointer()
+		for _, b := range slices[i+1:] {
+			if len(b) == 0 {
+				continue
+			}
+			other := reflect.ValueOf(b).Pointer()
+			if start < other+uintptr(len(b)) && other < start+uintptr(len(a)) {
+				panic("rust-anything: overlapping byte slice arguments cannot share writes across the Rust bridge")
+			}
+		}
+	}
+}
+"#;
 
 /// What the Go wrapper does with the answer of a function that changes arguments or prints.
 const EFFECTS_HELPERS_GO: &str = r#"
@@ -3452,6 +3494,8 @@ mod tests {
             r#"package names
 func Typed(out int, C string) int { return out + len(C) }
 func Wire(cwb []int, r []int) []int { return append(cwb, r...) }
+func Assign(src []byte, n int, dst []uint8) { dst[n] = src[n] }
+func Bump(a, b []byte) { a[0]++; b[0]++ }
 func Json(raw uint64) uint64 { return raw }"#,
         );
         let manifest = Manifest {
@@ -3485,6 +3529,12 @@ func Json(raw uint64) uint64 { return raw }"#,
         assert!(go.contains("C.rust_anything_w_Wire(cwPtr(cwb)"));
         assert!(go.contains("func Json(raArg0 uint64) uint64 {"));
         assert!(go.contains(r#"raw, err := rustAnythingCall("Json", raArg0)"#));
+        assert!(go.contains(
+            "rustAnythingCheckByteSlices(1, raArg2, raArg0)\n\tanswer, err := rustAnythingCall(\"Assign\""
+        ));
+        assert!(go.contains(
+            "rustAnythingCheckByteSlices(2, raArg0, raArg1)\n\tanswer, err := rustAnythingCall(\"Bump\""
+        ));
         let typed = typed_rs(&manifest, &api);
         assert!(typed.contains("port::typed(ra_arg0, ra_arg1)"));
         let wire = wire_rs(&manifest, &api);
@@ -4669,6 +4719,7 @@ import (
 )
 
 {HELPERS_GO}
+{BYTE_SLICE_CHECK_GO}
 
 type Pair struct {{
 	A float64
@@ -4682,6 +4733,18 @@ type Holder struct {{
 }}
 
 func main() {{
+	buf := []byte{{1, 2, 3}}
+	// Shared capacity and overlap between two read-only arguments are fine.
+	rustAnythingCheckByteSlices(1, buf[:1], buf[1:], buf[1:], nil, buf[:0])
+	rejected := func(a, b []byte) (panicked bool) {{
+		defer func() {{ panicked = strings.Contains(fmt.Sprint(recover()), "overlapping byte slice") }}()
+		rustAnythingCheckByteSlices(1, a, b)
+		return false
+	}}
+	if !rejected(buf, buf) || !rejected(buf[:2], buf[1:]) || !rejected(buf[1:], buf[:2]) {{
+		panic("accepted overlapping byte slices")
+	}}
+
 	// Direct byte slice arguments cross to Vec<i64>, even on the JSON path.
 	for _, tc := range []struct {{
 		data []byte
