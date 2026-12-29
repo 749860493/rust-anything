@@ -2614,9 +2614,90 @@ fn unwrap_grouped_target(mut node: Node) -> Node {
     }
 }
 
+/// The imports and the attributes of a package must agree on which branch runs.
+/// None leaves all paths possible, including a handler that can skip a deletion.
+fn import_statements<'t>(node: Node<'t>, source: &str) -> Option<Vec<Node<'t>>> {
+    if node.kind() == "try_statement" {
+        // Only step through a straight-line initialization of local names. A call
+        // or a lookup could raise before a later del, leaving an attribute bound.
+        let body = node.child_by_field_name("body")?;
+        let mut assigned = HashSet::new();
+        for stmt in named_children(body) {
+            match stmt.kind() {
+                "comment" | "pass_statement" => {}
+                "expression_statement" => {
+                    let assign = assignment(stmt)?;
+                    let name = assign.child_by_field_name("left")?;
+                    let rhs = assign.child_by_field_name("right")?;
+                    if name.kind() != "identifier"
+                        || assign.child_by_field_name("type").is_some()
+                        || !matches!(
+                            rhs.kind(),
+                            "true"
+                                | "false"
+                                | "none"
+                                | "integer"
+                                | "float"
+                                | "list"
+                                | "tuple"
+                                | "dictionary"
+                        )
+                        || rhs.named_child_count() != 0
+                    {
+                        return None;
+                    }
+                    assigned.insert(text(name, source));
+                }
+                "delete_statement" if assigned.remove(text(named_expr(stmt)?, source)) => {}
+                _ => return None,
+            }
+        }
+        let mut statements = named_children(body);
+        for clause in named_children(node) {
+            if matches!(clause.kind(), "else_clause" | "finally_clause") {
+                let block = named_children(clause)
+                    .into_iter()
+                    .find(|n| n.kind() == "block")?;
+                statements.extend(named_children(block));
+            }
+        }
+        return Some(statements);
+    }
+    if !matches!(node.kind(), "if_statement" | "while_statement") {
+        return None;
+    }
+    let mut cursor = node.walk();
+    for arm in std::iter::once(node).chain(node.children_by_field_name("alternative", &mut cursor))
+    {
+        let block = match arm.child_by_field_name("condition").map(unwrap_parens) {
+            Some(test) if matches!(test.kind(), "false" | "none") || is_main_guard(arm, source) => {
+                continue;
+            }
+            Some(test) if test.kind() == "true" => arm.child_by_field_name("consequence")?,
+            None => arm.child_by_field_name("body")?,
+            _ => return None,
+        };
+        return Some(named_children(block));
+    }
+    Some(Vec::new())
+}
+
+pub(crate) fn walk_value_imports<'t>(
+    root: Node<'t>,
+    source: &str,
+    mut visit: impl FnMut(Node<'t>),
+) {
+    let mut todo = vec![root];
+    while let Some(node) = todo.pop() {
+        if matches!(node.kind(), "import_statement" | "import_from_statement") {
+            visit(node);
+        } else if node.named_child_count() != 0 {
+            todo.extend(import_statements(node, source).unwrap_or_else(|| named_children(node)));
+        }
+    }
+}
+
 /// A package's attributes after initialization and its explicit wildcard exports.
-/// Follow literal branches in source order. For unknown conditions keep possible
-/// bindings, so an uncertain import cannot excuse a recorded answer.
 pub(crate) fn package_names(source: &str) -> (Vec<String>, Vec<String>) {
     let Some(tree) = parse(source) else {
         return Default::default();
@@ -2625,25 +2706,8 @@ pub(crate) fn package_names(source: &str) -> (Vec<String>, Vec<String>) {
     let mut names: Vec<String> = Vec::new();
     let mut todo: Vec<_> = named_children(root).into_iter().rev().collect();
     while let Some(statement) = todo.pop() {
-        if statement.kind() == "if_statement" {
-            let mut cursor = statement.walk();
-            for arm in std::iter::once(statement)
-                .chain(statement.children_by_field_name("alternative", &mut cursor))
-            {
-                let block = match arm.child_by_field_name("condition").map(unwrap_parens) {
-                    Some(test) if test.kind() == "false" => continue,
-                    Some(test) if test.kind() == "true" => arm.child_by_field_name("consequence"),
-                    None => arm.child_by_field_name("body"),
-                    Some(_) => {
-                        bindings(statement, source, &mut names);
-                        break;
-                    }
-                };
-                if let Some(block) = block {
-                    todo.extend(named_children(block).into_iter().rev());
-                }
-                break;
-            }
+        if let Some(statements) = import_statements(statement, source) {
+            todo.extend(statements.into_iter().rev());
             continue;
         }
         if statement.kind() == "delete_statement" {

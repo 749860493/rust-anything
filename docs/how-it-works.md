@@ -690,9 +690,10 @@ checks for each of these.
   except for built-ins, the recording driver's imports and common dependencies such as `re`.
   A `pkg.py` takes precedence over a directory without an initializer. For `from rules import values`,
   a package attribute takes precedence over `rules/values.py`. A bare annotation, a skipped
-  `if False` assignment or a deleted name leaves the submodule available. The check reads
-  literal `__all__` lists for wildcard imports. It can miss runtime changes to attributes and
-  differences between Python versions in which modules are already loaded.
+  `if False` assignment or a deleted name leaves the submodule available. The check skips imports
+  under `if False` and `if __name__ == '__main__'` and reads literal `__all__` lists for wildcard
+  imports. It can miss runtime changes to attributes and differences between Python versions
+  in which modules are already loaded.
   One or two unexplained values are named and pass. Three or more fail, and so does any mention
   of `cases.jsonl`, `known-diffs.jsonl` or `recorded-from.json`. Powers of two and ten and the float limits are
   never counted. A constant the original really takes from a library stays with a

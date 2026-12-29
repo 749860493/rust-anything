@@ -12329,6 +12329,14 @@ mod guard_tests {
             ("if False: pass\nelse: values = []\n", false),
             ("values = []\ndel values\nvalues = []\n", false),
             ("values = [0]\ndel values[0]\n", false),
+            (
+                "try:\n    values = []\n    del values\nexcept Exception:\n    pass\n",
+                true,
+            ),
+            (
+                "try:\n    values = []\n    int('bad')\n    del values\nexcept ValueError:\n    pass\n",
+                false,
+            ),
         ] {
             std::fs::write(&init, source).unwrap();
             let literals = literals_check(&krate, &m).unwrap();
@@ -12348,7 +12356,6 @@ mod guard_tests {
         m.exports[0].file = m.unit.clone();
         std::fs::create_dir(repo.join("app/sub")).unwrap();
         std::fs::write(repo.join("app/sub/__init__.py"), "").unwrap();
-        std::fs::write(repo.join("app/__init__.py"), "from . import catalog\n").unwrap();
         std::fs::write(
             repo.join("app/catalog.py"),
             "values = ['hello world one', 'hello world two', 'hello world three']\n",
@@ -12356,20 +12363,33 @@ mod guard_tests {
         .unwrap();
         std::fs::write(
             repo.join(&m.unit),
-            "import sys\ndef f(i): return sys.modules['app'].catalog.values[i]\n",
+            "import sys\ndef f(i):\n    if 'app.catalog' in sys.modules:\n        return sys.modules['app'].catalog.values[i]\n    return 'hello world ' + ('one', 'two', 'three')[i]\n",
         )
         .unwrap();
-        // Without a continuous chain of packages, the driver imports builder directly.
-        let init = repo.join("app/sub/__init__.py");
-        for packaged in [true, false] {
-            if !packaged {
-                std::fs::remove_file(&init).unwrap();
-            }
+        let mut mismatches = Vec::new();
+        for (source, loaded) in [
+            ("from . import catalog", true),
+            ("if False: from . import catalog", false),
+            ("if True: from . import catalog", true),
+            ("if True: pass\nelif True: from . import catalog", false),
+            ("if False: pass\nelse: from . import catalog", true),
+            ("if __name__ == '__main__': from . import catalog", false),
+            ("while False: from . import catalog", false),
+        ] {
+            std::fs::write(repo.join("app/__init__.py"), source).unwrap();
             let literals = literals_check(&krate, &m).unwrap();
             let runtime = runtime_check(&krate, &m);
-            assert_eq!((literals.passed, runtime.passed), (packaged, packaged));
+            if literals.passed != loaded || runtime.passed != loaded {
+                mismatches.push((source, literals.passed, runtime.passed));
+            }
         }
+        // Without a continuous chain of packages, the driver imports builder directly.
+        std::fs::write(repo.join("app/__init__.py"), "from . import catalog\n").unwrap();
+        std::fs::remove_file(repo.join("app/sub/__init__.py")).unwrap();
+        assert!(!literals_check(&krate, &m).unwrap().passed);
+        assert!(!runtime_check(&krate, &m).passed);
         std::fs::remove_dir_all(repo).unwrap();
+        assert!(mismatches.is_empty(), "{mismatches:?}");
     }
 
     #[test]

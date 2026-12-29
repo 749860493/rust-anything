@@ -4136,10 +4136,7 @@ pub(crate) fn python_value_sources(root: &Path, mut files: Vec<PathBuf>) -> Vec<
             };
             python_package(root, base, name, found)
         };
-        syntax::walk(tree.root_node(), |node| {
-            if !matches!(node.kind(), "import_statement" | "import_from_statement") {
-                return;
-            }
+        python::walk_value_imports(tree.root_node(), source, |node| {
             let mut cursor = node.walk();
             let mut names: Vec<_> = node
                 .children_by_field_name("name", &mut cursor)
