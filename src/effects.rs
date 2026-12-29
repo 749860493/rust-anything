@@ -1278,6 +1278,7 @@ fn serve_smtp_mode(stream: TcpStream, events: &Mutex<Vec<String>>, raw: bool) {
                     && !arguments[5..].trim().is_empty() =>
             {
                 from = arguments[5..].trim().to_string();
+                to.clear();
                 say("250 OK")
             }
             "RCPT"
@@ -1836,6 +1837,31 @@ mod tests {
              smtp from <a@x.test> to <b@y.test>\nSubject: hi\npart text/plain\n.dot\n"
         );
         assert!(sinks.take(Path::new("."), Path::new(".")).is_empty());
+    }
+
+    #[test]
+    fn a_new_mail_from_starts_a_new_recipient_list() {
+        let config = EffectsConfig::from_args(&["smtp".into()], &[], None, None)
+            .unwrap()
+            .unwrap();
+        let sinks = Sinks::start(&config).unwrap();
+        let env: BTreeMap<String, String> = sinks.env().into_iter().collect();
+        let smtp: u16 = env["SMTP_PORT"].parse().unwrap();
+        let mut mail = TcpStream::connect(("127.0.0.1", smtp)).unwrap();
+        mail.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        mail.write_all(
+            b"EHLO me\r\nMAIL FROM:<a@x.test>\r\nRCPT TO:<b@y.test>\r\nMAIL FROM:<c@x.test>\r\nRCPT TO:<d@y.test>\r\nDATA\r\nSubject: hi\r\n\r\nbody\r\n.\r\nQUIT\r\n",
+        )
+        .unwrap();
+        let mut out = String::new();
+        let _ = mail.read_to_string(&mut out);
+        assert!(out.contains("221"), "{out}");
+        let text = String::from_utf8(sinks.take(Path::new("."), Path::new("."))).unwrap();
+        assert!(
+            text.contains("smtp from <c@x.test> to <d@y.test>"),
+            "{text}"
+        );
+        assert!(!text.contains("<b@y.test>"), "{text}");
     }
 
     #[test]
