@@ -2614,13 +2614,23 @@ fn unwrap_grouped_target(mut node: Node) -> Node {
     }
 }
 
-/// Names a package initializer can bind before a caller tries a submodule.
-pub(crate) fn module_bound_names(source: &str) -> Vec<String> {
+/// A package's bound names and its explicit wildcard exports. A bare annotation
+/// adds to __annotations__ without creating the attribute itself.
+pub(crate) fn package_names(source: &str) -> (Vec<String>, Vec<String>) {
+    let Some(tree) = parse(source) else {
+        return Default::default();
+    };
+    let root = tree.root_node();
     let mut names = Vec::new();
-    if let Some(tree) = parse(source) {
-        bindings(tree.root_node(), source, &mut names);
+    for statement in named_children(root) {
+        if statement.kind() == "expression_statement"
+            && assignment(statement).is_some_and(|a| a.child_by_field_name("right").is_none())
+        {
+            continue;
+        }
+        bindings(statement, source, &mut names);
     }
-    names
+    (names, dunder_all(root, source).unwrap_or_default())
 }
 
 fn bindings(root: Node<'_>, source: &str, out: &mut Vec<String>) {

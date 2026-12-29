@@ -12328,6 +12328,58 @@ mod guard_tests {
     }
 
     #[test]
+    fn python_imports_only_explain_values_in_loaded_modules() {
+        let (repo, krate, m) = python_dependency("guard-dep-python-packages");
+        let table = "values = ['hello world one', 'hello world two', 'hello world three']\n";
+        for (file, source) in [
+            ("registry/__init__.py", table),
+            ("registry/sub.py", "x = 1\n"),
+            ("namespace/tables.py", table),
+            ("blocked.py", "x = 1\n"),
+            ("blocked/tables.py", table),
+            ("annotated/__init__.py", "tables: list[str]\n"),
+            ("annotated/tables.py", table),
+            ("public/__init__.py", "__all__ = ['tables']\n"),
+            ("public/tables.py", table),
+            ("hidden/__init__.py", "__all__ = ['tables']\ntables = []\n"),
+            ("hidden/tables.py", table),
+            ("json.py", table),
+            ("tables.py", table),
+        ] {
+            let path = repo.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, source).unwrap();
+        }
+        let mut mismatches = Vec::new();
+        for (source, explained) in [
+            ("from registry.sub import x", true),
+            ("from namespace import tables", true),
+            (
+                "try:\n    import blocked.tables\nexcept ImportError:\n    pass",
+                false,
+            ),
+            ("from annotated import tables", true),
+            ("from public import *", true),
+            ("from hidden import *", false),
+            (
+                "try:\n    from .. import tables\nexcept ImportError:\n    pass",
+                false,
+            ),
+            // The driver imports json before adding the unit's directory.
+            ("import json", false),
+        ] {
+            std::fs::write(repo.join(&m.unit), source).unwrap();
+            let literals = literals_check(&krate, &m).unwrap();
+            let runtime = runtime_check(&krate, &m);
+            if literals.passed != explained || runtime.passed != explained {
+                mismatches.push((source, literals.passed, runtime.passed));
+            }
+        }
+        std::fs::remove_dir_all(repo).unwrap();
+        assert!(mismatches.is_empty(), "{mismatches:?}");
+    }
+
+    #[test]
     fn python_absolute_imports_start_above_the_package() {
         let (repo, krate, mut m) = python_dependency("guard-dep-python-absolute");
         let src = repo.join("src");

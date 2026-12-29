@@ -4030,69 +4030,123 @@ fn closure(
     seen.into_iter().collect()
 }
 
+/// Load the components in order. A package runs its initializer, a module
+/// ends the search, and a namespace directory can have children without a file.
+fn python_package(
+    root: &Path,
+    base: &Path,
+    dotted: &str,
+    found: &mut Vec<PathBuf>,
+) -> Option<PathBuf> {
+    let mut dir = base.to_path_buf();
+    for part in dotted.split('.') {
+        let source = python_module_at(root, &dir, part);
+        dir.push(part);
+        if let Some(path) = source {
+            let package = path.ends_with("__init__.py");
+            found.push(path);
+            if !package {
+                return None;
+            }
+        } else if !dir.is_dir() || !in_project(root, &dir) {
+            return None;
+        }
+    }
+    Some(dir)
+}
+
 /// A fingerprint can cover several candidates. Only resolved imports can explain
 /// recorded values in the port. Match the driver's `import_root` for absolute names.
 pub(crate) fn python_value_sources(root: &Path, files: Vec<PathBuf>) -> Vec<PathBuf> {
     use crate::lang::{python, syntax};
 
+    // The driver imports these modules before it adds the unit to sys.path.
+    let preloaded: std::collections::HashSet<_> = crate::harness_py::DRIVER_PY
+        .lines()
+        .filter_map(|line| line.strip_prefix("import "))
+        .collect();
+    let roots: std::collections::HashSet<_> = files
+        .iter()
+        .filter_map(|file| {
+            file.ancestors()
+                .skip(1)
+                .find(|dir| !dir.join("__init__.py").is_file())
+                .map(Path::to_path_buf)
+        })
+        .collect();
     closure(root, files, |file, source| {
         let mut found = Vec::new();
         let Some(tree) = python::parse(source) else {
             return found;
         };
-        let directory = file
-            .ancestors()
-            .skip(1)
-            .find(|dir| !dir.join("__init__.py").is_file());
-        let resolve = |module: &str| {
-            if module.starts_with('.') {
-                python_module_file(root, file, module)
-            } else if python::BUILT_IN.contains(&module.split('.').next()?) {
-                None
+        // A helper in a namespace package still uses the entry point's search root.
+        let Some(directory) = file.ancestors().skip(1).find(|dir| roots.contains(*dir)) else {
+            return found;
+        };
+        let resolve = |module: &str, found: &mut Vec<PathBuf>| {
+            let name = module.trim_start_matches('.');
+            let dots = module.len() - name.len();
+            let base = if dots > 0 {
+                // The directory on sys.path is not itself a package.
+                file.ancestors()
+                    .take_while(|dir| *dir != directory)
+                    .nth(dots)?
             } else {
-                python_module_at(root, directory?, module)
-            }
+                let top = name.split('.').next()?;
+                if python::BUILT_IN.contains(&top) || preloaded.contains(top) {
+                    return None;
+                }
+                directory
+            };
+            python_package(root, base, name, found)
         };
         syntax::walk(tree.root_node(), |node| {
             if !matches!(node.kind(), "import_statement" | "import_from_statement") {
                 return;
             }
             let mut cursor = node.walk();
-            let names = node
+            let mut names: Vec<_> = node
                 .children_by_field_name("name", &mut cursor)
-                .map(|item| syntax::text(item.child_by_field_name("name").unwrap_or(item), source));
+                .map(|item| syntax::text(item.child_by_field_name("name").unwrap_or(item), source))
+                .collect();
             let Some(module) = node.child_by_field_name("module_name") else {
-                found.extend(names.filter_map(resolve));
+                for name in names {
+                    resolve(name, &mut found);
+                }
                 return;
             };
-            let Some(parent) = resolve(syntax::text(module, source)) else {
+            let Some(parent) = resolve(syntax::text(module, source), &mut found) else {
                 return;
             };
-            found.push(parent.clone());
-            if !parent.ends_with("__init__.py") {
-                return;
-            }
             // `from pkg import x` tries pkg.x only when pkg has no x.
             // Inside __init__.py, the import itself hasn't bound x yet.
-            let mut bound = None;
-            for name in names {
-                let Some(child) = python_module_at(root, parent.parent().unwrap_or(root), name)
-                else {
-                    continue;
+            let init = parent.join("__init__.py");
+            let (bound, exports) = if init == file {
+                python::package_names(source.get(..node.start_byte()).unwrap_or_default())
+            } else if init.is_file() {
+                if !in_project(root, &init) {
+                    return;
+                }
+                let Ok(text) = std::fs::read_to_string(init) else {
+                    return;
                 };
-                let attributes = bound.get_or_insert_with(|| {
-                    if parent == file {
-                        python::module_bound_names(
-                            source.get(..node.start_byte()).unwrap_or_default(),
-                        )
-                    } else {
-                        std::fs::read_to_string(&parent)
-                            .map(|s| python::module_bound_names(&s))
-                            .unwrap_or_default()
-                    }
-                });
-                if !attributes.iter().any(|attr| attr == name) {
-                    found.push(child);
+                python::package_names(&text)
+            } else {
+                Default::default()
+            };
+            if syntax::named_children(node)
+                .iter()
+                .any(|n| n.kind() == "wildcard_import")
+            {
+                names.extend(exports.iter().map(String::as_str));
+            }
+            for name in names {
+                // __all__ contains arbitrary strings. Only look up a single name.
+                if !name.is_empty()
+                    && name.chars().all(|c| c == '_' || c.is_alphanumeric())
+                    && !bound.iter().any(|attr| attr == name)
+                {
+                    found.extend(python_module_at(root, &parent, name));
                 }
             }
         });

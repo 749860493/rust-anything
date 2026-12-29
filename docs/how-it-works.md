@@ -686,9 +686,11 @@ checks for each of these.
   recorded argument or result, while the original's source never spells them out. For Python,
   `literals` and the `runtime` check on included data also look for those values in the local
   modules the unit imports directly or indirectly. Absolute imports start above the package,
-  as in the recording driver. A package takes precedence over a same-named file, and
-  `from rules import values` skips `rules/values.py` when the package defines `values`.
-  The check reads Python source without running it, so it can miss imports set up at runtime.
+  except for built-ins and modules the recording driver already imported. For `import pkg.rules`,
+  the check includes `pkg/__init__.py` if present. A `pkg.py` takes precedence over a directory
+  without that initializer. For `from rules import values`, a package attribute takes precedence
+  over `rules/values.py`. A bare annotation does not create that attribute. The check reads
+  literal `__all__` lists for wildcard imports and can miss imports set up at runtime.
   One or two unexplained values are named and pass. Three or more fail, and so does any mention
   of `cases.jsonl`, `known-diffs.jsonl` or `recorded-from.json`. Powers of two and ten and the float limits are
   never counted. A constant the original really takes from a library stays with a
