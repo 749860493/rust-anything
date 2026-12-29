@@ -349,6 +349,15 @@ fn cases(rng: &mut Rng) -> Vec<(&'static str, Vec<Value>)> {
         out.push(("Number", vec![s(&number_text(rng))]));
         out.push(("mathRound", vec![f(random_double(rng))]));
     }
+    // V8 limits the text in a BigInt error, even when only the last character is invalid.
+    for input in [
+        "x".repeat(1000),
+        format!("{}x", "1".repeat(1000)),
+        "😀".repeat(501),
+        "1".repeat(1001),
+    ] {
+        out.push(("BigInt", vec![s(&u(&input))]));
+    }
     for _ in 0..300 {
         let big = if rng.chance(50) {
             number_text(rng)

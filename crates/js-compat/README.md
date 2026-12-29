@@ -8,7 +8,9 @@ with its tests and its oracles, so the next port starts from it.
 
 Strings are UTF-16 code units (`Vec<u16>`, `&[u16]`) everywhere, as JS indexes them: a lone
 surrogate survives every function. Numbers are `f64`, a `Date` is its time value (`f64`, NaN when
-invalid), and errors carry the JS constructor name and V8's message.
+invalid), and errors carry the JS constructor name and V8's message. For `BigInt(s)`, V8 shows
+the first 1000 UTF-16 code units of a longer invalid input followed by `…`. If that cuts a
+surrogate pair in two, the Rust error string shows the lone surrogate as U+FFFD.
 
 ## Modules
 
