@@ -1276,7 +1276,14 @@ fn function_fn(path: &str, node: Node, source: &str) -> Option<ExportedFn> {
     });
     let mut returns = "unknown".to_string();
     for attribute in attributes(block_attributes) {
-        if attribute_name(attribute, source).as_deref() == Some("outputtype") {
+        if matches!(
+            attribute_name(attribute, source).as_deref(),
+            Some(
+                "outputtype"
+                    | "system.management.automation.outputtype"
+                    | "management.automation.outputtype"
+            )
+        ) {
             let mut found = None;
             syntax::walk(attribute, |n| {
                 if found.is_none() && n.kind() == "type_literal" {
@@ -1841,6 +1848,17 @@ mod tests {
             "function Get-Maybe { [OutputType([Nullable[double]])] param() $null }",
         );
         assert_eq!(find(&fns, "Get-Maybe").returns, "number | undefined");
+    }
+
+    #[test]
+    fn qualified_outputtype_is_read_like_the_short_form() {
+        let fns = exports(
+            "Values.psm1",
+            "function Get-Qualified { [System.Management.Automation.OutputType([long])] param() 1 }\n\
+             function Get-Short { [Management.Automation.OutputType([long])] param() 1 }",
+        );
+        assert_eq!(find(&fns, "Get-Qualified").returns, "int");
+        assert_eq!(find(&fns, "Get-Short").returns, "int");
     }
 
     #[test]
