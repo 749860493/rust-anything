@@ -54,6 +54,13 @@ pub struct Unreached {
     pub never: String,
 }
 
+fn reach_rows(text: &str) -> Vec<Value> {
+    crate::lang::without_bom(text)
+        .lines()
+        .filter_map(|line| harness::parse_deep(line).ok())
+        .collect()
+}
+
 impl Unreached {
     fn place(&self) -> String {
         format!("{}:{}:{}", self.file, self.line, self.column)
@@ -498,11 +505,9 @@ impl Search<'_> {
         harness::record_reaching(self.opts, m, cases, Some(&self.copies.map))?;
         let text = std::fs::read_to_string(self.opts.crate_dir.join(harness::CASES))?;
         let mut answers: HashMap<String, VecDeque<Value>> = HashMap::new();
-        for line in text.lines() {
-            if let Ok(mut case) = harness::parse_deep(line) {
-                let reach = case["reach"].take();
-                answers.entry(self.id(&case)).or_default().push_back(reach);
-            }
+        for mut case in reach_rows(&text) {
+            let reach = case["reach"].take();
+            answers.entry(self.id(&case)).or_default().push_back(reach);
         }
         let mut added = Vec::new();
         for case in cases {
@@ -1117,5 +1122,18 @@ mod tests {
         assert_eq!(found.len(), 2);
         let py = "def f(a):\n    return not a\n";
         assert_eq!(sites::copy(Lang::Python, "a.py", py, 0).unwrap().0, py);
+    }
+}
+
+#[cfg(test)]
+mod tests_reach_bom {
+    use super::*;
+
+    #[test]
+    fn reach_cases_saved_with_a_utf8_bom_are_read() {
+        let text = "\u{feff}{\"fn\":\"f\",\"args\":[],\"reach\":1}\n";
+        let rows = reach_rows(text);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["reach"], 1);
     }
 }
