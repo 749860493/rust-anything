@@ -3573,13 +3573,29 @@ console.log(JSON.stringify(out))
 }
 const assert = require('node:assert/strict')
 const re = (source, flags) => ({ $regexp: { source, flags } })
-const after = { 0: { patterns: [re('b', 'g'), re('a', 'i'), re('a', 'g'), {}, re('c', '')] } }
-load(() => ({ update: () => JSON.stringify({ after, error: null, ret: null, stdout: '' }) }))
+load(() => ({ update: raw => {
+  const value = JSON.parse(raw)
+  value.patterns = [re('b', 'g'), re('a', 'i'), re('a', 'g'), {}, re('c', '')]
+  value.rules.$map[0][1] = re('b', 'gi')
+  value.rules.$map.reverse()
+  return JSON.stringify({ after: { 0: value }, error: null, ret: null, stdout: '' })
+} }))
 const shared = /a/g
 shared.lastIndex = 2
 const patterns = [shared, shared, shared, /old/, {}]
-const arg = { patterns }
+const key = { id: 1 }
+const rules = new Map([['changed', shared], ['same', shared], [key, shared]])
+const arg = { patterns, rules }
 module.exports.update(arg)
+assert.equal(arg.rules, rules)
+assert.deepEqual(rules.get('changed'), /b/gi)
+assert.equal(rules.get('same'), shared)
+// Decoding creates a new object key, so the old value cannot be found by identity.
+const [decodedKey] = rules.keys()
+assert.deepEqual(decodedKey, key)
+assert.notEqual(decodedKey, key)
+assert.deepEqual(rules.get(decodedKey), /a/g)
+assert.equal(rules.get(decodedKey).lastIndex, 0)
 assert.equal(arg.patterns, patterns)
 assert.deepEqual(patterns[0], /b/g)
 assert.deepEqual(patterns[1], /a/i)
