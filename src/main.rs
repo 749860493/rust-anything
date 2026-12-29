@@ -1936,11 +1936,24 @@ fn shell_line(args: &[String]) -> String {
 /// Under `--json`, or on a subcommand that always prints JSON (`result`), a failure is JSON on
 /// stdout too, so a tool reading the output never has to parse a sentence from stderr.
 fn wants_json() -> bool {
-    let mut args = command_line().into_iter().take_while(|a| a != "--");
-    let first = args.next();
-    first.as_deref() == Some("result")
-        || matches!(first.as_deref(), Some("--json" | "--json-events"))
-        || args.any(|a| a == "--json" || a == "--json-events")
+    json_error_wanted(&command_line())
+}
+
+fn json_error_wanted(args: &[String]) -> bool {
+    let mut iter = args
+        .iter()
+        .take_while(|a| a.as_str() != "--")
+        .map(String::as_str);
+    let first = iter.next();
+    let rest: Vec<&str> = iter.collect();
+    first == Some("result")
+        || (first == Some("app")
+            && matches!(
+                rest.first().copied(),
+                Some("client-check" | "shadow-replay")
+            ))
+        || matches!(first, Some("--json" | "--json-events"))
+        || rest.iter().any(|a| *a == "--json" || *a == "--json-events")
 }
 
 fn error_code(e: &anyhow::Error) -> &'static str {
@@ -5443,5 +5456,32 @@ mod tests {
             )),
             "result_not_kept"
         );
+    }
+}
+
+#[cfg(test)]
+mod wants_json_tests {
+    use super::json_error_wanted;
+
+    #[test]
+    fn subcommands_that_always_print_json_ask_for_json_errors() {
+        let args = |list: &[&str]| list.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        for expected in [
+            vec!["result"],
+            vec!["app", "client-check"],
+            vec!["app", "client-check", "transport"],
+            vec!["app", "shadow-replay", "--build", "x"],
+            vec!["gate", "--json"],
+            vec!["gate", "--x", "--json-events"],
+        ] {
+            assert!(json_error_wanted(&args(&expected)), "{expected:?}");
+        }
+        for expected in [
+            vec!["app", "record"],
+            vec!["gate", "--", "--json"],
+            vec!["gate"],
+        ] {
+            assert!(!json_error_wanted(&args(&expected)), "{expected:?}");
+        }
     }
 }
