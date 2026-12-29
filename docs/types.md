@@ -162,7 +162,7 @@ parameter gets the dict without the escape, and a map it returns with a marker k
 | `chan int` | refused | takes or returns a channel |
 | `any`, `interface{}` | refused | values of any type |
 | `[][4]int` | refused | fixed-size array inside another type |
-| `[2][]byte` | refused | a fixed-size array of byte slices crosses as base64 |
+| `[2][]byte`, `[2]map[string][]byte` | refused | a fixed-size array of byte slices crosses as base64 |
 | `time.Time` | refused | from another package |
 
 A trailing `error` result is dropped from the port type: the Rust function returns `Err` where the

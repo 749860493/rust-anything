@@ -1506,15 +1506,21 @@ pub fn go_to_ts(t: &str, structs: &Structs) -> Result<String, String> {
     }
 }
 
-/// Whether `t` is a slice of bytes, or slices of them at any depth (`[]byte`, `[][]uint8`).
+/// Whether a slice of bytes occurs in `t`, including inside slices and map values.
 fn holds_byte_slice(t: &str) -> bool {
     let mut t = t.trim();
-    let mut slices = 0;
-    while let Some(rest) = t.strip_prefix("[]") {
-        t = rest.trim();
-        slices += 1;
+    loop {
+        if let Some(item) = t.strip_prefix("[]") {
+            t = item.trim();
+            if matches!(t, "byte" | "uint8") {
+                return true;
+            }
+        } else if let Some((_, value)) = map_parts(t) {
+            t = value;
+        } else {
+            return false;
+        }
     }
-    slices > 0 && matches!(t, "byte" | "uint8")
 }
 
 /// `T[]`, with parentheses around a union or a spaced type.
@@ -5736,6 +5742,28 @@ func Local(xs Rows) int { n := 0; for _, row := range xs { n += row[0] }; row :=
         assert_eq!(go_to_ts("[2][][]int", &none).unwrap(), "int[][][]");
         // A plain `[N]byte` is not a byte slice: its items cross as numbers.
         assert_eq!(go_to_ts("[2]byte", &none).unwrap(), "int[]");
+    }
+
+    #[test]
+    fn fixed_arrays_refuse_byte_slices_nested_in_maps() {
+        let source = r#"package p
+func Read(x [2]map[string][]byte) int { return len(x) }
+func Write() [2][]map[string][][]uint8 { return [2][]map[string][][]uint8{} }
+func Counts(x [2][]map[string]byte) [2]map[string][]int { return [2]map[string][]int{} }
+"#;
+        let functions = exports("p.go", source);
+        assert_eq!(functions.len(), 3);
+        for f in &functions[..2] {
+            assert!(
+                f.blocker
+                    .as_deref()
+                    .is_some_and(|why| why.contains("base64")),
+                "{}: {:?}",
+                f.name,
+                f.blocker
+            );
+        }
+        assert_eq!(functions[2].blocker, None);
     }
 
     #[test]
