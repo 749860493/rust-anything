@@ -31,13 +31,14 @@ rust-anything gate .     # fmt, clippy, tests, unsafe, API, diff
 | `["*.log\r"]`, `"x.log"` | ignored | not ignored, only spaces are trimmed |
 | `["\ufeffa"]`, `"a"` | ignored, a byte order mark at the start is removed | not ignored |
 | `["[/"]`, `"a"` | throws a SyntaxError | no error from `matched` |
+| `["[a-/]"]`, `"a"` | throws a SyntaxError, the range runs backwards | no error from `matched` |
 | `["a"]`, `""` or `"/a"` | throws | no error |
 
 Generated inputs are ordinary strings and rarely look like ignore patterns. `inputs.jsonl` adds inputs where the two libraries differ, and `tests/ts_ignore.rs` checks that a case-sensitive port fails on them.
 
 Not covered: `createFilter`, `filter`, `test`, the options `ignorecase: false` and `allowRelativePaths`, patterns given as one string, and Windows paths.
 
-Known differences that this port keeps: the pattern `!` alone, the pattern `\*`, `//` and repeated `**/` in a pattern, a wildcard inside or after a `[`, a pattern other than an open `[` with a `/` that npm `ignore` throws on (such as `\[[`, where the port answers not ignored), and letters outside ASCII (`É` and `é` differ, and `?` does not match `é`).
+Known differences that this port keeps: the pattern `!` alone, the pattern `\*`, `//` and repeated `**/` in a pattern, a wildcard inside or after a `[`, several hyphens in one `[` class (such as `[é-a-9]`), a class of only `!`, a pattern other than an open `[` with a `/` that npm `ignore` throws on (such as `\[[`, where the port answers not ignored), and letters outside ASCII (`É` and `é` differ, and `?` does not match `é`).
 
 `record` and the new inputs of `gate` need the original library. Install it once:
 

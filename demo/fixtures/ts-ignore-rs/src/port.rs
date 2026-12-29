@@ -4,9 +4,18 @@
 
 use ignore::gitignore::GitignoreBuilder;
 
+fn has_reversed_range(class: &str) -> bool {
+    let class: Vec<char> = class.chars().collect();
+    let kept = |c: char| class.contains(&'/') || !('0'..='z').contains(&c);
+    let cut = |w: &[char]| w[0] > '\\' && "$.|*+(){".contains(w[2]);
+    let reversed = |w: &[char]| w[1] == '-' && w[0] > w[2];
+    let mut ranges = class.windows(3).filter(|w| reversed(w));
+    ranges.any(|w| kept(w[0]) || kept(w[2]) && !cut(w))
+}
+
 fn in_crate_syntax(pattern: &str) -> Result<String, String> {
-    let (mut out, mut marks) = (String::new(), String::new());
-    let (mut escaped, mut in_class, mut slash) = (false, false, false);
+    let (mut out, mut marks, mut start) = (String::new(), String::new(), 0);
+    let (mut escaped, mut in_class, mut slash, mut refused) = (false, false, false, false);
     let pattern = pattern.strip_prefix('\u{feff}').unwrap_or(pattern);
     for c in pattern.trim_end_matches(['\t', '\r', '\n']).chars() {
         if in_class && matches!(c, '!' | '^') && out.ends_with('[') {
@@ -14,16 +23,18 @@ fn in_crate_syntax(pattern: &str) -> Result<String, String> {
             continue;
         }
         if in_class && c == ']' {
+            refused |= has_reversed_range(&out[start..]);
             out.push_str(&std::mem::take(&mut marks));
         } else if !in_class && !escaped && matches!(c, '{' | '}') {
             out.push('\\');
         }
+        start = if in_class { start } else { out.len() + 1 };
         in_class = (c == '[' && !escaped) || (in_class && c != ']');
         slash = in_class && (slash || c == '/');
         escaped = c == '\\' && !escaped;
         out.push(c);
     }
-    if slash {
+    if slash || refused {
         return Err("SyntaxError: Invalid regular expression".into());
     }
     Ok(out)
