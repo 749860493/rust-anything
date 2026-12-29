@@ -289,6 +289,8 @@ impl Drop for Copies {
 }
 
 fn copies(crate_dir: &Path, m: &Manifest) -> Result<Option<Copies>> {
+    // Match the paths returned by Node fileURLToPath and Python realpath on Windows.
+    use crate::walk::Canonical;
     let units: Vec<PathBuf> = m
         .exports
         .iter()
@@ -298,7 +300,7 @@ fn copies(crate_dir: &Path, m: &Manifest) -> Result<Option<Copies>> {
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
-    let root = m.root.canonicalize().unwrap_or_else(|_| m.root.clone());
+    let root = m.root.canonical().unwrap_or_else(|_| m.root.clone());
     let mut out = Copies {
         sites: Vec::new(),
         files: Vec::new(),
@@ -308,7 +310,7 @@ fn copies(crate_dir: &Path, m: &Manifest) -> Result<Option<Copies>> {
     let mut map = serde_json::Map::new();
     let mut paths: Vec<PathBuf> = harness::imported_closure(m, units)
         .into_iter()
-        .map(|p| p.canonicalize().unwrap_or(p))
+        .map(|p| p.canonical().unwrap_or(p))
         .collect();
     paths.sort();
     paths.dedup();

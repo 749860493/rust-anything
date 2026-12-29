@@ -94,6 +94,26 @@ const FEE_PORT: &str = "pub fn fee(amount: f64) -> Result<f64, String> {\n    \
     Ok(if amount > 10000.0 { amount * 2.0 } else { 25.0 })\n}\n";
 
 #[test]
+fn python_records_a_rare_exception() {
+    if common::python().is_none() {
+        return;
+    }
+    let u = unit(
+        "reach-python-fee",
+        "fee.py",
+        "def fee(amount: int) -> int:\n    if amount > 500000 and amount % 9973 == 5:\n        raise TypeError('frozen amount')\n    return amount\n",
+    );
+    let reach = record(&u.dir, 20).reach.unwrap();
+    assert_eq!(reach.complete(), Some(true), "{:?}", reach.lines());
+    assert!(cases(&u.dir).iter().any(|c| {
+        c["from"]["source"] == "search"
+            && c["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("frozen amount"))
+    }));
+}
+
+#[test]
 fn a_port_without_a_rare_throw_on_one_line_fails_and_a_correct_one_passes() {
     if !common::have("node") {
         return;
