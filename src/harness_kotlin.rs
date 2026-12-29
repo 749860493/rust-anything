@@ -227,6 +227,14 @@ fn fresh_jar(jar: &Path, compile: impl FnOnce() -> Result<()>) -> Result<()> {
 }
 
 /// Compiles the support driver and either the original Kotlin sources (`rust: false`) or
+fn rust_wrapper_sources(dir: &Path) -> Vec<PathBuf> {
+    java_files(dir)
+        .into_iter()
+        .filter(|p| !p.ends_with("rustanything/RustAnythingJson.java"))
+        .filter(|p| !crate::harness_java::is_shadow(p))
+        .collect()
+}
+
 /// the generated Java JNI wrappers (`rust: true`).
 fn compile(crate_dir: &Path, m: &Manifest, rust: bool) -> Result<Classpath> {
     let crate_dir = crate_dir.canonical()?;
@@ -307,11 +315,7 @@ fn compile(crate_dir: &Path, m: &Manifest, rust: bool) -> Result<Classpath> {
 
     let mut sources = java_files(&work.join("kotlin-support"));
     if rust {
-        sources.extend(
-            java_files(&crate_dir.join("java"))
-                .into_iter()
-                .filter(|p| !p.ends_with("rustanything/RustAnythingJson.java")),
-        );
+        sources.extend(rust_wrapper_sources(&crate_dir.join("java")));
     }
     cp.extend(user.iter().cloned());
     let mut args = Vec::from(["-encoding", "UTF-8", "-nowarn"].map(OsString::from));
@@ -745,5 +749,40 @@ mod tests {
             assert_eq!(needs_android_sdk(&path), expected, "{name}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod tests_shadow_sources {
+    use super::*;
+
+    #[test]
+    fn kotlin_wrapper_sources_skip_java_shadow_classes() {
+        let dir = std::env::temp_dir().join(format!(
+            "ra-kotlin-shadow-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("rustanything")).unwrap();
+        std::fs::write(dir.join("Foo.java"), "class Foo {}").unwrap();
+        std::fs::write(
+            dir.join("FooShadow.java"),
+            format!("// {}", crate::codegen_java::SHADOW_MARK),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("rustanything/RustAnythingJson.java"),
+            "class RustAnythingJson {}",
+        )
+        .unwrap();
+        let names: Vec<String> = rust_wrapper_sources(&dir)
+            .into_iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(names, ["Foo.java"]);
     }
 }
