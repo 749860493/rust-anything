@@ -232,6 +232,16 @@ struct Source {
     notes: Vec<String>,
 }
 
+fn read_cases(path: &std::path::Path) -> Result<Vec<Value>> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    crate::lang::without_bom(&text)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| crate::harness::parse_deep(l).map_err(anyhow::Error::from))
+        .collect()
+}
+
 fn generate(
     crate_dir: &Path,
     manifest: &Manifest,
@@ -242,12 +252,7 @@ fn generate(
         std::fs::read_to_string(crate_dir.join("src/port.rs")).context("reading src/port.rs")?;
     let mut api = crate::codegen::parse_port(&port);
     crate::bridge::match_export_names(manifest, &mut api);
-    let text = std::fs::read_to_string(crate_dir.join(CASES))
-        .with_context(|| format!("reading {}", crate_dir.join(CASES).display()))?;
-    let mut cases: Vec<Value> = Vec::new();
-    for line in text.lines().filter(|l| !l.trim().is_empty()) {
-        cases.push(crate::harness::parse_deep(line)?);
-    }
+    let cases = read_cases(&crate_dir.join(CASES))?;
     let ident = crate::batch_check::crate_ident(crate_dir, manifest);
     let mut notes = Vec::new();
     let mut uses_serde = false;
@@ -1381,5 +1386,26 @@ pub fn bad_bytes(s: Vec<u8>) -> Result<Vec<u8>, String> { Ok(s) }
                 source.notes
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests_bom {
+    use super::*;
+
+    #[test]
+    fn cases_saved_with_a_utf8_bom_are_read() {
+        let file = std::env::temp_dir().join(format!(
+            "ra-bench-cases-bom-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::write(&file, "\u{feff}{\"fn\":\"f\",\"args\":[],\"ok\":1}\n").unwrap();
+        let cases = read_cases(&file).unwrap();
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(cases.len(), 1);
     }
 }
