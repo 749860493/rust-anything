@@ -317,7 +317,14 @@ fn unwrap_parens(mut node: Node) -> Node {
 fn include_target(arg: Node, source: &str) -> Option<String> {
     let arg = unwrap_parens(arg);
     let literal = |n: Node| -> Option<String> {
-        (matches!(n.kind(), "string" | "encapsed_string") && !has_interpolation(n)).then(|| {
+        let plain = match n.kind() {
+            "string" => true,
+            "encapsed_string" => named_children(n)
+                .into_iter()
+                .all(|c| c.kind() == "string_content"),
+            _ => false,
+        };
+        plain.then(|| {
             let raw = text(n, source);
             raw.strip_prefix('\'')
                 .and_then(|s| s.strip_suffix('\''))
@@ -650,6 +657,9 @@ pub fn resolve(
     index: &HashMap<&str, usize>,
     ws: &Workspace,
 ) -> super::Resolution {
+    if spec.starts_with('/') {
+        return super::Resolution::Unresolved;
+    }
     if spec.starts_with("./") || spec.starts_with("../") || spec.ends_with(".php") {
         let dir = from.rsplit_once('/').map_or("", |(d, _)| d);
         let rel = spec.trim_start_matches("./");
@@ -3571,11 +3581,26 @@ function one_line() { return 1; }\n";
         for src in [
             "<?php require($path);",
             r#"<?php require(__DIR__ . "/$name.php");"#,
+            r#"<?php require(("help\x65r.php"));"#,
         ] {
             let facts = scan(src);
             assert_eq!(facts.parse_errors, 0, "{src}");
             assert!(facts.imports.is_empty(), "{src}");
             assert!(facts.risks.contains_key(&Risk::DynamicCode), "{src}");
         }
+
+        let abs = scan("<?php require(('/foo.php'));");
+        assert_eq!(abs.parse_errors, 0);
+        assert_eq!(abs.imports.len(), 1);
+        assert_eq!(abs.imports[0].specifier, "/foo.php");
+        let index = HashMap::from([("src/foo.php", 0usize)]);
+        let ws = Workspace {
+            files: vec![],
+            packages: vec![],
+        };
+        assert!(matches!(
+            resolve("src/main.php", &abs.imports[0].specifier, &index, &ws),
+            super::super::Resolution::Unresolved
+        ));
     }
 }
