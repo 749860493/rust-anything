@@ -922,14 +922,18 @@ pub fn scan(source: &str) -> FileFacts {
         }
         "singleton_class" => add(&mut facts, Risk::Monkeypatching, node),
         "regex" => {
-            let pattern = text(node, source);
-            let body = pattern
-                .strip_prefix('/')
-                .and_then(|p| p.rsplit_once('/'))
-                .map_or(pattern, |(b, _)| b);
-            // Onigmo's \h is hex, not horizontal space; other features need fancy-regex.
-            if regex_needs_fancy(body, "") || body.contains("\\h") {
-                add(&mut facts, Risk::RegexSyntax, node);
+            if has_interpolation(node) {
+                add(&mut facts, Risk::DynamicRegex, node);
+            } else {
+                let pattern = text(node, source);
+                let body = pattern
+                    .strip_prefix('/')
+                    .and_then(|p| p.rsplit_once('/'))
+                    .map_or(pattern, |(b, _)| b);
+                // Onigmo's \h is hex, not horizontal space; other features need fancy-regex.
+                if regex_needs_fancy(body, "") || body.contains("\\h") {
+                    add(&mut facts, Risk::RegexSyntax, node);
+                }
             }
         }
         "element_reference" => add(&mut facts, Risk::StringOffsets, node),
@@ -3369,5 +3373,25 @@ end
             let facts = scan(src);
             assert!(facts.risks.contains_key(&Risk::Json), "{src}");
         }
+    }
+
+    #[test]
+    fn interpolated_regex_literals_are_flagged_as_dynamic_regex() {
+        for src in ["/#{pat}/", "%r{^#{dir}/foo$}", "/#@prefix/"] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(facts.risks.contains_key(&Risk::DynamicRegex), "{src}");
+            assert!(!facts.risks.contains_key(&Risk::RegexSyntax), "{src}");
+        }
+
+        let escaped = scan(r"/\#{pat}/");
+        assert_eq!(escaped.parse_errors, 0);
+        assert!(!escaped.risks.contains_key(&Risk::DynamicRegex));
+        assert!(!escaped.risks.contains_key(&Risk::RegexSyntax));
+
+        let lookbehind = scan("/(?<=a)b/");
+        assert_eq!(lookbehind.parse_errors, 0);
+        assert!(lookbehind.risks.contains_key(&Risk::RegexSyntax));
+        assert!(!lookbehind.risks.contains_key(&Risk::DynamicRegex));
     }
 }
