@@ -546,22 +546,21 @@ struct IniEntry {
     values: Vec<(String, u32)>,
 }
 
-/// The keys of an INI text as `configparser` reads them: `key = value` or `key: value`, an
-/// indented line continues the value, `#` and `;` at the start of a line comment. Key names are
-/// lowercased, as `configparser` does.
+/// The keys of an INI text: `key = value` or `key: value`. As in `configparser`, a line indented
+/// deeper than the key's line continues the value, `#` and `;` at the start of a line comment, and
+/// key names are lowercased.
 fn ini_entries(source: &str) -> Vec<IniEntry> {
     let mut out: Vec<IniEntry> = Vec::new();
     let mut section = String::new();
-    // The open key can receive continuation lines.
-    let mut open = false;
+    let mut open_indent = None;
     for (i, raw) in source.lines().enumerate() {
         let number = u32::try_from(i + 1).unwrap_or(u32::MAX);
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.starts_with(['#', ';']) {
             continue;
         }
-        let indented = raw.starts_with([' ', '\t']);
-        if indented && open {
+        let indent = raw.chars().take_while(|c| c.is_whitespace()).count();
+        if open_indent.is_some_and(|key_indent| indent > key_indent) {
             if let Some(entry) = out.last_mut() {
                 let offset = number.saturating_sub(entry.line) + 1;
                 entry.values.push((trimmed.to_string(), offset));
@@ -570,11 +569,11 @@ fn ini_entries(source: &str) -> Vec<IniEntry> {
         }
         if let Some(name) = trimmed.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
             section = name.trim().to_string();
-            open = false;
+            open_indent = None;
             continue;
         }
         let Some(split) = trimmed.find(['=', ':']) else {
-            open = false;
+            open_indent = None;
             continue;
         };
         let key = trimmed[..split].trim().to_lowercase();
@@ -589,7 +588,7 @@ fn ini_entries(source: &str) -> Vec<IniEntry> {
             line: number,
             values,
         });
-        open = true;
+        open_indent = Some(indent);
     }
     out
 }
@@ -706,6 +705,39 @@ mod tests {
                 ("options.entry_points", "other", 9, vec![("z", 1)]),
             ]
         );
+    }
+
+    #[test]
+    fn ini_indentation_distinguishes_continuations_keys_and_sections() {
+        let entries = ini_entries(concat!(
+            "[options.entry_points]\n",
+            "  gui_scripts =\n",
+            "    demo-gui = pkg.cli:main\n",
+            "  console_scripts =\n",
+            "    demo = pkg.cli:main\n",
+            "  [options]\n",
+            "  scripts = bin/tool\n",
+        ));
+        assert_eq!(entries.len(), 3);
+        for (entry, (section, key, value, offset)) in entries.iter().zip([
+            (
+                "options.entry_points",
+                "gui_scripts",
+                "demo-gui = pkg.cli:main",
+                2,
+            ),
+            (
+                "options.entry_points",
+                "console_scripts",
+                "demo = pkg.cli:main",
+                2,
+            ),
+            ("options", "scripts", "bin/tool", 1),
+        ]) {
+            assert_eq!(entry.section, section);
+            assert_eq!(entry.key, key);
+            assert_eq!(entry.values, [(value.to_string(), offset)]);
+        }
     }
 
     #[test]
