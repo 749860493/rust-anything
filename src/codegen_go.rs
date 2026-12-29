@@ -914,24 +914,9 @@ func rustAnythingMust(err error) {
         let effects = port_fn.filter(|p| p.has_effects());
         if let Some(port) = effects {
             let visible = port.visible();
-            let mut written = Vec::new();
-            let mut read = Vec::new();
-            for (i, (param, &(_, _, mutable))) in f.params.iter().zip(&visible).enumerate() {
-                let ty = param.native_type.as_deref().unwrap_or("").trim();
-                if matches!(ty.strip_prefix("[]").map(str::trim), Some("byte" | "uint8")) {
-                    let group = if mutable { &mut written } else { &mut read };
-                    group.push(wrapper_arg(i));
-                }
-            }
-            let count = written.len();
-            if count > 0 && count + read.len() > 1 {
+            if let Some(check) = byte_slice_check(f, visible.iter().map(|p| p.2)) {
                 need_byte_slice_check = true;
-                written.extend(read);
-                let _ = writeln!(
-                    out,
-                    "\trustAnythingCheckByteSlices({count}, {})",
-                    written.join(", ")
-                );
+                let _ = writeln!(out, "\t{check}");
             }
             // The dispatcher answers `{ret, after, error, stdout}`: the changed arguments go back
             // into the caller's slice or map, the text to `os.Stdout`, then the result or error.
@@ -1267,6 +1252,27 @@ func rustAnythingErr(p *C.char) string {
 
 fn wrapper_arg(index: usize) -> String {
     format!("raArg{index}")
+}
+
+fn byte_slice_check(f: &ExportedFn, mutable: impl Iterator<Item = bool>) -> Option<String> {
+    let mut written = Vec::new();
+    let mut read = Vec::new();
+    for (i, (param, mutable)) in f.params.iter().zip(mutable).enumerate() {
+        let ty = param.native_type.as_deref().unwrap_or("").trim();
+        if matches!(ty.strip_prefix("[]").map(str::trim), Some("byte" | "uint8")) {
+            let group = if mutable { &mut written } else { &mut read };
+            group.push(wrapper_arg(i));
+        }
+    }
+    let count = written.len();
+    if count == 0 || count + read.len() < 2 {
+        return None;
+    }
+    written.extend(read);
+    Some(format!(
+        "rustAnythingCheckByteSlices({count}, {})",
+        written.join(", ")
+    ))
 }
 
 fn wrapper_params(export: &ExportedFn) -> String {
@@ -3145,6 +3151,7 @@ pub fn shadow(m: &Manifest, original: &str) -> String {
         "\ntype rustAnythingHeld struct{}\n\nfunc (rustAnythingHeld) Write(p []byte) (int, error) { return len(p), nil }\n\n\
          func init() {\n\tif mode != \"new\" {\n\t\tport.RustAnythingStdout = rustAnythingHeld{}\n\t}\n}\n",
     );
+    let mut need_byte_slice_check = false;
     for f in &m.exports {
         let (results, fallible) = results(f);
         let arg_names: Vec<String> = (0..f.params.len()).map(wrapper_arg).collect();
@@ -3286,17 +3293,30 @@ pub fn shadow(m: &Manifest, original: &str) -> String {
                 format!("convert[{t}](rc{i})")
             });
         }
+        // Copies hide overlap from the port. Check the original slices inside the
+        // recovery block so a rejected call counts as a mismatch.
+        let check = if let Some(check) =
+            byte_slice_check(f, (0..f.params.len()).map(|i| changed.contains(&i)))
+        {
+            need_byte_slice_check = true;
+            format!("{check}\n\t\t\t")
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             out,
             "\tif mode != \"old\" {{\n\t\tfunc() {{\n\t\t\tdefer func() {{\n\t\t\t\tif r := recover(); r != nil {{\n\
              \t\t\t\t\tcompare(\"{name}\", []any{{\"no panic\"}}, []any{{r}})\n\t\t\t\t}}\n\t\t\t}}()\n\
-             \t\t\t{}port.{name}({})\n\t\t\tcompare(\"{name}\", []any{{{}}}, []any{{{}}})\n\t\t}}()\n\t}}\n\t{ret_old}\n}}",
+             \t\t\t{check}{}port.{name}({})\n\t\t\tcompare(\"{name}\", []any{{{}}}, []any{{{}}})\n\t\t}}()\n\t}}\n\t{ret_old}\n}}",
             lhs(&rust_names),
             port_args.join(", "),
             want.join(", "),
             got.join(", "),
             name = f.name,
         );
+    }
+    if need_byte_slice_check {
+        out.push_str(BYTE_SLICE_CHECK_GO);
     }
     out.push_str("\nfunc errText(err error) any {\n\tif err == nil {\n\t\treturn nil\n\t}\n\treturn err.Error()\n}\n");
     out
@@ -3535,6 +3555,15 @@ func Json(raw uint64) uint64 { return raw }"#,
         assert!(go.contains(
             "rustAnythingCheckByteSlices(2, raArg0, raArg1)\n\tanswer, err := rustAnythingCall(\"Bump\""
         ));
+        let shadow = shadow(&manifest, "example.com/names");
+        assert!(shadow.contains(
+            "rustAnythingCheckByteSlices(1, raArg2, raArg0)\n\t\t\tport.Assign(raArg0, raArg1, rc2)"
+        ));
+        assert!(
+            shadow.contains(
+                "rustAnythingCheckByteSlices(2, raArg0, raArg1)\n\t\t\tport.Bump(rc0, rc1)"
+            )
+        );
         let typed = typed_rs(&manifest, &api);
         assert!(typed.contains("port::typed(ra_arg0, ra_arg1)"));
         let wire = wire_rs(&manifest, &api);

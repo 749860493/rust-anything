@@ -167,7 +167,8 @@ parameter gets the dict without the escape, and a map it returns with a marker k
 
 Each direct `[]byte` or `[]uint8` argument gets its own Rust vector. If the port takes one by
 `&mut` and it overlaps another byte slice argument, the Go wrapper panics before calling Rust.
-Disjoint slices of the same array and overlapping read-only arguments are allowed.
+In shadow mode, the same overlap counts as a mismatch and the caller gets the original Go
+result and writes. Disjoint slices of the same array and overlapping read-only arguments are allowed.
 
 A trailing `error` result is dropped from the port type: the Rust function returns `Err` where the
 Go one returns an error. Two or more other results cross as one `serde_json::Value` array. An
