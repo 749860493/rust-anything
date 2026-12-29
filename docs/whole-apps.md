@@ -331,6 +331,9 @@ rust-anything app lift .
   unknown route. Each run starts the server fresh and sends the requests in name order, so state
   between requests is kept, and an input that repeats an earlier request (a read after a write) is
   a case of its own.
+  Both `--data-urlencode name@file` and `--data-urlencode @file` encode the file byte by byte,
+  so it need not be UTF-8. With `-G`, the encoded data goes in the query. An empty file adds no
+  data, while `--data-urlencode name=` sends `name=`.
 - A server that keeps state in files gets a fresh copy for every start: `--fresh db.json` (a file
   or folder, repeatable) is snapshotted into `http/files/` and copied into a new working
   directory each time the original, the front door or a build starts. **Files a server writes are

@@ -1733,9 +1733,9 @@ pub(crate) fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn percent_encode(text: &str) -> String {
+fn percent_encode(bytes: impl AsRef<[u8]>) -> String {
     let mut out = String::new();
-    for b in text.bytes() {
+    for &b in bytes.as_ref() {
         if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
             out.push(char::from(b));
         } else {
@@ -2093,15 +2093,20 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
             }
             "--data-urlencode" => {
                 let value = next()?;
-                // `name=text`, `name@file`, or either without a name.
-                let at = value.find(['=', '@']);
-                let (name, text) =
-                    at.map_or(("", &value[..]), |at| (&value[..at], &value[at + 1..]));
-                let text = match at.is_some_and(|at| value[at..].starts_with('@')) {
-                    true => String::from_utf8(read_file_bytes(text)?).ok()?,
-                    false => text.to_string(),
+                // curl looks for '=' first, even when the field name contains '@'.
+                // A file supplies bytes, including NULs and line breaks.
+                let file;
+                let (name, bytes) = if let Some((name, text)) = value.split_once('=') {
+                    (name, text.as_bytes())
+                } else if let Some((name, path)) = value.split_once('@') {
+                    file = read_file_bytes(path)?;
+                    // An empty file contributes an empty piece, unlike a literal `name=`.
+                    let name = if file.is_empty() { "" } else { name };
+                    (name, file.as_slice())
+                } else {
+                    ("", value.as_bytes())
                 };
-                let encoded = percent_encode(&text).replace("%20", "+");
+                let encoded = percent_encode(bytes).replace("%20", "+");
                 let piece = match name {
                     "" => encoded,
                     _ => format!("{name}={encoded}"),
@@ -2239,6 +2244,7 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
             return None;
         }
         let separator = match path.split_once('?') {
+            _ if query.is_empty() => "",
             None => "?",
             Some((_, "")) => "",
             Some(_) => "&",
@@ -4334,21 +4340,40 @@ binary = true
     fn curl_data_urlencode_escapes_the_value_only() {
         let root = app::temp_dir("curl-urlencode").unwrap();
         std::fs::write(root.join("text.txt"), "a b\nc\n").unwrap();
-        let body = |args: &str| {
-            parse_curl(&format!("curl {args} http://localhost/x"), &root, &root)
-                .and_then(|req| req.body)
-        };
+        std::fs::write(root.join("bytes.bin"), b"a \xff\0&+\r\n").unwrap();
+        std::fs::write(root.join("empty.bin"), b"").unwrap();
+        let request =
+            |args: &str| parse_curl(&format!("curl {args} http://localhost/x"), &root, &root);
         // Each expected body is what curl 8 sent to a local server.
         for (args, sent) in [
             ("--data-urlencode 'q=a b&c'", "q=a+b%26c"),
             ("--data-urlencode '=a=b'", "a%3Db"),
             ("--data-urlencode 'a b'", "a+b"),
             ("--data-urlencode q@text.txt", "q=a+b%0Ac%0A"),
+            ("--data-urlencode q@bytes.bin", "q=a+%FF%00%26%2B%0D%0A"),
+            ("--data-urlencode @bytes.bin", "a+%FF%00%26%2B%0D%0A"),
+            ("--data-urlencode 'a@b=c d'", "a@b=c+d"),
+            ("--data-urlencode q@empty.bin", ""),
+            ("--data-urlencode q=", "q="),
+            ("-d a=1 --data-urlencode q@empty.bin", "a=1&"),
             ("-d a=1 --data-urlencode 'q=x y'", "a=1&q=x+y"),
         ] {
-            assert_eq!(body(args).as_deref(), Some(sent), "{args}");
+            let req = request(args).unwrap_or_else(|| panic!("skipped {args}"));
+            assert_eq!(req.body.as_deref(), Some(sent), "{args}");
         }
-        assert_eq!(body("--data-urlencode q@gone.txt"), None);
+        assert!(request("--data-urlencode q@gone.txt").is_none());
+        for (args, path) in [
+            (
+                "-G --data-urlencode q@bytes.bin",
+                "/x?q=a+%FF%00%26%2B%0D%0A",
+            ),
+            ("-G --data-urlencode q@empty.bin", "/x"),
+            ("-G --data-urlencode q=", "/x?q="),
+        ] {
+            let req = request(args).unwrap_or_else(|| panic!("skipped {args}"));
+            assert_eq!(req.path, path, "{args}");
+            assert!(req.body.is_none());
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 
