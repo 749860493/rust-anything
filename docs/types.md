@@ -161,7 +161,7 @@ parameter gets the dict without the escape, and a map it returns with a marker k
 | `float32`, `float64` | `f64` | |
 | `[]string` | `Vec<String>` | |
 | `[]uint64` | `Vec<u64>` | |
-| `[]byte` | `Vec<i64>` | a list of numbers, not bytes |
+| `[]byte`, `[]uint8` | `Vec<i64>` | a direct argument crosses as a list of numbers on both the JSON and binary paths. A nil slice gives an empty list. |
 | `[4]int`, `[32]byte` | `Vec<i64>` | exactly that many items: a list of another length is refused, not padded or cut |
 | `[2]uint64` | `Vec<u64>` | |
 | `map[string]int` | `serde_json::Value` | |
@@ -174,6 +174,11 @@ parameter gets the dict without the escape, and a map it returns with a marker k
 | `[][4]int` | refused | fixed-size array inside another type |
 | `[2][]byte`, `[2]map[string][]byte` | refused | a fixed-size array of byte slices crosses as base64 |
 | `time.Time` | refused | from another package |
+
+Each direct `[]byte` or `[]uint8` argument gets its own Rust vector. If the port takes one by
+`&mut` and it overlaps another byte slice argument, the Go wrapper panics before calling Rust.
+In shadow mode, the same overlap counts as a mismatch and the caller gets the original Go
+result and writes. Disjoint slices of the same array and overlapping read-only arguments are allowed.
 
 A trailing `error` result is dropped from the port type: the Rust function returns `Err` where the
 Go one returns an error. Two or more other results cross as one `serde_json::Value` array. An
