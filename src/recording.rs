@@ -4157,6 +4157,31 @@ mod verify_tests {
     }
 
     #[test]
+    fn an_absolute_require_is_fingerprinted_without_v8_coverage() {
+        let (dir, mut m) = recorded("fingerprint-absolute-require");
+        m.unit = "lib.cjs".into();
+        m.exports[0].file = m.unit.clone();
+        let helper = dir.join("factor.cjs");
+        std::fs::write(&helper, "module.exports = 1\n").unwrap();
+        std::fs::write(
+            dir.join(&m.unit),
+            format!("exports.f = x => x * require({})\n", json!(helper)),
+        )
+        .unwrap();
+        save_fingerprint(&dir, &m, None).unwrap();
+        assert_eq!(stale(&dir, &m), None);
+        std::fs::write(&helper, "module.exports = 2\n").unwrap();
+        let problem = stale(&dir, &m);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(
+            problem
+                .as_deref()
+                .is_some_and(|p| p.contains("changed: factor.cjs (imported)")),
+            "{problem:?}"
+        );
+    }
+
+    #[test]
     fn files_the_recorded_cases_ran_are_fingerprinted_with_what_the_walk_finds() {
         let (dir, m) = recorded("fingerprint-ran");
         let krate = dir.join("port");
