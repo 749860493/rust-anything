@@ -103,7 +103,7 @@ fn framework_pattern(lang: Lang) -> Option<&'static str> {
             r"\b(?:gin\.(?:Default|New)|echo\.New|fiber\.New|iris\.(?:Default|New)|grpc\.NewServer)\("
         }
         Lang::Python => {
-            r"\b(?:Starlette|Litestar|Quart|Sanic|falcon\.(?:asgi\.)?App)\(|\bBottle\(\)"
+            r"\b(?:Starlette|Litestar|Quart|Sanic|falcon\.(?:asgi\.)?App)\(|\bBottle\(\)|tornado\.web\.Application\("
         }
         Lang::Ruby => r#"(?m)^require\s+["']sinatra["']"#,
         Lang::Java | Lang::Kotlin => r"\b(?:Javalin\.create|Micronaut\.run)\(",
@@ -1876,6 +1876,18 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
                 assert_eq!(plan.entry_points[0].path, "src/index.ts");
             }
         }
+    }
+
+    #[test]
+    fn a_tornado_app_is_a_server() {
+        let dir = repo(&[(
+            "app.py",
+            "import tornado.web\n\napp = tornado.web.Application([])\n",
+        )]);
+        let report = crate::analyze::analyze_lang(&dir, Lang::Python).unwrap();
+        let plan = whole_app(&dir, &report);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(plan.shape, "server", "{:?}", plan.entry_points);
     }
 
     #[test]
