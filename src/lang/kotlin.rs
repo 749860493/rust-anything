@@ -339,20 +339,20 @@ pub fn scan(source: &str) -> FileFacts {
             add(&mut facts, Risk::Reflection, node)
         }
         "navigation_expression"
-            if named_children(node)
-                .last()
-                .is_some_and(|n| n.kind() == "identifier" && text(*n, source) == "javaClass") =>
+            if named_children(node).last().is_some_and(|n| {
+                n.kind() == "identifier" && text(*n, source).trim_matches('`') == "javaClass"
+            }) =>
         {
             add(&mut facts, Risk::Reflection, node)
         }
         "call_expression" => {
             if let Some(head) = named_children(node).into_iter().next() {
                 let callee = match head.kind() {
-                    "identifier" => Some(text(head, source)),
+                    "identifier" => Some(text(head, source).trim_matches('`')),
                     "navigation_expression" => named_children(head)
                         .last()
                         .filter(|n| n.kind() == "identifier")
-                        .map(|n| text(*n, source)),
+                        .map(|n| text(*n, source).trim_matches('`')),
                     _ => None,
                 };
                 match callee {
@@ -364,17 +364,11 @@ pub fn scan(source: &str) -> FileFacts {
                         add(&mut facts, Risk::Reflection, node)
                     }
                     Some("synchronized") => add(&mut facts, Risk::Concurrency, node),
-                    Some("Regex") => {
-                        let child = |n, k| named_children(n).into_iter().find(|c| c.kind() == k);
-                        if child(node, "value_arguments")
-                            .and_then(|a| child(a, "value_argument"))
-                            .and_then(|a| child(a, "string_literal"))
-                            .is_some_and(|n| {
-                                regex_needs_fancy(text(n, source).trim_matches('"'), "")
-                            })
-                        {
-                            add(&mut facts, Risk::RegexSyntax, node);
-                        }
+                    Some("Regex")
+                        if kotlin_regex_pattern(node, source)
+                            .is_some_and(|pattern| regex_needs_fancy(&pattern, "")) =>
+                    {
+                        add(&mut facts, Risk::RegexSyntax, node);
                     }
                     _ => {}
                 }
@@ -402,6 +396,48 @@ pub fn scan(source: &str) -> FileFacts {
         _ => {}
     });
     facts
+}
+
+fn kotlin_regex_pattern(call: Node<'_>, source: &str) -> Option<String> {
+    let args = named_children(call)
+        .into_iter()
+        .find(|c| c.kind() == "value_arguments")?;
+    let mut positional_first = None;
+    for arg in named_children(args)
+        .into_iter()
+        .filter(|c| c.kind() == "value_argument")
+    {
+        let mut children = named_children(arg).into_iter();
+        let first = children.next()?;
+        if let Some(val) = children.next() {
+            if first.kind() == "identifier" && text(first, source).trim_matches('`') == "pattern" {
+                return kotlin_const_string(val, source);
+            }
+        } else if positional_first.is_none() {
+            positional_first = Some(first);
+        }
+    }
+    positional_first.and_then(|expr| kotlin_const_string(expr, source))
+}
+
+fn kotlin_const_string(mut node: Node<'_>, source: &str) -> Option<String> {
+    while node.kind() == "parenthesized_expression" {
+        node = named_children(node).into_iter().next()?;
+    }
+    match node.kind() {
+        "string_literal" => Some(text(node, source).trim_matches('"').to_string()),
+        "binary_expression"
+            if node
+                .child_by_field_name("operator")
+                .is_some_and(|o| text(o, source) == "+") =>
+        {
+            let mut parts = named_children(node).into_iter();
+            let lhs = kotlin_const_string(parts.next()?, source)?;
+            let rhs = kotlin_const_string(parts.next()?, source)?;
+            Some(format!("{lhs}{rhs}"))
+        }
+        _ => None,
+    }
 }
 
 fn is_concurrency_annotation(node: Node<'_>, source: &str, aliases: &HashSet<String>) -> bool {
@@ -4706,7 +4742,15 @@ fun readEscaped(): Int = `var`
             ("val k = String::class", Risk::Reflection),
             ("fun f(x: Any) = x.javaClass", Risk::Reflection),
             ("val r = Regex(\"(?=a)\")", Risk::RegexSyntax),
+            (
+                "val r = Regex(options = RegexOption.IGNORE_CASE, pattern = \"(?=a)\")",
+                Risk::RegexSyntax,
+            ),
+            ("val r = Regex((\"(?=a)\"))", Risk::RegexSyntax),
+            ("val r = Regex(\"a\" + \"(?=b)\")", Risk::RegexSyntax),
             ("fun f(s: String) = s.substring(1)", Risk::StringOffsets),
+            ("fun f(s: String) = s.`substring`(1)", Risk::StringOffsets),
+            ("fun f(x: Any) = x.`javaClass`", Risk::Reflection),
             ("fun f(s: String) = s.toInt()", Risk::IntegerSemantics),
             ("fun f(o: Any) = synchronized(o) {}", Risk::Concurrency),
         ] {
