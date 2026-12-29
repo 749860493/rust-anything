@@ -4057,23 +4057,59 @@ fn python_package(
 
 /// A fingerprint can cover several candidates. Only resolved imports can explain
 /// recorded values in the port. Match the driver's `import_root` for absolute names.
-pub(crate) fn python_value_sources(root: &Path, files: Vec<PathBuf>) -> Vec<PathBuf> {
+pub(crate) fn python_value_sources(root: &Path, mut files: Vec<PathBuf>) -> Vec<PathBuf> {
     use crate::lang::{python, syntax};
 
     // The driver imports these modules before it adds the unit to sys.path.
+    // Include common transitive imports (json loads re, inspect loads tokenize).
+    // Keep the check static: skip version-specific names such as annotationlib.
     let preloaded: std::collections::HashSet<_> = crate::harness_py::DRIVER_PY
         .lines()
         .filter_map(|line| line.strip_prefix("import "))
+        .chain([
+            "abc",
+            "ast",
+            "codecs",
+            "collections",
+            "copy",
+            "copyreg",
+            "dis",
+            "encodings",
+            "fnmatch",
+            "functools",
+            "genericpath",
+            "keyword",
+            "linecache",
+            "opcode",
+            "operator",
+            "posixpath",
+            "re",
+            "reprlib",
+            "stat",
+            "token",
+            "tokenize",
+            "types",
+            "weakref",
+            "zipimport",
+        ])
         .collect();
-    let roots: std::collections::HashSet<_> = files
-        .iter()
-        .filter_map(|file| {
-            file.ancestors()
-                .skip(1)
-                .find(|dir| !dir.join("__init__.py").is_file())
-                .map(Path::to_path_buf)
-        })
-        .collect();
+    // Importing app.sub.builder also executes app and app.sub, even if builder
+    // has no imports of its own. Stop at the driver's search directory.
+    let mut roots = std::collections::HashSet::new();
+    let mut initializers = std::collections::HashSet::new();
+    for file in &files {
+        for dir in file.ancestors().skip(1) {
+            let init = dir.join("__init__.py");
+            if !init.is_file() {
+                roots.insert(dir.to_path_buf());
+                break;
+            }
+            if in_project(root, &init) {
+                initializers.insert(init);
+            }
+        }
+    }
+    files.extend(initializers);
     closure(root, files, |file, source| {
         let mut found = Vec::new();
         let Some(tree) = python::parse(source) else {

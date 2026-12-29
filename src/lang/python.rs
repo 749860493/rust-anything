@@ -2614,15 +2614,43 @@ fn unwrap_grouped_target(mut node: Node) -> Node {
     }
 }
 
-/// A package's bound names and its explicit wildcard exports. A bare annotation
-/// adds to __annotations__ without creating the attribute itself.
+/// A package's attributes after initialization and its explicit wildcard exports.
+/// Follow literal branches in source order. For unknown conditions keep possible
+/// bindings, so an uncertain import cannot excuse a recorded answer.
 pub(crate) fn package_names(source: &str) -> (Vec<String>, Vec<String>) {
     let Some(tree) = parse(source) else {
         return Default::default();
     };
     let root = tree.root_node();
-    let mut names = Vec::new();
-    for statement in named_children(root) {
+    let mut names: Vec<String> = Vec::new();
+    let mut todo: Vec<_> = named_children(root).into_iter().rev().collect();
+    while let Some(statement) = todo.pop() {
+        if statement.kind() == "if_statement" {
+            let mut cursor = statement.walk();
+            for arm in std::iter::once(statement)
+                .chain(statement.children_by_field_name("alternative", &mut cursor))
+            {
+                let block = match arm.child_by_field_name("condition").map(unwrap_parens) {
+                    Some(test) if test.kind() == "false" => continue,
+                    Some(test) if test.kind() == "true" => arm.child_by_field_name("consequence"),
+                    None => arm.child_by_field_name("body"),
+                    Some(_) => {
+                        bindings(statement, source, &mut names);
+                        break;
+                    }
+                };
+                if let Some(block) = block {
+                    todo.extend(named_children(block).into_iter().rev());
+                }
+                break;
+            }
+            continue;
+        }
+        if statement.kind() == "delete_statement" {
+            names.retain(|name| !binding_target_contains(statement, name, source));
+            continue;
+        }
+        // A bare annotation adds to __annotations__ without binding the name.
         if statement.kind() == "expression_statement"
             && assignment(statement).is_some_and(|a| a.child_by_field_name("right").is_none())
         {

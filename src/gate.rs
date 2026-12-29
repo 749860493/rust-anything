@@ -12318,11 +12318,56 @@ mod guard_tests {
             "{literals:?} {runtime:?}"
         );
 
-        // Without the binding, Python imports the child. An explicit import also loads it.
-        for source in ["", "from . import values\n"] {
+        // Only attributes left on the package can hide the child.
+        let mut mismatches = Vec::new();
+        for (source, loaded) in [
+            ("", true),
+            ("from . import values\n", true),
+            ("if False: values = []\n", true),
+            ("values = []\ndel values\n", true),
+            ("values = []\nif True: del values\n", true),
+            ("if False: pass\nelse: values = []\n", false),
+            ("values = []\ndel values\nvalues = []\n", false),
+            ("values = [0]\ndel values[0]\n", false),
+        ] {
             std::fs::write(&init, source).unwrap();
-            assert!(literals_check(&krate, &m).unwrap().passed);
-            assert!(runtime_check(&krate, &m).passed);
+            let literals = literals_check(&krate, &m).unwrap();
+            let runtime = runtime_check(&krate, &m);
+            if literals.passed != loaded || runtime.passed != loaded {
+                mismatches.push((source, literals.passed, runtime.passed));
+            }
+        }
+        std::fs::remove_dir_all(repo).unwrap();
+        assert!(mismatches.is_empty(), "{mismatches:?}");
+    }
+
+    #[test]
+    fn python_entry_loads_its_ancestor_packages() {
+        let (repo, krate, mut m) = python_dependency("guard-dep-python-entry");
+        m.unit = "app/sub/builder.py".into();
+        m.exports[0].file = m.unit.clone();
+        std::fs::create_dir(repo.join("app/sub")).unwrap();
+        std::fs::write(repo.join("app/sub/__init__.py"), "").unwrap();
+        std::fs::write(repo.join("app/__init__.py"), "from . import catalog\n").unwrap();
+        std::fs::write(
+            repo.join("app/catalog.py"),
+            "values = ['hello world one', 'hello world two', 'hello world three']\n",
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join(&m.unit),
+            "import sys\ndef f(i): return sys.modules['app'].catalog.values[i]\n",
+        )
+        .unwrap();
+        // Without a continuous chain of packages, the driver imports builder directly.
+        let init = repo.join("app/sub/__init__.py");
+        for packaged in [true, false] {
+            if !packaged {
+                std::fs::remove_file(&init).unwrap();
+            }
+            let literals = literals_check(&krate, &m).unwrap();
+            let runtime = runtime_check(&krate, &m);
+            assert_eq!((literals.passed, runtime.passed), (packaged, packaged));
         }
         std::fs::remove_dir_all(repo).unwrap();
     }
@@ -12344,6 +12389,11 @@ mod guard_tests {
             ("hidden/__init__.py", "__all__ = ['tables']\ntables = []\n"),
             ("hidden/tables.py", table),
             ("json.py", table),
+            ("copy.py", table),
+            ("tokenize.py", table),
+            ("re.py", table),
+            ("app/re.py", table),
+            ("csv.py", table),
             ("tables.py", table),
         ] {
             let path = repo.join(file);
@@ -12367,6 +12417,12 @@ mod guard_tests {
             ),
             // The driver imports json before adding the unit's directory.
             ("import json", false),
+            // Transitive driver imports also win. Relative imports still reach local files.
+            ("import copy", false),
+            ("import tokenize", false),
+            ("import re", false),
+            ("from . import re", true),
+            ("import csv", true),
         ] {
             std::fs::write(repo.join(&m.unit), source).unwrap();
             let literals = literals_check(&krate, &m).unwrap();
