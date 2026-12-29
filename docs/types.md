@@ -345,6 +345,8 @@ A record, class or struct declared in the project crosses as `serde_json::Value`
   refuse both);
 - it has no constructor that takes arguments and no public instance fields (static fields are
   fine);
+- no public instance auto-property has a `private`, `protected` or `internal` accessor
+  (`{ get; private set; }`), whose value would be lost;
 - it has at least one property, and each property's type crosses (a `decimal` property refuses
   it, and so does a type that contains itself).
 

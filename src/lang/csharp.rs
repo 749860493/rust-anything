@@ -1595,7 +1595,7 @@ fn shape_ts(name: &str, depth: usize) -> Option<Result<String, String>> {
     let Some(members) = members else {
         return Some(Err(format!(
             "uses the type `{name}`, which is not a plain record or class (generic, inherited, \
-             with constructor arguments, public fields, or declared twice)"
+             with constructor arguments, public fields, non-public accessors, or declared twice)"
         )));
     };
     if depth > 8 {
@@ -5245,8 +5245,10 @@ class C { bool F(string s) => Regex.IsMatch(s, @"(?<=\"")x"""); }"#;
         let mut shapes = HashMap::new();
         collect_shapes(tree.root_node(), src, &mut shapes);
         SHAPES.with(|s| *s.borrow_mut() = shapes);
-        assert!(csharp_to_ts("Row").is_err());
+        let row = csharp_to_ts("Row");
         SHAPES.with(|s| s.borrow_mut().clear());
+        let reason = row.unwrap_err();
+        assert!(reason.contains("non-public accessors"), "{reason}");
     }
     #[test]
     fn a_jsoninclude_property_with_a_private_accessor_rejects_the_shape() {
