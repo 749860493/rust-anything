@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Go: the JSON wrapper sends `[]byte` and `[]uint8` arguments as lists of numbers. A port that changed the slice in place or took a `uint64` alongside it used to receive a base64 string that Rust could not decode as `Vec<i64>`.
+
 ## 6.5.0 (2026-12-29)
 
 - **Security:** `app capture --save-cases` skips a request or response that holds a private key block (`-----BEGIN ... PRIVATE KEY-----`, also inside JSON or a form) or a known access key format, even when no field name gives it away. Such a key used to be saved in the local case files as plain text. Reported by @rjaysolamo.

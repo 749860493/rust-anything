@@ -652,6 +652,15 @@ func rustAnythingDecode(raw json.RawMessage, target any) error {
 // rustAnythingEncode marks the floats JSON cannot carry and turns nil string-keyed maps into
 // empty maps, as the binary wire does for Rust's non-optional maps.
 func rustAnythingEncode(v any) any {
+	// A direct []byte (also []uint8) argument reaches Rust as Vec<i64>.
+	// Keep encoding/json's base64 representation for struct fields and recordings.
+	if data, ok := v.([]byte); ok {
+		items := make([]int, len(data))
+		for i, b := range data {
+			items[i] = int(b)
+		}
+		return items
+	}
 	return rustAnythingEncodeWithNilMaps(v, true)
 }
 
@@ -4635,7 +4644,7 @@ func FOo(r Row) Row { return r }
     }
 
     #[test]
-    fn struct_float_markers_and_whitespace_round_trip() {
+    fn json_helpers_handle_byte_slice_arguments_and_struct_float_markers() {
         if !std::process::Command::new("go")
             .arg("version")
             .output()
@@ -4673,6 +4682,27 @@ type Holder struct {{
 }}
 
 func main() {{
+	// Direct byte slice arguments cross to Vec<i64>, even on the JSON path.
+	for _, tc := range []struct {{
+		data []byte
+		want string
+	}}{{
+		{{[]uint8{{0, 127, 255}}, "[0,127,255]"}},
+		{{[]byte{{}}, "[]"}},
+		{{nil, "[]"}},
+	}} {{
+		got, err := json.Marshal(rustAnythingEncode(tc.data))
+		if err != nil || string(got) != tc.want {{
+			fmt.Fprintf(os.Stderr, "byte slice argument: got %s, want %s (err=%v)\n", got, tc.want, err)
+			os.Exit(1)
+		}}
+	}}
+	recorded, err := json.Marshal(rustAnythingEncodeWithNilMaps([]byte{{1, 2}}, false))
+	if err != nil || string(recorded) != `"AQI="` {{
+		fmt.Fprintf(os.Stderr, "changed byte slice recording: %s (err=%v)\n", recorded, err)
+		os.Exit(1)
+	}}
+
 	in := Pair{{A: math.NaN(), B: "x", R: []byte{{1, 2}}}}
 	encoded, err := json.Marshal(rustAnythingEncode(in))
 	if err != nil {{
