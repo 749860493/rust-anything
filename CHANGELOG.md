@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On Windows, `js-compat` now reads fixed offsets such as `TZ=GMT+05:30` as Node does. Local dates and times used to come out in UTC.
+
 ## 6.5.0 (2026-12-29)
 
 - **Security:** `app capture --save-cases` skips a request or response that holds a private key block (`-----BEGIN ... PRIVATE KEY-----`, also inside JSON or a form) or a known access key format, even when no field name gives it away. Such a key used to be saved in the local case files as plain text. Reported by @rjaysolamo.
