@@ -1,6 +1,6 @@
 ---
 title: "Agent set up பண்ணுங்க"
-description: "rust-anything setup MCP server-ஐயும் workflow skill-ஐயும் Claude Code, Codex, Cursor மற்றும் Gemini CLI-ல register பண்ணும்."
+description: "rust-anything setup MCP server-ஐயும் workflow skill-ஐயும் Claude Code, Codex, Cursor, Gemini CLI மற்றும் AtomCode-ல register பண்ணும்."
 ---
 
 # Agent set up பண்ணுங்க
@@ -19,6 +19,7 @@ rust-anything setup
 | Codex | `~/.codex/config.toml`-ல MCP server, `~/.codex/skills/`-ல skill |
 | Cursor | `~/.cursor/mcp.json`-ல MCP server, `~/.cursor/skills/`-ல skill |
 | Gemini CLI | `~/.gemini/settings.json`-ல MCP server |
+| AtomCode | `~/.atomcode/mcp.json`-ல MCP server, `~/.atomcode/skills/`-ல skill |
 | வேறு எந்த MCP client-உம் | `rust-anything mcp`-ஐ ஒரு stdio server-ஆ நீங்களே manually சேருங்க (கீழே) |
 
 **Community integrations** (Rust Anything-ஆல maintain செய்யப்படல): [@lonyness](https://github.com/lonyness) உருவாக்கிய [dsh-rust-anything](https://github.com/lonyness/dsh-rust-anything) DeepSeek Harness-க்குள்ள Rust Anything-ஐ run பண்ணுது. இது engine-ஓட சொந்த pinned copy-ஐ (தற்போது 3.3.0) ship பண்ணுது.

@@ -1,6 +1,6 @@
 ---
 title: Set up your agent
-description: rust-anything setup registers the MCP server and the workflow skill with Claude Code, Codex, Cursor, Gemini CLI and OpenCode.
+description: rust-anything setup registers the MCP server and the workflow skill with Claude Code, Codex, Cursor, Gemini CLI, OpenCode and AtomCode.
 ---
 
 # Set up your agent
@@ -20,6 +20,7 @@ rust-anything setup
 | Cursor | MCP server in `~/.cursor/mcp.json`, skill in `~/.cursor/skills/` |
 | Gemini CLI | MCP server in `~/.gemini/settings.json` |
 | OpenCode | MCP server in `~/.config/opencode/opencode.json`, skill in `~/.config/opencode/skills/` |
+| AtomCode | MCP server in `~/.atomcode/mcp.json`, skill in `~/.atomcode/skills/` |
 | Any other MCP client | add `rust-anything mcp` as a stdio server by hand (below) |
 
 **Community integrations** (not maintained by Rust Anything): [dsh-rust-anything](https://github.com/lonyness/dsh-rust-anything) by [@lonyness](https://github.com/lonyness) runs Rust Anything inside DeepSeek Harness. It ships its own pinned copy of the engine (currently 3.3.0).

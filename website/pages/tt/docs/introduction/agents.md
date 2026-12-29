@@ -1,6 +1,6 @@
 ---
 title: Агентны көйләү
-description: rust-anything setup MCP серверны һәм workflow skill'ны Claude Code, Codex, Cursor һәм Gemini CLI'да теркәп куя.
+description: rust-anything setup MCP серверны һәм workflow skill'ны Claude Code, Codex, Cursor, Gemini CLI һәм AtomCode'да теркәп куя.
 ---
 
 # Агентны көйләү
@@ -19,6 +19,7 @@ rust-anything setup
 | Codex | `~/.codex/config.toml` эчендә MCP сервер, `~/.codex/skills/` эчендә skill |
 | Cursor | `~/.cursor/mcp.json` эчендә MCP сервер, `~/.cursor/skills/` эчендә skill |
 | Gemini CLI | `~/.gemini/settings.json` эчендә MCP сервер |
+| AtomCode | `~/.atomcode/mcp.json` эчендә MCP сервер, `~/.atomcode/skills/` эчендә skill |
 | Башка теләсә нинди MCP клиент | `rust-anything mcp` командасын stdio сервер итеп кулдан өстәгез (түбәндә) |
 
 Булган файлны үзгәртер алдыннан `setup` аның күчермәсен янәшәдә саклый (`<file>.rust-anything.bak`). `setup --remove` rust-anything язмаларын гына алып ташлый; ул саклаган күчермәләр сез аларны бетергәнче кала.

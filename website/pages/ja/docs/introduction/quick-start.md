@@ -7,7 +7,7 @@ description: rust-anything をインストールし、コーディングエー�
 
 ## エージェントにインストールさせる
 
-Claude Code、Codex、Cursor、または Gemini CLI に以下を貼り付けてください:
+Claude Code、Codex、Cursor、Gemini CLI、または AtomCode に以下を貼り付けてください:
 
 ```text
 rust-anything をインストールして: `cargo install rust-anything` を実行し、次に `rust-anything setup` を実行してください。
@@ -20,7 +20,7 @@ rust-anything をインストールして: `cargo install rust-anything` を実�
 == cargo
 ```sh
 cargo install rust-anything   # crates.io からインストール
-rust-anything setup           # Claude Code、Codex、Cursor、Gemini CLI に登録
+rust-anything setup           # Claude Code、Codex、Cursor、Gemini CLI、AtomCode に登録
 ```
 == npm
 ```sh

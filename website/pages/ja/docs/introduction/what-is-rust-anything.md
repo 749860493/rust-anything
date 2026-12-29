@@ -7,7 +7,7 @@ description: rust-anything はアプリの現在の挙動を記録し、Rust で
 
 <p class="lead">アプリ全体を、一つずつ Rust に書き直しましょう。rust-anything は、既存の Node.js（TypeScript/JavaScript）、Python、C、Go、Ruby、または Java アプリが現在どう振る舞うかを記録し、Rust で書き直した各パーツを次へ進む前にその記録と照合して、最終的にアプリ全体が純粋な Rust になるまで検証を続けます。</p>
 
-CLI、HTTP サーバー、ライブラリに対応しています。Rust を書くのはコーディングエージェント（Claude Code、Codex、Cursor、Gemini CLI）またはあなたです。PHP と C# は[プレビュー版](/docs/languages/php)です。
+CLI、HTTP サーバー、ライブラリに対応しています。Rust を書くのはコーディングエージェント（Claude Code、Codex、Cursor、Gemini CLI、AtomCode）またはあなたです。PHP と C# は[プレビュー版](/docs/languages/php)です。
 
 ## できること、できないこと
 

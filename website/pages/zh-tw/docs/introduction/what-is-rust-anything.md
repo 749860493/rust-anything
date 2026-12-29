@@ -7,7 +7,7 @@ description: rust-anything 會錄製你的應用程式目前的行為，並將 R
 
 <p class="lead">一次一個部分，用 Rust 重寫你的整個應用程式。rust-anything 會錄製你的 Node.js（TypeScript/JavaScript）、Python、C、Go、Ruby 或 Java 應用程式目前的行為，然後在繼續下一步之前，將 Rust 重寫的每個部分與該錄製內容比對，直到應用程式成為純 Rust。</p>
 
-它適用於 CLI、HTTP 伺服器與函式庫。Rust 程式碼由你的程式開發 AI 代理（Claude Code、Codex、Cursor、Gemini CLI）或你自己撰寫。PHP 與 C# 目前為[預覽](/docs/languages/php)。
+它適用於 CLI、HTTP 伺服器與函式庫。Rust 程式碼由你的程式開發 AI 代理（Claude Code、Codex、Cursor、Gemini CLI、AtomCode）或你自己撰寫。PHP 與 C# 目前為[預覽](/docs/languages/php)。
 
 ## 它做什麼，不做什麼
 

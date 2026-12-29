@@ -1,6 +1,6 @@
 ---
 title: 에이전트 설정
-description: rust-anything setup은 MCP 서버와 워크플로 스킬을 Claude Code, Codex, Cursor, Gemini CLI에 등록합니다.
+description: rust-anything setup은 MCP 서버와 워크플로 스킬을 Claude Code, Codex, Cursor, Gemini CLI, AtomCode에 등록합니다.
 ---
 
 # 에이전트 설정
@@ -19,6 +19,7 @@ rust-anything setup
 | Codex | `~/.codex/config.toml`의 MCP 서버, `~/.codex/skills/`의 스킬 |
 | Cursor | `~/.cursor/mcp.json`의 MCP 서버, `~/.cursor/skills/`의 스킬 |
 | Gemini CLI | `~/.gemini/settings.json`의 MCP 서버 |
+| AtomCode | `~/.atomcode/mcp.json`의 MCP 서버, `~/.atomcode/skills/`의 스킬 |
 | 기타 MCP 클라이언트 | `rust-anything mcp`를 stdio 서버로 직접 추가 (아래 참고) |
 
 이미 있는 파일을 수정하기 전에 `setup`은 같은 위치에 복사본(`<file>.rust-anything.bak`)을 저장합니다. `setup --remove`는 rust-anything 항목만 제거하며, 저장해 둔 복사본은 직접 삭제할 때까지 남아 있습니다.

@@ -7,7 +7,7 @@ description: rust-anything-i quraşdırın, onu kodlaşdırma agentinizdə qeydi
 
 ## Quraşdırmanı agentinizə həvalə edin
 
-Bunu Claude Code, Codex, Cursor və ya Gemini CLI-a yapışdırın:
+Bunu Claude Code, Codex, Cursor, Gemini CLI və ya AtomCode-a yapışdırın:
 
 ```text
 Install rust-anything: run `cargo install rust-anything`, then `rust-anything setup`.
@@ -20,7 +20,7 @@ Tell me when to restart you.
 == cargo
 ```sh
 cargo install rust-anything   # crates.io-dan
-rust-anything setup           # Claude Code, Codex, Cursor və Gemini CLI-da qeydiyyatdan keçirir
+rust-anything setup           # Claude Code, Codex, Cursor, Gemini CLI və AtomCode-da qeydiyyatdan keçirir
 ```
 == npm
 ```sh

@@ -7,7 +7,7 @@ description: Установите rust-anything, зарегистрируйте 
 
 ## Пусть агент установит его сам
 
-Вставьте это в Claude Code, Codex, Cursor или Gemini CLI:
+Вставьте это в Claude Code, Codex, Cursor, Gemini CLI или AtomCode:
 
 ```text
 Install rust-anything: run `cargo install rust-anything`, then `rust-anything setup`.
@@ -20,7 +20,7 @@ Tell me when to restart you.
 == cargo
 ```sh
 cargo install rust-anything   # из crates.io
-rust-anything setup           # регистрирует его в Claude Code, Codex, Cursor и Gemini CLI
+rust-anything setup           # регистрирует его в Claude Code, Codex, Cursor, Gemini CLI и AtomCode
 ```
 == npm
 ```sh

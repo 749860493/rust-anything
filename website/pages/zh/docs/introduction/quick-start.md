@@ -29,7 +29,7 @@ description: 每次迁移一个模块，把现有代码库逐步换成 Rust。�
 
 ## 让你的智能体来安装
 
-如果你使用 Claude Code、Codex、Cursor、Gemini CLI 或 OpenCode，把下面这段话粘贴给你的智能体。
+如果你使用 Claude Code、Codex、Cursor、Gemini CLI、OpenCode 或 AtomCode，把下面这段话粘贴给你的智能体。
 
 ```text
 Install rust-anything: run `cargo install rust-anything`, then `rust-anything setup`.
@@ -42,7 +42,7 @@ Tell me when to restart you.
 == cargo
 ```sh
 cargo install rust-anything   # 从 crates.io 安装
-rust-anything setup           # 注册到 Claude Code、Codex、Cursor、Gemini CLI 和 OpenCode
+rust-anything setup           # 注册到 Claude Code、Codex、Cursor、Gemini CLI、OpenCode 和 AtomCode
 ```
 == npm
 ```sh

@@ -7,7 +7,7 @@ description: rust-anything을 설치하고 코딩 에이전트에 등록한 뒤,
 
 ## 에이전트에게 설치 맡기기
 
-아래 내용을 Claude Code, Codex, Cursor 또는 Gemini CLI에 붙여 넣으세요:
+아래 내용을 Claude Code, Codex, Cursor, Gemini CLI 또는 AtomCode에 붙여 넣으세요:
 
 ```text
 Install rust-anything: run `cargo install rust-anything`, then `rust-anything setup`.
@@ -20,7 +20,7 @@ Tell me when to restart you.
 == cargo
 ```sh
 cargo install rust-anything   # crates.io에서 설치
-rust-anything setup           # Claude Code, Codex, Cursor, Gemini CLI에 등록
+rust-anything setup           # Claude Code, Codex, Cursor, Gemini CLI, AtomCode에 등록
 ```
 == npm
 ```sh

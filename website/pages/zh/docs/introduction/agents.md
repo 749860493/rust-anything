@@ -1,6 +1,6 @@
 ---
 title: 配置你的智能体
-description: rust-anything setup 会把 MCP 服务器和工作流技能注册到 Claude Code、Codex、Cursor、Gemini CLI 和 OpenCode。
+description: rust-anything setup 会把 MCP 服务器和工作流技能注册到 Claude Code、Codex、Cursor、Gemini CLI、OpenCode 和 AtomCode。
 ---
 
 # 配置你的智能体
@@ -20,6 +20,7 @@ rust-anything setup
 | Cursor | `~/.cursor/mcp.json` 中的 MCP 服务器，`~/.cursor/skills/` 中的技能 |
 | Gemini CLI | `~/.gemini/settings.json` 中的 MCP 服务器 |
 | OpenCode | `~/.config/opencode/opencode.json` 中的 MCP 服务器，`~/.config/opencode/skills/` 中的技能 |
+| AtomCode | `~/.atomcode/mcp.json` 中的 MCP 服务器，`~/.atomcode/skills/` 中的技能 |
 | 其他任意 MCP 客户端 | 手动把 `rust-anything mcp` 添加为 stdio 服务器（见下文） |
 
 **社区集成**（不由 Rust Anything 维护）：[dsh-rust-anything](https://github.com/lonyness/dsh-rust-anything)，由 [@lonyness](https://github.com/lonyness) 开发，可以在 DeepSeek Harness 中运行 Rust Anything。它自带一份固定版本的引擎（目前是 3.3.0）。

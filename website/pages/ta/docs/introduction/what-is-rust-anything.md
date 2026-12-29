@@ -7,7 +7,7 @@ description: "உங்க app இப்போ என்ன செய்யு�
 
 <p class="lead">உங்க முழு app-ஐயும் கொஞ்சம் கொஞ்சமா Rust-ல மாற்றி எழுதுங்க. உங்க Node.js (TypeScript/JavaScript), Python, C, Go, Ruby இல்ல Java app இப்போ என்ன செய்யுதுன்னு rust-anything record பண்ணும்; அப்புறம் அடுத்த பகுதிக்குப் போறதுக்கு முன்னாடி, Rust-ல மாற்றி எழுதுற ஒவ்வொரு பகுதியையும் அந்த recording கூட ஒப்பிட்டு check பண்ணும் — கடைசியில முழு app-உம் pure Rust ஆகுற வரைக்கும்.</p>
 
-இது CLIs, HTTP servers மற்றும் libraries-ல வேலை செய்யும். உங்க coding agent (Claude Code, Codex, Cursor, Gemini CLI) இல்லன்னா நீங்களே Rust எழுதுவீங்க. PHP மற்றும் C# இப்போ [preview](/docs/languages/php)-ல இருக்கு.
+இது CLIs, HTTP servers மற்றும் libraries-ல வேலை செய்யும். உங்க coding agent (Claude Code, Codex, Cursor, Gemini CLI, AtomCode) இல்லன்னா நீங்களே Rust எழுதுவீங்க. PHP மற்றும் C# இப்போ [preview](/docs/languages/php)-ல இருக்கு.
 
 ## இது என்ன செய்யும், என்ன செய்யாது
 

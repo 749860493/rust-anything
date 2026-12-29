@@ -7,7 +7,7 @@ description: rust-anything колдонмоңуз бүгүн эмне кылып
 
 <p class="lead">Бүт колдонмоңузду Rust тилинде бөлүк-бөлүгү менен кайра жазыңыз. rust-anything сиздин Node.js (TypeScript/JavaScript), Python, C, Go, Ruby же Java колдонмоңуз бүгүн эмне кылып жатканын жазып алат, андан кийин Rust нускасынын ар бир бөлүгүн кийинкисине өтүүдөн мурун ошол жазуу менен салыштырып текшерет, колдонмо толугу менен таза Rust болгонго чейин.</p>
 
-Ал CLI'лар, HTTP серверлер жана китепканалар менен иштейт. Rust кодун сиздин коддоо агентиңиз (Claude Code, Codex, Cursor, Gemini CLI) же өзүңүз жазасыз. PHP жана C# [preview](/docs/languages/php) абалында.
+Ал CLI'лар, HTTP серверлер жана китепканалар менен иштейт. Rust кодун сиздин коддоо агентиңиз (Claude Code, Codex, Cursor, Gemini CLI, AtomCode) же өзүңүз жазасыз. PHP жана C# [preview](/docs/languages/php) абалында.
 
 ## Ал эмне кылат жана эмне кылбайт
 

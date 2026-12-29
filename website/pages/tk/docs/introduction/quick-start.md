@@ -7,7 +7,7 @@ description: rust-anything-i gurnaň, ony kodlaýyş agentiňiz bilen hasaba aly
 
 ## Gurnamagy agentiňize tabşyryň
 
-Muny Claude Code, Codex, Cursor ýa-da Gemini CLI içine goýuň:
+Muny Claude Code, Codex, Cursor, Gemini CLI ýa-da AtomCode içine goýuň:
 
 ```text
 Install rust-anything: run `cargo install rust-anything`, then `rust-anything setup`.
@@ -20,7 +20,7 @@ Tell me when to restart you.
 == cargo
 ```sh
 cargo install rust-anything   # crates.io-dan
-rust-anything setup           # ony Claude Code, Codex, Cursor we Gemini CLI bilen hasaba alýar
+rust-anything setup           # ony Claude Code, Codex, Cursor, Gemini CLI we AtomCode bilen hasaba alýar
 ```
 == npm
 ```sh

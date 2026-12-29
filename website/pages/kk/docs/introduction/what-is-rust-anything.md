@@ -7,7 +7,7 @@ description: rust-anything қолданбаңыздың бүгін не істе
 
 <p class="lead">Бүкіл қолданбаңызды Rust тілінде бөлік-бөлігімен қайта жазыңыз. rust-anything сіздің Node.js (TypeScript/JavaScript), Python, C, Go, Ruby немесе Java қолданбаңыздың бүгін не істейтінін жазып алады, содан кейін Rust нұсқасының әр бөлігін келесіге өтпес бұрын сол жазбамен салыстырып тексереді, қолданба толығымен таза Rust болғанша.</p>
 
-Ол CLI-ларда, HTTP серверлерде және кітапханаларда жұмыс істейді. Rust кодын сіздің кодинг-агентіңіз (Claude Code, Codex, Cursor, Gemini CLI) немесе өзіңіз жазасыз. PHP және C# [preview](/docs/languages/php) күйінде.
+Ол CLI-ларда, HTTP серверлерде және кітапханаларда жұмыс істейді. Rust кодын сіздің кодинг-агентіңіз (Claude Code, Codex, Cursor, Gemini CLI, AtomCode) немесе өзіңіз жазасыз. PHP және C# [preview](/docs/languages/php) күйінде.
 
 ## Ол не істейді және не істемейді
 

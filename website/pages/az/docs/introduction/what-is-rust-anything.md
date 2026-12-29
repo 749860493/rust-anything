@@ -7,7 +7,7 @@ description: rust-anything tətbiqinizin bu gün nə etdiyini qeydə alır və R
 
 <p class="lead">Bütün tətbiqinizi Rust-da, hissə-hissə yenidən yazın. rust-anything Node.js (TypeScript/JavaScript), Python, C, Go, Ruby və ya Java tətbiqinizin bu gün nə etdiyini qeydə alır, sonra Rust-da yenidən yazılmış hər hissəni növbətiyə keçməzdən əvvəl bu qeydlə yoxlayır, tətbiq təmiz Rust olana qədər.</p>
 
-CLI-lar, HTTP serverləri və kitabxanalar üzərində işləyir. Rust-u kodlaşdırma agentiniz (Claude Code, Codex, Cursor, Gemini CLI) və ya siz yazırsınız. PHP və C# [önizləmədədir](/docs/languages/php).
+CLI-lar, HTTP serverləri və kitabxanalar üzərində işləyir. Rust-u kodlaşdırma agentiniz (Claude Code, Codex, Cursor, Gemini CLI, AtomCode) və ya siz yazırsınız. PHP və C# [önizləmədədir](/docs/languages/php).
 
 ## Nə edir, nə etmir
 

@@ -1,6 +1,6 @@
 ---
 title: 設定你的 AI 代理
-description: rust-anything setup 會在 Claude Code、Codex、Cursor 與 Gemini CLI 中註冊 MCP 伺服器與工作流程技能。
+description: rust-anything setup 會在 Claude Code、Codex、Cursor、Gemini CLI 與 AtomCode 中註冊 MCP 伺服器與工作流程技能。
 ---
 
 # 設定你的 AI 代理
@@ -19,6 +19,7 @@ rust-anything setup
 | Codex | MCP 伺服器寫入 `~/.codex/config.toml`，技能放在 `~/.codex/skills/` |
 | Cursor | MCP 伺服器寫入 `~/.cursor/mcp.json`，技能放在 `~/.cursor/skills/` |
 | Gemini CLI | MCP 伺服器寫入 `~/.gemini/settings.json` |
+| AtomCode | MCP 伺服器寫入 `~/.atomcode/mcp.json`，技能放在 `~/.atomcode/skills/` |
 | 其他任何 MCP 用戶端 | 手動將 `rust-anything mcp` 新增為 stdio 伺服器（見下方） |
 
 在修改已存在的檔案之前，`setup` 會在旁邊儲存一份副本（`<file>.rust-anything.bak`）。`setup --remove` 只會移除 rust-anything 的項目；它儲存的副本會保留，直到你自行刪除。

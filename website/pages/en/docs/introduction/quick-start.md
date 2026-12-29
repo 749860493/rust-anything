@@ -29,7 +29,7 @@ After the fix, all three orders and 21 additional comparisons matched. Reintrodu
 
 ## Let your agent install it
 
-If you use Claude Code, Codex, Cursor, Gemini CLI or OpenCode, paste this request into your agent.
+If you use Claude Code, Codex, Cursor, Gemini CLI, OpenCode or AtomCode, paste this request into your agent.
 
 ```text
 Install rust-anything: run `cargo install rust-anything`, then `rust-anything setup`.
@@ -42,7 +42,7 @@ Tell me when to restart you.
 == cargo
 ```sh
 cargo install rust-anything   # from crates.io
-rust-anything setup           # registers it with Claude Code, Codex, Cursor, Gemini CLI and OpenCode
+rust-anything setup           # registers it with Claude Code, Codex, Cursor, Gemini CLI, OpenCode and AtomCode
 ```
 == npm
 ```sh

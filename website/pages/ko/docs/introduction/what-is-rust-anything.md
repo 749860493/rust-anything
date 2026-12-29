@@ -7,7 +7,7 @@ description: rust-anything은 앱이 지금 하는 일을 기록하고, Rust 재
 
 <p class="lead">앱 전체를 한 번에 한 조각씩 Rust로 다시 작성하세요. rust-anything은 Node.js(TypeScript/JavaScript), Python, C, Go, Ruby 또는 Java 앱이 지금 하는 일을 기록한 다음, 다음 단계로 넘어가기 전에 Rust 재작성의 모든 조각을 그 기록과 대조해 검증하며, 앱이 순수 Rust가 될 때까지 이어 갑니다.</p>
 
-CLI, HTTP 서버, 라이브러리에 사용할 수 있습니다. Rust 코드는 코딩 에이전트(Claude Code, Codex, Cursor, Gemini CLI)나 개발자가 작성합니다. PHP와 C#은 [프리뷰](/docs/languages/php) 단계입니다.
+CLI, HTTP 서버, 라이브러리에 사용할 수 있습니다. Rust 코드는 코딩 에이전트(Claude Code, Codex, Cursor, Gemini CLI, AtomCode)나 개발자가 작성합니다. PHP와 C#은 [프리뷰](/docs/languages/php) 단계입니다.
 
 ## 하는 일과 하지 않는 일
 

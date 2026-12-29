@@ -27,7 +27,7 @@ Agents that speak [A2A](https://a2a-protocol.org) 1.0 can send messages to https
 
 - npm: \`npm install -g rust-anything\`
 - cargo: \`cargo install rust-anything\`
-- Then: \`rust-anything setup\` registers the MCP server and the workflow skill with Claude Code, Codex, Cursor, Gemini CLI and OpenCode.
+- Then: \`rust-anything setup\` registers the MCP server and the workflow skill with Claude Code, Codex, Cursor, Gemini CLI, OpenCode and AtomCode.
 
 ## Prompt for a coding agent
 

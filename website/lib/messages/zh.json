@@ -208,7 +208,7 @@
       }
     ],
     "installTitle": "安装",
-    "installDesc": "安装 CLI，然后将 MCP 服务器和工作流技能注册到 Claude Code、Codex、Cursor、Gemini CLI 和 OpenCode。",
+    "installDesc": "安装 CLI，然后将 MCP 服务器和工作流技能注册到 Claude Code、Codex、Cursor、Gemini CLI、OpenCode 和 AtomCode。",
     "installNote": "macOS、Linux 和 Windows 的下载文件见[下载与校验和（英文）](/docs/introduction/install#release-evidence)，也可以浏览[所有版本]({releases})。",
     "agentPrompt": "安装 Rust Anything：先运行 `cargo install rust-anything`，再运行 `rust-anything setup`。",
     "agentRestart": "需要重启你的时候告诉我。",
@@ -463,7 +463,7 @@
       },
       {
         "title": "注册到你的智能体",
-        "text": "`rust-anything setup` 会把 MCP 服务器和技能添加到 Claude Code、Codex、Cursor、Gemini CLI 和 OpenCode。"
+        "text": "`rust-anything setup` 会把 MCP 服务器和技能添加到 Claude Code、Codex、Cursor、Gemini CLI、OpenCode 和 AtomCode。"
       },
       {
         "title": "让它处理慢的部分",

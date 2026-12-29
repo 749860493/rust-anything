@@ -1,6 +1,6 @@
 ---
 title: Агентиңизди жөндөө
-description: rust-anything setup MCP серверди жана workflow skill'ин Claude Code, Codex, Cursor жана Gemini CLI менен каттайт.
+description: rust-anything setup MCP серверди жана workflow skill'ин Claude Code, Codex, Cursor, Gemini CLI жана AtomCode менен каттайт.
 ---
 
 # Агентиңизди жөндөө
@@ -19,6 +19,7 @@ rust-anything setup
 | Codex | `~/.codex/config.toml` ичинде MCP сервер, `~/.codex/skills/` ичинде skill |
 | Cursor | `~/.cursor/mcp.json` ичинде MCP сервер, `~/.cursor/skills/` ичинде skill |
 | Gemini CLI | `~/.gemini/settings.json` ичинде MCP сервер |
+| AtomCode | `~/.atomcode/mcp.json` ичинде MCP сервер, `~/.atomcode/skills/` ичинде skill |
 | Башка каалаган MCP кардар | `rust-anything mcp` буйругун stdio сервер катары кол менен кошуңуз (төмөндө) |
 
 Бар файлды өзгөртүүдөн мурун `setup` анын көчүрмөсүн жанына сактайт (`<file>.rust-anything.bak`). `setup --remove` rust-anything'тин жазууларын гана алып салат; ал сактаган көчүрмөлөр сиз өчүрмөйүнчө калат.

@@ -7,7 +7,7 @@ description: "rust-anything-ஐ install பண்ணி, உங்க coding age
 
 ## உங்க agent-ஐயே install பண்ணச் சொல்லுங்க
 
-இதை Claude Code, Codex, Cursor அல்லது Gemini CLI-ல paste பண்ணுங்க:
+இதை Claude Code, Codex, Cursor, Gemini CLI அல்லது AtomCode-ல paste பண்ணுங்க:
 
 ```text
 Install rust-anything: run `cargo install rust-anything`, then `rust-anything setup`.
@@ -20,7 +20,7 @@ Tell me when to restart you.
 == cargo
 ```sh
 cargo install rust-anything   # crates.io-ல இருந்து
-rust-anything setup           # Claude Code, Codex, Cursor மற்றும் Gemini CLI-ல register பண்ணும்
+rust-anything setup           # Claude Code, Codex, Cursor, Gemini CLI மற்றும் AtomCode-ல register பண்ணும்
 ```
 == npm
 ```sh

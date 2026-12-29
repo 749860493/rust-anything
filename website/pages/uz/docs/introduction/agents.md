@@ -1,6 +1,6 @@
 ---
 title: Agentingizni sozlash
-description: rust-anything setup MCP serverni va workflow skill'ini Claude Code, Codex, Cursor va Gemini CLI'da ro'yxatdan o'tkazadi.
+description: rust-anything setup MCP serverni va workflow skill'ini Claude Code, Codex, Cursor, Gemini CLI va AtomCode'da ro'yxatdan o'tkazadi.
 ---
 
 # Agentingizni sozlash
@@ -19,6 +19,7 @@ rust-anything setup
 | Codex | `~/.codex/config.toml` da MCP server, `~/.codex/skills/` da skill |
 | Cursor | `~/.cursor/mcp.json` da MCP server, `~/.cursor/skills/` da skill |
 | Gemini CLI | `~/.gemini/settings.json` da MCP server |
+| AtomCode | `~/.atomcode/mcp.json` da MCP server, `~/.atomcode/skills/` da skill |
 | Istalgan boshqa MCP mijozi | `rust-anything mcp` ni qo'lda stdio server sifatida qo'shing (pastda) |
 
 Mavjud faylni o'zgartirishdan oldin `setup` uning yoniga nusxasini saqlaydi (`<file>.rust-anything.bak`). `setup --remove` faqat rust-anything yozuvlarini olib tashlaydi; u saqlagan nusxalar siz ularni o'chirmaguningizcha qoladi.

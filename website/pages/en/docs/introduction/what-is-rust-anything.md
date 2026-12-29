@@ -7,7 +7,7 @@ description: rust-anything records what your app does today and checks every pie
 
 <p class="lead">Rewrite your whole app in Rust, one piece at a time. rust-anything records what your TypeScript/JavaScript, Python, Go, Ruby, Java, C, C#, PHP, Kotlin, PowerShell or Swift app does today, then checks every piece of the Rust rewrite against that recording before it moves on, until the app is pure Rust.</p>
 
-It works on CLIs, HTTP servers and libraries. Your coding agent (Claude Code, Codex, Cursor, Gemini CLI, OpenCode) or you write the Rust. How far each language has been checked is on the [languages overview](/docs/languages/overview).
+It works on CLIs, HTTP servers and libraries. Your coding agent (Claude Code, Codex, Cursor, Gemini CLI, OpenCode, AtomCode) or you write the Rust. How far each language has been checked is on the [languages overview](/docs/languages/overview).
 
 In testing terms this is differential testing against a golden master: the legacy program's recorded behavior is the expected output, and a behavior-preserving rewrite is one that matches it.
 

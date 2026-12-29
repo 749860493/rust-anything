@@ -7,7 +7,7 @@ description: rust-anything кушымтагыз бүген нәрсә эшләг
 
 <p class="lead">Бөтен кушымтагызны Rust телендә өлешләп яңадан языгыз. rust-anything сезнең Node.js (TypeScript/JavaScript), Python, C, Go, Ruby яки Java кушымтагыз бүген нәрсә эшләгәнен язып ала, аннары Rust телендәге яңа версиянең һәр өлешен, алга барганчы, шул язма белән чагыштырып тикшерә, кушымта саф Rust булганчы.</p>
 
-Ул CLI, HTTP серверлар һәм китапханәләр белән эшли. Rust кодын сезнең программалау агенты (Claude Code, Codex, Cursor, Gemini CLI) яки сез үзегез язасыз. PHP һәм C# [preview](/docs/languages/php) рәвешендә.
+Ул CLI, HTTP серверлар һәм китапханәләр белән эшли. Rust кодын сезнең программалау агенты (Claude Code, Codex, Cursor, Gemini CLI, AtomCode) яки сез үзегез язасыз. PHP һәм C# [preview](/docs/languages/php) рәвешендә.
 
 ## Ул нәрсә эшли һәм нәрсә эшләми
 

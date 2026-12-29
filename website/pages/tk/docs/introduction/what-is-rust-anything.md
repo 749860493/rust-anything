@@ -7,7 +7,7 @@ description: rust-anything programmaňyzyň häzir näme edýändigini ýazga al
 
 <p class="lead">Tutuş programmaňyzy Rust-da bölek-bölekden täzeden ýazyň. rust-anything siziň Node.js (TypeScript/JavaScript), Python, C, Go, Ruby ýa-da Java programmaňyzyň häzir näme edýändigini ýazga alýar, soňra Rust nusgasynyň her bölegini indiki bölege geçmezden öň şol ýazgy bilen deňeşdirip barlaýar, programma arassa Rust bolýança.</p>
 
-Ol CLI-ler, HTTP serwerler we kitaphanalar bilen işleýär. Rust koduny siziň kodlaýyş agentiňiz (Claude Code, Codex, Cursor, Gemini CLI) ýa-da özüňiz ýazýarsyňyz. PHP we C# [preview](/docs/languages/php) ýagdaýynda.
+Ol CLI-ler, HTTP serwerler we kitaphanalar bilen işleýär. Rust koduny siziň kodlaýyş agentiňiz (Claude Code, Codex, Cursor, Gemini CLI, AtomCode) ýa-da özüňiz ýazýarsyňyz. PHP we C# [preview](/docs/languages/php) ýagdaýynda.
 
 ## Ol näme edýär we näme etmeýär
 

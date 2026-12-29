@@ -7,7 +7,7 @@ description: rust-anything записує, що ваш застосунок ро
 
 <p class="lead">Перепишіть увесь застосунок на Rust, по одній частині за раз. rust-anything записує, що ваш застосунок на Node.js (TypeScript/JavaScript), Python, C, Go, Ruby або Java робить сьогодні, а потім звіряє кожну частину переписаного на Rust коду з цим записом, перш ніж рухатися далі, доки застосунок не стане чистим Rust.</p>
 
-Він працює з CLI, HTTP-серверами і бібліотеками. Rust пише ваш агент для програмування (Claude Code, Codex, Cursor, Gemini CLI) або ви самі. PHP і C# у стадії [попереднього перегляду](/docs/languages/php).
+Він працює з CLI, HTTP-серверами і бібліотеками. Rust пише ваш агент для програмування (Claude Code, Codex, Cursor, Gemini CLI, AtomCode) або ви самі. PHP і C# у стадії [попереднього перегляду](/docs/languages/php).
 
 ## Що він робить і чого не робить
 

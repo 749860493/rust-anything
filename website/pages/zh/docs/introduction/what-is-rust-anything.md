@@ -7,7 +7,7 @@ description: rust-anything 录制你的应用当前的行为，并对照这份�
 
 <p class="lead">逐块把你的整个应用重写为 Rust。rust-anything 会录制你的 TypeScript/JavaScript、Python、Go、Ruby、Java、C、C#、PHP、Kotlin、PowerShell 或 Swift 应用当前的行为，然后在每推进一步之前，都对照这份录制结果校验 Rust 重写的每一部分，直到应用变成纯 Rust。</p>
 
-它适用于 CLI、HTTP 服务端和程序库。Rust 代码由你的编程智能体（Claude Code、Codex、Cursor、Gemini CLI、OpenCode）或你本人编写。每种语言校验到了什么程度，见[语言概览](/docs/languages/overview)。
+它适用于 CLI、HTTP 服务端和程序库。Rust 代码由你的编程智能体（Claude Code、Codex、Cursor、Gemini CLI、OpenCode、AtomCode）或你本人编写。每种语言校验到了什么程度，见[语言概览](/docs/languages/overview)。
 
 用测试领域的术语来说，这是以黄金样本（golden master）为基准的差分测试：旧程序被录制下来的行为就是预期输出，保持行为不变的重写，就是与它一致的重写。
 

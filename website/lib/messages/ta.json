@@ -154,7 +154,7 @@
       }
     ],
     "installTitle": "Install",
-    "installDesc": "CLI install பண்ணி, Claude Code, Codex, Cursor, Gemini CLI மற்றும் OpenCode-ல MCP server-ஐயும் workflow skill-ஐயும் register பண்ணுங்க.",
+    "installDesc": "CLI install பண்ணி, Claude Code, Codex, Cursor, Gemini CLI, OpenCode மற்றும் AtomCode-ல MCP server-ஐயும் workflow skill-ஐயும் register பண்ணுங்க.",
     "installNote": "macOS, Linux மற்றும் Windows-க்கான prebuilt binaries ஒவ்வொரு [GitHub release]({releases})-லயும் இருக்கு.",
     "agentPrompt": "Rust Anything install பண்ணுங்க: `cargo install rust-anything` run பண்ணிட்டு, அப்புறம் `rust-anything setup` run பண்ணுங்க.",
     "agentRestart": "எப்போ restart பண்ணணும்னு சொல்லுங்க.",
@@ -358,7 +358,7 @@
       },
       {
         "title": "உங்க agent-ல register பண்ணுங்க",
-        "text": "`rust-anything setup` Claude Code, Codex, Cursor, Gemini CLI மற்றும் OpenCode-ல MCP server-ஐயும் skill-ஐயும் சேர்க்கும்."
+        "text": "`rust-anything setup` Claude Code, Codex, Cursor, Gemini CLI, OpenCode மற்றும் AtomCode-ல MCP server-ஐயும் skill-ஐயும் சேர்க்கும்."
       },
       {
         "title": "Slow-ஆ இருக்கிற பகுதியைக் கேளுங்க",

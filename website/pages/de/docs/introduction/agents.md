@@ -1,6 +1,6 @@
 ---
 title: Agent einrichten
-description: rust-anything setup registriert den MCP-Server und den Workflow-Skill bei Claude Code, Codex, Cursor und Gemini CLI.
+description: rust-anything setup registriert den MCP-Server und den Workflow-Skill bei Claude Code, Codex, Cursor, Gemini CLI und AtomCode.
 ---
 
 # Agent einrichten
@@ -19,6 +19,7 @@ rust-anything setup
 | Codex | MCP-Server in `~/.codex/config.toml`, Skill in `~/.codex/skills/` |
 | Cursor | MCP-Server in `~/.cursor/mcp.json`, Skill in `~/.cursor/skills/` |
 | Gemini CLI | MCP-Server in `~/.gemini/settings.json` |
+| AtomCode | MCP-Server in `~/.atomcode/mcp.json`, Skill in `~/.atomcode/skills/` |
 | Jeder andere MCP-Client | `rust-anything mcp` von Hand als stdio-Server hinzufügen (siehe unten) |
 
 Bevor `setup` eine vorhandene Datei ändert, speichert es daneben eine Kopie (`<file>.rust-anything.bak`). `setup --remove` entfernt nur die Einträge von rust-anything; die gespeicherten Kopien bleiben, bis du sie löschst.

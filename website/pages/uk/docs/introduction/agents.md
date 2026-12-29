@@ -1,6 +1,6 @@
 ---
 title: Налаштування агента
-description: rust-anything setup реєструє сервер MCP і навичку робочого процесу в Claude Code, Codex, Cursor і Gemini CLI.
+description: rust-anything setup реєструє сервер MCP і навичку робочого процесу в Claude Code, Codex, Cursor, Gemini CLI і AtomCode.
 ---
 
 # Налаштування агента
@@ -19,6 +19,7 @@ rust-anything setup
 | Codex | сервер MCP у `~/.codex/config.toml`, навичку в `~/.codex/skills/` |
 | Cursor | сервер MCP у `~/.cursor/mcp.json`, навичку в `~/.cursor/skills/` |
 | Gemini CLI | сервер MCP у `~/.gemini/settings.json` |
+| AtomCode | сервер MCP у `~/.atomcode/mcp.json`, навичку в `~/.atomcode/skills/` |
 | Будь-який інший клієнт MCP | додайте `rust-anything mcp` як stdio-сервер вручну (нижче) |
 
 Перш ніж змінити наявний файл, `setup` зберігає його копію поруч (`<file>.rust-anything.bak`). `setup --remove` прибирає лише записи rust-anything; збережені копії лишаються, доки ви їх не видалите.

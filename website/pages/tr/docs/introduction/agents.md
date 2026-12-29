@@ -1,6 +1,6 @@
 ---
 title: Ajanınızı kurun
-description: rust-anything setup, MCP sunucusunu ve iş akışı skill'ini Claude Code, Codex, Cursor ve Gemini CLI'a kaydeder.
+description: rust-anything setup, MCP sunucusunu ve iş akışı skill'ini Claude Code, Codex, Cursor, Gemini CLI ve AtomCode'a kaydeder.
 ---
 
 # Ajanınızı kurun
@@ -19,6 +19,7 @@ rust-anything setup
 | Codex | `~/.codex/config.toml` içinde MCP sunucusu, `~/.codex/skills/` içinde skill |
 | Cursor | `~/.cursor/mcp.json` içinde MCP sunucusu, `~/.cursor/skills/` içinde skill |
 | Gemini CLI | `~/.gemini/settings.json` içinde MCP sunucusu |
+| AtomCode | `~/.atomcode/mcp.json` içinde MCP sunucusu, `~/.atomcode/skills/` içinde skill |
 | Diğer herhangi bir MCP istemcisi | `rust-anything mcp`'yi elle stdio sunucusu olarak ekleyin (aşağıda) |
 
 Var olan bir dosyayı değiştirmeden önce `setup` yanına bir kopyasını kaydeder (`<file>.rust-anything.bak`). `setup --remove` yalnızca rust-anything'in girdilerini kaldırır; kaydettiği kopyalar siz silene kadar kalır.

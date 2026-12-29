@@ -1,6 +1,6 @@
 ---
 title: エージェントの設定
-description: rust-anything setup は MCP サーバーとワークフロースキルを Claude Code、Codex、Cursor、Gemini CLI に登録します。
+description: rust-anything setup は MCP サーバーとワークフロースキルを Claude Code、Codex、Cursor、Gemini CLI、AtomCode に登録します。
 ---
 
 # エージェントの設定
@@ -19,6 +19,7 @@ rust-anything setup
 | Codex | `~/.codex/config.toml` の MCP サーバー、`~/.codex/skills/` のスキル |
 | Cursor | `~/.cursor/mcp.json` の MCP サーバー、`~/.cursor/skills/` のスキル |
 | Gemini CLI | `~/.gemini/settings.json` の MCP サーバー |
+| AtomCode | `~/.atomcode/mcp.json` の MCP サーバー、`~/.atomcode/skills/` のスキル |
 | その他の MCP クライアント | 手動で `rust-anything mcp` を stdio サーバーとして追加（下記参照） |
 
 既存のファイルを変更する前に、`setup` は同じ場所にコピー（`<file>.rust-anything.bak`）を保存します。`setup --remove` は rust-anything のエントリだけを取り除きます。保存したコピーは、あなたが削除するまで残ります。

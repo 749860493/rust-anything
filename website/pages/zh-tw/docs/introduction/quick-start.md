@@ -7,7 +7,7 @@ description: 安裝 rust-anything，在你的程式開發 AI 代理中註冊它�
 
 ## 讓你的 AI 代理安裝它
 
-將以下內容貼到 Claude Code、Codex、Cursor 或 Gemini CLI：
+將以下內容貼到 Claude Code、Codex、Cursor、Gemini CLI 或 AtomCode：
 
 ```text
 Install rust-anything: run `cargo install rust-anything`, then `rust-anything setup`.
@@ -20,7 +20,7 @@ Tell me when to restart you.
 == cargo
 ```sh
 cargo install rust-anything   # 從 crates.io 安裝
-rust-anything setup           # 在 Claude Code、Codex、Cursor 與 Gemini CLI 中註冊
+rust-anything setup           # 在 Claude Code、Codex、Cursor、Gemini CLI 與 AtomCode 中註冊
 ```
 == npm
 ```sh

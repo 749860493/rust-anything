@@ -7,7 +7,7 @@ description: rust-anything ilovangiz bugun nima qilayotganini yozib oladi va Rus
 
 <p class="lead">Butun ilovangizni Rust'da, qismma-qism qayta yozing. rust-anything Node.js (TypeScript/JavaScript), Python, C, Go, Ruby yoki Java ilovangiz bugun nima qilayotganini yozib oladi, so'ng Rust'da qayta yozilgan har bir qismni keyingisiga o'tishdan oldin shu yozuv bilan tekshiradi, toki ilova to'liq Rust bo'lguncha.</p>
 
-U CLI'lar, HTTP serverlar va kutubxonalar bilan ishlaydi. Rust kodini kodlash agentingiz (Claude Code, Codex, Cursor, Gemini CLI) yoki o'zingiz yozasiz. PHP va C# [preview](/docs/languages/php) holatida.
+U CLI'lar, HTTP serverlar va kutubxonalar bilan ishlaydi. Rust kodini kodlash agentingiz (Claude Code, Codex, Cursor, Gemini CLI, AtomCode) yoki o'zingiz yozasiz. PHP va C# [preview](/docs/languages/php) holatida.
 
 ## U nima qiladi va nima qilmaydi
 

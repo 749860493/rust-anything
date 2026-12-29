@@ -193,7 +193,7 @@ export const en = {
       { v: '11', unit: '', k: 'languages: eight with verified ports, Kotlin, PowerShell and Swift tested end to end' },
     ],
     installTitle: 'Install',
-    installDesc: 'Install the CLI, then register the MCP server and the workflow skill with Claude Code, Codex, Cursor, Gemini CLI and OpenCode.',
+    installDesc: 'Install the CLI, then register the MCP server and the workflow skill with Claude Code, Codex, Cursor, Gemini CLI, OpenCode and AtomCode.',
     installNote: 'See [downloads and checksums](/docs/introduction/install#release-evidence) for macOS, Linux and Windows or browse [all releases]({releases}).',
     agentPrompt: 'Install Rust Anything: run `cargo install rust-anything`, then `rust-anything setup`.',
     agentRestart: 'Tell me when to restart you.',
@@ -358,7 +358,7 @@ export const en = {
     ],
     installSteps: [
       { title: 'Install the CLI', text: 'One binary from cargo or npm.' },
-      { title: 'Register it with your agent', text: '`rust-anything setup` adds the MCP server and the skill to Claude Code, Codex, Cursor, Gemini CLI and OpenCode.' },
+      { title: 'Register it with your agent', text: '`rust-anything setup` adds the MCP server and the skill to Claude Code, Codex, Cursor, Gemini CLI, OpenCode and AtomCode.' },
       { title: 'Ask for the slow part', text: 'Say "move the hot loop to Rust". The agent profiles, records, ports and stops when every case matches.' },
     ],
     commands: [

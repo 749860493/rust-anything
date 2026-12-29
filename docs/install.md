@@ -126,10 +126,10 @@ installed.
 
 ### `rust-anything setup`
 
-`rust-anything setup` registers the MCP server with Claude Code, Codex, Cursor, Gemini CLI and
-OpenCode, and copies the skill to `~/.claude/skills/`, `~/.codex/skills/`, `~/.cursor/skills/`
-and `~/.config/opencode/skills/`. `setup` does not install the skill for Gemini. To try it
-without installing, `npx rust-anything@latest setup` sets
+`rust-anything setup` registers the MCP server with Claude Code, Codex, Cursor, Gemini CLI,
+OpenCode and AtomCode, and copies the skill to `~/.claude/skills/`, `~/.codex/skills/`,
+`~/.cursor/skills/`, `~/.config/opencode/skills/` and `~/.atomcode/skills/`. `setup` does not
+install the skill for Gemini. To try it without installing, `npx rust-anything@latest setup` sets
 each agent to start `npx -y rust-anything@<version> mcp`, because npm may clear the copy npx ran.
 
 ### Plugins
@@ -158,7 +158,7 @@ npx skills add erkamyaman/rust-anything -g -a claude-code   # into ~/.claude/ski
 
 Or copy [`skills/rust-anything/`](../skills/rust-anything) yourself, as a whole folder named
 `rust-anything`, into a folder the agent reads. One copy in `~/.agents/skills/` reaches Codex,
-Cursor, GitHub Copilot, Gemini CLI and OpenCode.
+Cursor, GitHub Copilot, Gemini CLI, OpenCode and AtomCode.
 
 | Agent | Your home folder | A project |
 | --- | --- | --- |
@@ -168,9 +168,11 @@ Cursor, GitHub Copilot, Gemini CLI and OpenCode.
 | GitHub Copilot | `~/.copilot/skills/`, `~/.agents/skills/` | `.github/skills/`, `.claude/skills/`, `.agents/skills/` |
 | Gemini CLI | `~/.gemini/skills/`, `~/.agents/skills/` | `.gemini/skills/`, `.agents/skills/` |
 | OpenCode | `~/.config/opencode/skills/`, `~/.claude/skills/`, `~/.agents/skills/` | `.opencode/skills/`, `.claude/skills/`, `.agents/skills/` |
+| AtomCode | `~/.atomcode/skills/`, `~/.claude/skills/`, `~/.agents/skills/` | `.atomcode/skills/`, `.claude/skills/`, `.agents/skills/` |
 
-The folders come from each agent's skills documentation (checked 2026-11-27); the skills CLI
-route from its documentation and source (version 1.3.7), not from a run.
+The folders come from each agent's skills documentation (checked 2026-11-27), AtomCode's from its
+source (5.3.1, checked 2026-12-28); the skills CLI route from its documentation and source
+(version 1.3.7), not from a run.
 
 ### The MCP server by hand
 
@@ -179,6 +181,9 @@ To add the MCP server to one project (`.mcp.json`):
 ```json
 { "mcpServers": { "rust-anything": { "command": "rust-anything", "args": ["mcp"] } } }
 ```
+
+AtomCode takes the same entry in `~/.atomcode/mcp.json`. If that file uses `servers`, the older
+name for `mcpServers`, add the entry there: AtomCode rejects a file with both.
 
 OpenCode takes a local server under `mcp.servers` and the whole argv in one `command` array, in
 `~/.config/opencode/opencode.json` (an older file that lists servers directly under `mcp` keeps

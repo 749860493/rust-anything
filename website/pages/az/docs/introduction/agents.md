@@ -1,6 +1,6 @@
 ---
 title: Agentinizi qurun
-description: rust-anything setup MCP serveri və iş axını skill-ini Claude Code, Codex, Cursor və Gemini CLI-da qeydiyyatdan keçirir.
+description: rust-anything setup MCP serveri və iş axını skill-ini Claude Code, Codex, Cursor, Gemini CLI və AtomCode-da qeydiyyatdan keçirir.
 ---
 
 # Agentinizi qurun
@@ -19,6 +19,7 @@ rust-anything setup
 | Codex | `~/.codex/config.toml`-da MCP server, `~/.codex/skills/`-də skill |
 | Cursor | `~/.cursor/mcp.json`-da MCP server, `~/.cursor/skills/`-də skill |
 | Gemini CLI | `~/.gemini/settings.json`-da MCP server |
+| AtomCode | `~/.atomcode/mcp.json`-da MCP server, `~/.atomcode/skills/`-də skill |
 | İstənilən digər MCP müştərisi | `rust-anything mcp`-ni əllə stdio server kimi əlavə edin (aşağıda) |
 
 Mövcud faylı dəyişməzdən əvvəl `setup` onun yanında bir surətini saxlayır (`<file>.rust-anything.bak`). `setup --remove` yalnız rust-anything-in qeydlərini silir; saxladığı surətlər siz onları silənə qədər qalır.

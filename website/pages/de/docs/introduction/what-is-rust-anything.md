@@ -7,7 +7,7 @@ description: rust-anything zeichnet auf, was deine App heute tut, und prüft jed
 
 <p class="lead">Schreib deine ganze App in Rust neu, ein Stück nach dem anderen. rust-anything zeichnet auf, was deine Node.js- (TypeScript/JavaScript), Python-, C-, Go-, Ruby- oder Java-App heute tut, und prüft dann jedes Stück der Rust-Neufassung gegen diese Aufzeichnung, bevor es weitergeht, bis die App reines Rust ist.</p>
 
-Es funktioniert mit CLIs, HTTP-Servern und Bibliotheken. Dein Coding-Agent (Claude Code, Codex, Cursor, Gemini CLI) oder du schreibst das Rust. PHP und C# sind in der [Vorschau](/docs/languages/php).
+Es funktioniert mit CLIs, HTTP-Servern und Bibliotheken. Dein Coding-Agent (Claude Code, Codex, Cursor, Gemini CLI, AtomCode) oder du schreibst das Rust. PHP und C# sind in der [Vorschau](/docs/languages/php).
 
 ## Was es tut und was nicht
 
