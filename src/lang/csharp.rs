@@ -697,7 +697,7 @@ pub fn scan(source: &str) -> FileFacts {
         "is_pattern_expression" | "is_expression" | "as_expression" | "cast_expression" => {
             add(&mut facts, Risk::DynamicTyping, node)
         }
-        "identifier" if text(node, source) == "dynamic" => {
+        "identifier" if text(node, source) == "dynamic" && is_dynamic_type(node) => {
             add(&mut facts, Risk::DynamicTyping, node)
         }
         "predefined_type" if text(node, source) == "decimal" => {
@@ -780,6 +780,22 @@ pub fn scan(source: &str) -> FileFacts {
         _ => {}
     });
     facts
+}
+
+fn is_dynamic_type(node: Node<'_>) -> bool {
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    if parent.child_by_field_name("type") == Some(node)
+        || parent.child_by_field_name("returns") == Some(node)
+    {
+        return true;
+    }
+    match parent.kind() {
+        "type_argument_list" | "typeof_expression" | "nullable_type" => true,
+        "as_expression" | "is_expression" => parent.child_by_field_name("right") == Some(node),
+        _ => false,
+    }
 }
 
 /// The file's `using` directives as written (`using static`, aliases and `global using` too).
@@ -5182,5 +5198,33 @@ class C { bool F(string s) => Regex.IsMatch(s, @"(?<=\"")x"""); }"#;
                 .package,
             sub_idx
         );
+    }
+
+    #[test]
+    fn dynamic_identifier_flags_dynamic_typing_only_in_type_positions() {
+        for src in [
+            "class T { int F() { var dynamic = 1; return dynamic; } }",
+            "class T { int F(Cfg c) { return c.dynamic; } }",
+            "class T { void dynamic() {} }",
+            "class T { int F() { return new Box { dynamic = 1 }.dynamic; } }",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(!facts.risks.contains_key(&Risk::DynamicTyping), "{src}");
+        }
+
+        for src in [
+            "class T { void F() { dynamic x = 1; } }",
+            "class T { dynamic F(dynamic a) { return a; } }",
+            "class T { List<dynamic> xs; }",
+            "class T { Type F() { return typeof(dynamic); } }",
+            "class T { object F(object o) { return (dynamic)o; } }",
+            "class T { void F(IEnumerable xs) { foreach (dynamic item in xs) {} } }",
+            "class T { dynamic[] xs; }",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(facts.risks.contains_key(&Risk::DynamicTyping), "{src}");
+        }
     }
 }
