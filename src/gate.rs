@@ -1834,11 +1834,15 @@ fn recorded_values(crate_dir: &Path, manifest: &Manifest) -> Option<Recorded> {
     if manifest.language == crate::lang::Lang::Python {
         let files = source_files(manifest);
         let known: HashSet<_> = files.iter().cloned().collect();
-        recorded.python_imports = harness::imported_closure(manifest, files)
-            .into_iter()
-            .filter(|file| !known.contains(file))
-            .filter_map(|file| std::fs::read_to_string(file).ok())
-            .collect();
+        recorded.python_imports = harness::python_closure(
+            &manifest.root,
+            files,
+            harness::PythonImports::PreferPackages,
+        )
+        .into_iter()
+        .filter(|file| !known.contains(file))
+        .filter_map(|file| std::fs::read_to_string(file).ok())
+        .collect();
     }
     Some(recorded)
 }
@@ -12301,6 +12305,23 @@ mod guard_tests {
         )
         .unwrap();
 
+        // Python loads the package. Only the shadowed rules.py imports tables.py.
+        // The fingerprint still tracks both candidates.
+        std::fs::create_dir(app.join("rules")).unwrap();
+        let init = app.join("rules/__init__.py");
+        std::fs::write(&init, "values = []\n").unwrap();
+        let files = harness::imported_closure(&m, vec![app.join("builder.py")]);
+        assert!(files.contains(&init) && files.contains(&app.join("rules.py")));
+        let literals = literals_check(&krate, &m).unwrap();
+        let runtime = runtime_check(&krate, &m);
+        assert!(!literals.passed, "{literals:?}");
+        assert!(!runtime.passed && runtime.detail.contains("holds 3 recorded values"));
+
+        std::fs::write(&init, "from ..tables import values\n").unwrap();
+        assert!(literals_check(&krate, &m).unwrap().passed);
+        assert!(runtime_check(&krate, &m).passed);
+
+        std::fs::remove_file(init).unwrap();
         let literals = literals_check(&krate, &m).unwrap();
         let runtime = runtime_check(&krate, &m);
         assert!(literals.passed, "{literals:?}");

@@ -3993,7 +3993,7 @@ pub(crate) fn utf8(path: &Path) -> Result<&str> {
 pub(crate) fn imported_closure(m: &Manifest, files: Vec<PathBuf>) -> Vec<PathBuf> {
     match m.language {
         crate::lang::Lang::Ts => crate::gate::with_local_imports(&m.root, &unit_aliases(m), files),
-        crate::lang::Lang::Python => python_closure(&m.root, files),
+        crate::lang::Lang::Python => python_closure(&m.root, files, PythonImports::AllCandidates),
         crate::lang::Lang::Ruby => ruby_closure(&m.root, files),
         _ => files,
     }
@@ -4027,7 +4027,16 @@ fn closure(
     seen.into_iter().collect()
 }
 
-fn python_closure(root: &Path, files: Vec<PathBuf>) -> Vec<PathBuf> {
+pub(crate) enum PythonImports {
+    AllCandidates,
+    PreferPackages,
+}
+
+pub(crate) fn python_closure(
+    root: &Path,
+    files: Vec<PathBuf>,
+    mode: PythonImports,
+) -> Vec<PathBuf> {
     static IMPORT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let import = IMPORT.get_or_init(|| {
         regex::Regex::new(
@@ -4046,7 +4055,13 @@ fn python_closure(root: &Path, files: Vec<PathBuf>) -> Vec<PathBuf> {
             for part in dotted.split('.').filter(|p| !p.is_empty()) {
                 path.push(part);
             }
-            [path.with_extension("py"), path.join("__init__.py")]
+            let package = path.join("__init__.py");
+            // A fingerprint can track both files. For recorded values, skip the
+            // shadowed module before following any of its own imports.
+            if matches!(mode, PythonImports::PreferPackages) && package.is_file() {
+                return vec![package];
+            }
+            [path.with_extension("py"), package]
                 .into_iter()
                 .filter(|p| p.is_file())
                 .collect()
