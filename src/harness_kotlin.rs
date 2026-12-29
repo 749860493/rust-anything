@@ -226,7 +226,6 @@ fn fresh_jar(jar: &Path, compile: impl FnOnce() -> Result<()>) -> Result<()> {
     Ok(())
 }
 
-/// Compiles the support driver and either the original Kotlin sources (`rust: false`) or
 fn rust_wrapper_sources(dir: &Path) -> Vec<PathBuf> {
     java_files(dir)
         .into_iter()
@@ -235,6 +234,7 @@ fn rust_wrapper_sources(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Compiles the support driver and either the original Kotlin sources (`rust: false`) or
 /// the generated Java JNI wrappers (`rust: true`).
 fn compile(crate_dir: &Path, m: &Manifest, rust: bool) -> Result<Classpath> {
     let crate_dir = crate_dir.canonical()?;
