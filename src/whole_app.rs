@@ -200,7 +200,7 @@ fn script_target(item: &toml_edit::Item) -> &str {
 /// The script that starts an app whose framework brings the server, like `next start`.
 fn framework_command(pkg: &Value) -> Option<String> {
     let starts = Regex::new(
-        r"(?:^|[\s;&/])(?:((?:next|nuxt|astro)\s+(?:start|dev|preview))(?:\s*(?:$|[;&|])|\s+-)|((?:remix|react-router)-serve)(?:$|[\s;&]))",
+        r"(?:^|[\s;&/])(?:((?:next|nuxt|astro)\s+(?:start|dev|preview)|nest\s+start)(?:\s*(?:$|[;&|])|\s+-)|((?:remix|react-router)-serve)(?:$|[\s;&]))",
     )
     .expect("valid regex");
     pkg["scripts"]
@@ -1891,6 +1891,27 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
                     &format!(r#"{{"name": "shop", "scripts": {scripts}}}"#),
                 ),
                 ("src/index.ts", "export const total = (a: number) => a;\n"),
+            ]);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Ts).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{scripts}: {:?}", plan.entry_points);
+        }
+    }
+
+    #[test]
+    fn a_nest_app_is_a_server() {
+        for (scripts, shape) in [
+            (r#"{"start": "nest start"}"#, "server"),
+            (r#"{"start:dev": "nest start --watch"}"#, "server"),
+            (r#"{"lint": "eslint src"}"#, "library"),
+        ] {
+            let dir = repo(&[
+                (
+                    "package.json",
+                    &format!(r#"{{"name": "shop", "scripts": {scripts}}}"#),
+                ),
+                ("src/main.ts", "export const total = (a: number) => a;\n"),
             ]);
             let report = crate::analyze::analyze_lang(&dir, Lang::Ts).unwrap();
             let plan = whole_app(&dir, &report);
