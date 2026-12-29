@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail, ensure};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 use toml_edit::{DocumentMut, Item, Table, value};
 
 use crate::analyze::par_map;
@@ -629,35 +629,73 @@ impl Normalizers {
     }
 }
 
-fn sort_value(v: Value) -> Value {
-    match v {
-        Value::Object(map) => {
-            let sorted: BTreeMap<String, Value> =
-                map.into_iter().map(|(k, v)| (k, sort_value(v))).collect();
-            Value::Object(sorted.into_iter().collect())
+#[derive(Serialize)]
+#[serde(untagged)]
+enum SortedJson<'a> {
+    Object(BTreeMap<String, Self>),
+    Array(Vec<Self>),
+    Integer(&'a RawValue),
+    Value(Value),
+}
+
+// Only used after parse has checked for duplicate keys and limited nesting.
+// Keep integer tokens verbatim: a Value would round large ones to f64.
+fn sort_exact(raw: &RawValue) -> Option<SortedJson<'_>> {
+    let text = raw.get();
+    Some(match text.as_bytes()[0] {
+        b'{' => {
+            let fields: BTreeMap<String, &RawValue> = serde_json::from_str(text).ok()?;
+            SortedJson::Object(
+                fields
+                    .into_iter()
+                    .map(|(key, v)| Some((key, sort_exact(v)?)))
+                    .collect::<Option<_>>()?,
+            )
         }
-        Value::Array(items) => Value::Array(items.into_iter().map(sort_value).collect()),
-        other => other,
+        b'[' => {
+            let items: Vec<&RawValue> = serde_json::from_str(text).ok()?;
+            SortedJson::Array(items.into_iter().map(sort_exact).collect::<Option<_>>()?)
+        }
+        b'-' | b'0'..=b'9' if text.len() >= 20 && !text.contains(['.', 'e', 'E']) => {
+            SortedJson::Integer(raw)
+        }
+        _ => SortedJson::Value(serde_json::from_str(text).ok()?),
+    })
+}
+
+fn has_oversized_integer(text: &str) -> bool {
+    // Only a negative integer with at least 19 digits or a positive one with
+    // at least 20 can overflow. Skip tokenizing ordinary output a second time.
+    text.as_bytes()
+        .split(|b| !b.is_ascii_digit())
+        .any(|digits| digits.len() >= 19)
+        && crate::harness::oversized_integer(text).is_some()
+}
+
+fn sorted_json(text: &str, pretty: bool) -> Option<String> {
+    if !text.trim_start().starts_with(['{', '[']) {
+        return None;
+    }
+    let mut value = crate::replay_json::parse(text.as_bytes()).ok()?;
+    let sorted = if has_oversized_integer(text) {
+        sort_exact(serde_json::from_str(text).ok()?)?
+    } else {
+        value.sort_all_objects();
+        SortedJson::Value(value)
+    };
+    if pretty {
+        serde_json::to_string_pretty(&sorted).ok()
+    } else {
+        serde_json::to_string(&sorted).ok()
     }
 }
 
 fn sort_json_text(text: &str) -> String {
-    let trimmed = text.trim();
-    if trimmed.starts_with(['{', '['])
-        && let Ok(v) = crate::replay_json::parse(trimmed.as_bytes())
-    {
-        return serde_json::to_string_pretty(&sort_value(v)).unwrap_or_default() + "\n";
+    if let Some(sorted) = sorted_json(text.trim(), true) {
+        return sorted + "\n";
     }
     text.split('\n')
-        .map(|line| {
-            let t = line.trim();
-            if t.starts_with(['{', '['])
-                && let Ok(v) = crate::replay_json::parse(t.as_bytes())
-            {
-                return sort_value(v).to_string();
-            }
-            line.to_string()
-        })
+        .map(|line| sorted_json(line.trim(), false).unwrap_or_else(|| line.to_string()))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -4660,12 +4698,8 @@ fn line_ending_cause(expected: &str, actual: &str) -> Option<String> {
 
 /// Two texts that hold the same JSON object or array, written differently.
 fn same_json(expected: &str, actual: &str) -> bool {
-    let parse = |text: &str| {
-        crate::replay_json::parse(text.as_bytes())
-            .ok()
-            .filter(|v| v.is_object() || v.is_array())
-    };
-    expected != actual && parse(expected).is_some_and(|e| parse(actual) == Some(e))
+    expected != actual
+        && sorted_json(expected, false).is_some_and(|e| sorted_json(actual, false) == Some(e))
 }
 
 /// What a JSON output that differs only in how it is written is told, above its diff.
@@ -4708,6 +4742,8 @@ fn locate_in_text(
         )
         && structured(&ej)
         && structured(&aj)
+        && !has_oversized_integer(&e)
+        && !has_oversized_integer(&a)
     {
         return crate::mismatch::locate_in_with(&ej, &aj, wild);
     }
@@ -8199,6 +8235,57 @@ mod tests {
         );
         // A partial value in the expected file is a mismatch too, even against itself.
         assert!(compare_floats(&two[..12], &two[..12], 8, None).is_some());
+    }
+
+    #[test]
+    fn key_order_keeps_oversized_integer_ids_distinct() {
+        let mut keyed = Normalizers::new(&Config {
+            normalize: vec!["key-order".into()],
+            ..Config::new("app")
+        })
+        .unwrap();
+        let plain = norm_with_tolerance(None);
+        for (expected, actual) in [
+            (
+                r#"{"id":18446744073709551616}"#,
+                r#"{"id":18446744073709551617}"#,
+            ),
+            ("[-9223372036854775809]", "[-9223372036854775810]"),
+        ] {
+            let (e, a) = (expected.as_bytes(), actual.as_bytes());
+            for tolerance in [None, Some(1e-9)] {
+                keyed.float_tolerance = tolerance;
+                assert!(compare(&keyed, e, a, false, false).is_some());
+            }
+            assert!(
+                !compare(&plain, e, a, false, false)
+                    .unwrap()
+                    .starts_with(SAME_JSON)
+            );
+            let at = locate(&plain, e, a, false, false);
+            assert_eq!(at.kind, "text");
+            assert!(at.column.is_some());
+        }
+    }
+
+    #[test]
+    fn key_order_sorts_without_rounding_or_quoting_integers() {
+        let large = r#"{"z":18446744073709551616,"a":[{"id":-9223372036854775809}]}"#;
+        let sorted = r#"{"a":[{"id":-9223372036854775809}],"z":18446744073709551616}"#;
+        let quoted = r#"{"a":[{"id":-9223372036854775809}],"z":"18446744073709551616"}"#;
+        assert_eq!(sort_json_text(large), sort_json_text(sorted));
+        assert!(same_json(large, sorted));
+        assert_ne!(sort_json_text(large), sort_json_text(quoted));
+        assert!(same_json(
+            "[18446744073709551616,-0]",
+            "[18446744073709551616,-0.0]"
+        ));
+        let duplicate = r#"{"id":18446744073709551616,"\u0069d":0}"#;
+        assert_eq!(sort_json_text(duplicate), duplicate);
+        assert_eq!(
+            sort_json_text(&format!("{large}\n{{\"b\":1,\"a\":2}}")),
+            format!("{sorted}\n{{\"a\":2,\"b\":1}}")
+        );
     }
 
     #[test]
