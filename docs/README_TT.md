@@ -8,6 +8,8 @@
 
 <p align="center"><b>Rust портын ул алыштыра торган программага каршы тикшерегез.</b></p>
 
+<p align="center"><a href="https://rustanything.ai/tt"><b>rustanything.ai</b></a> · <a href="https://rustanything.ai/tt/docs/introduction/quick-start"><b>Документация</b></a> · <a href="https://rustanything.ai/blog"><b>Blog</b></a> · <a href="https://rustanything.ai/pro"><b>Pro</b></a> · <a href="https://discord.gg/FXhUEA8eBR"><b>Discord</b></a></p>
+
 <p align="center">
 <a href="https://crates.io/crates/rust-anything"><img src="https://img.shields.io/crates/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=crates.io" alt="crates.io version"></a>
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="npm version"></a>

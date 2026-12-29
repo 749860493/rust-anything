@@ -8,6 +8,8 @@
 
 <p align="center"><b>किसी Rust पोर्ट को उस प्रोग्राम से मिलाकर जाँचें जिसकी जगह वह ले रहा है।</b></p>
 
+<p align="center"><a href="https://rustanything.ai/hi"><b>rustanything.ai</b></a> · <a href="https://rustanything.ai/docs/introduction/quick-start"><b>डॉक्यूमेंटेशन</b></a> · <a href="https://rustanything.ai/blog"><b>Blog</b></a> · <a href="https://rustanything.ai/pro"><b>Pro</b></a> · <a href="https://discord.gg/FXhUEA8eBR"><b>Discord</b></a></p>
+
 <p align="center">
 <a href="https://crates.io/crates/rust-anything"><img src="https://img.shields.io/crates/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=crates.io" alt="crates.io वर्ज़न"></a>
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="npm वर्ज़न"></a>

@@ -8,6 +8,8 @@
 
 <p align="center"><b>Verifique um port para Rust contra o programa que ele substitui.</b></p>
 
+<p align="center"><a href="https://rustanything.ai/pt"><b>rustanything.ai</b></a> · <a href="https://rustanything.ai/pt/docs/introduction/quick-start"><b>Documentação</b></a> · <a href="https://rustanything.ai/blog"><b>Blog</b></a> · <a href="https://rustanything.ai/pro"><b>Pro</b></a> · <a href="https://discord.gg/FXhUEA8eBR"><b>Discord</b></a></p>
+
 <p align="center">
 <a href="https://crates.io/crates/rust-anything"><img src="https://img.shields.io/crates/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=crates.io" alt="Versão no crates.io"></a>
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="Versão no npm"></a>

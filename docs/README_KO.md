@@ -8,6 +8,8 @@
 
 <p align="center"><b>Rust 포트를 그것이 대체하는 프로그램과 대조해 확인하세요.</b></p>
 
+<p align="center"><a href="https://rustanything.ai/ko"><b>rustanything.ai</b></a> · <a href="https://rustanything.ai/ko/docs/introduction/quick-start"><b>문서</b></a> · <a href="https://rustanything.ai/blog"><b>Blog</b></a> · <a href="https://rustanything.ai/pro"><b>Pro</b></a> · <a href="https://discord.gg/FXhUEA8eBR"><b>Discord</b></a></p>
+
 <p align="center">
 <a href="https://crates.io/crates/rust-anything"><img src="https://img.shields.io/crates/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=crates.io" alt="crates.io 버전"></a>
 <a href="https://www.npmjs.com/package/rust-anything"><img src="https://img.shields.io/npm/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=npm" alt="npm 버전"></a>
