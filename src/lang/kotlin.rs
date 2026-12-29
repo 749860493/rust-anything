@@ -335,13 +335,15 @@ pub fn scan(source: &str) -> FileFacts {
             }
         }
         "for_statement" | "while_statement" | "do_while_statement" => facts.loops += 1,
-        "callable_reference" if node.children(&mut node.walk()).any(|c| c.kind() == "class") => {
+        "callable_reference"
+            if node.children(&mut node.walk()).any(|c| c.kind() == "class")
+                && !in_annotation(node) =>
+        {
             add(&mut facts, Risk::Reflection, node)
         }
-        "navigation_expression"
-            if named_children(node).last().is_some_and(|n| {
-                n.kind() == "identifier" && text(*n, source).trim_matches('`') == "javaClass"
-            }) =>
+        "identifier"
+            if matches!(text(node, source), "class" | "javaClass" | "`javaClass`")
+                && !in_annotation(node) =>
         {
             add(&mut facts, Risk::Reflection, node)
         }
@@ -356,13 +358,15 @@ pub fn scan(source: &str) -> FileFacts {
                     _ => None,
                 };
                 match callee {
-                    Some("substring" | "charAt" | "indexOf") => {
-                        add(&mut facts, Risk::StringOffsets, node)
-                    }
+                    Some(
+                        "substring" | "charAt" | "indexOf" | "indexOfAny" | "indexOfFirst"
+                        | "indexOfLast",
+                    ) => add(&mut facts, Risk::StringOffsets, node),
                     Some("toInt" | "toLong") => add(&mut facts, Risk::IntegerSemantics, node),
-                    Some("getClass" | "forName" | "getDeclaredMethod" | "newInstance") => {
-                        add(&mut facts, Risk::Reflection, node)
-                    }
+                    Some(
+                        "getClass" | "forName" | "getDeclaredMethod" | "getDeclaredMethods"
+                        | "newInstance",
+                    ) => add(&mut facts, Risk::Reflection, node),
                     Some("synchronized") => add(&mut facts, Risk::Concurrency, node),
                     Some("Regex")
                         if kotlin_regex_pattern(node, source)
@@ -407,37 +411,37 @@ fn kotlin_regex_pattern(call: Node<'_>, source: &str) -> Option<String> {
         .into_iter()
         .filter(|c| c.kind() == "value_argument")
     {
-        let mut children = named_children(arg).into_iter();
+        let mut children = named_children(arg).into_iter().filter(|c| !c.is_extra());
         let first = children.next()?;
         if let Some(val) = children.next() {
             if first.kind() == "identifier" && text(first, source).trim_matches('`') == "pattern" {
-                return kotlin_const_string(val, source);
+                return Some(kotlin_string_parts(val, source));
             }
         } else if positional_first.is_none() {
             positional_first = Some(first);
         }
     }
-    positional_first.and_then(|expr| kotlin_const_string(expr, source))
+    positional_first.map(|expr| kotlin_string_parts(expr, source))
 }
 
-fn kotlin_const_string(mut node: Node<'_>, source: &str) -> Option<String> {
-    while node.kind() == "parenthesized_expression" {
-        node = named_children(node).into_iter().next()?;
-    }
-    match node.kind() {
-        "string_literal" => Some(text(node, source).trim_matches('"').to_string()),
-        "binary_expression"
-            if node
-                .child_by_field_name("operator")
-                .is_some_and(|o| text(o, source) == "+") =>
-        {
-            let mut parts = named_children(node).into_iter();
-            let lhs = kotlin_const_string(parts.next()?, source)?;
-            let rhs = kotlin_const_string(parts.next()?, source)?;
-            Some(format!("{lhs}{rhs}"))
+fn kotlin_string_parts(node: Node<'_>, source: &str) -> String {
+    let mut parts = String::new();
+    syntax::walk(node, |n| {
+        if matches!(n.kind(), "string_literal" | "multiline_string_literal") {
+            parts.push_str(text(n, source).trim_matches('"'));
         }
-        _ => None,
-    }
+    });
+    parts
+}
+
+fn in_annotation(node: Node<'_>) -> bool {
+    std::iter::successors(node.parent(), |n| n.parent()).any(|n| match n.kind() {
+        "annotation" | "file_annotation" => true,
+        "parenthesized_expression" => n
+            .parent()
+            .is_some_and(|p| p.kind() == "annotated_expression"),
+        _ => false,
+    })
 }
 
 fn is_concurrency_annotation(node: Node<'_>, source: &str, aliases: &HashSet<String>) -> bool {
@@ -4753,10 +4757,57 @@ fun readEscaped(): Int = `var`
             ("fun f(x: Any) = x.`javaClass`", Risk::Reflection),
             ("fun f(s: String) = s.toInt()", Risk::IntegerSemantics),
             ("fun f(o: Any) = synchronized(o) {}", Risk::Concurrency),
+            (
+                "fun f(json: String): User = mapper.readValue(json, User::class.java)",
+                Risk::Reflection,
+            ),
+            (
+                "class Shop {\n private val log = getLogger(javaClass)\n}",
+                Risk::Reflection,
+            ),
+            (
+                "fun f() { javaClass.getDeclaredField(\"name\")\n run() }",
+                Risk::Reflection,
+            ),
+            (
+                "val r = Regex(\"\"\"(?<=\\s)\\w+\"\"\")\nval n = 1",
+                Risk::RegexSyntax,
+            ),
+            (
+                "fun f(x: String) = Regex(\"^\" + x + \"(?=b)\")",
+                Risk::RegexSyntax,
+            ),
+            (
+                "val r = Regex(pattern = /* before a */ \"(?=a)\")",
+                Risk::RegexSyntax,
+            ),
+            (
+                "fun f(s: String) = s.indexOfAny(charArrayOf('a', 'b'))",
+                Risk::StringOffsets,
+            ),
+            (
+                "fun f(s: String) = s.indexOfFirst { it.isDigit() }",
+                Risk::StringOffsets,
+            ),
         ] {
             let f = scan(src);
             assert_eq!(f.parse_errors, 0, "{src}");
             assert!(f.risks.contains_key(&risk), "{src}: {:?}", f.risks);
+        }
+    }
+
+    #[test]
+    fn a_class_literal_in_an_annotation_is_no_reflection() {
+        for src in [
+            "@Throws(IOException::class)\nfun f() = 1",
+            "import java.io.IOException\n\n@Throws(IOException::class)\nfun read(a: Int): Int {\n    return a + 2\n}\n\nfun twice(a: Int): Int {\n    return a + a\n}",
+            "@SpringBootTest(classes = [App::class, Db::class])\nclass T",
+            "@Shape(Array<String>::class)\nclass T",
+            "class Row(val `class`: String)",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(!facts.risks.contains_key(&Risk::Reflection), "{src}");
         }
     }
 }
