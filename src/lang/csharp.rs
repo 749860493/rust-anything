@@ -1487,6 +1487,11 @@ fn shape_members(node: Node, source: &str) -> Members {
                     let Some(accessors) = m.child_by_field_name("accessors") else {
                         continue;
                     };
+                    let public_accessor = |a: Node| {
+                        !modifiers(a, source)
+                            .iter()
+                            .any(|m| matches!(m.as_str(), "private" | "protected" | "internal"))
+                    };
                     let names: Vec<&str> = named_children(accessors)
                         .into_iter()
                         .filter_map(|a| a.child_by_field_name("name").map(|n| text(n, source)))
@@ -1494,6 +1499,12 @@ fn shape_members(node: Node, source: &str) -> Members {
                     let auto = named_children(accessors)
                         .into_iter()
                         .all(|a| a.child_by_field_name("body").is_none());
+                    let non_public_accessor = named_children(accessors)
+                        .into_iter()
+                        .any(|a| !public_accessor(a));
+                    if auto && non_public_accessor {
+                        return None;
+                    }
                     if !(auto
                         && names.contains(&"get")
                         && names.iter().any(|n| matches!(*n, "set" | "init")))
@@ -5226,5 +5237,23 @@ class C { bool F(string s) => Regex.IsMatch(s, @"(?<=\"")x"""); }"#;
             assert_eq!(facts.parse_errors, 0, "{src}");
             assert!(facts.risks.contains_key(&Risk::DynamicTyping), "{src}");
         }
+    }
+    #[test]
+    fn properties_with_non_public_accessors_are_not_part_of_a_shape() {
+        let src = "public class Row {\n    public int ReadOnly { get; private set; }\n    public int WriteOnly { private get; set; }\n    public int Written { get; set; }\n}\n";
+        let tree = syntax::parse(&language(), src).unwrap();
+        let mut shapes = HashMap::new();
+        collect_shapes(tree.root_node(), src, &mut shapes);
+        SHAPES.with(|s| *s.borrow_mut() = shapes);
+        assert!(csharp_to_ts("Row").is_err());
+        SHAPES.with(|s| s.borrow_mut().clear());
+    }
+    #[test]
+    fn a_jsoninclude_property_with_a_private_accessor_rejects_the_shape() {
+        let src = "public class Row {\n    public int Y { get; set; }\n    [JsonInclude] public int X { get; private set; }\n}\n";
+        let tree = syntax::parse(&language(), src).unwrap();
+        let mut shapes = HashMap::new();
+        collect_shapes(tree.root_node(), src, &mut shapes);
+        assert_eq!(shapes.get("Row"), Some(&None));
     }
 }
