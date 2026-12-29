@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Go: `bridge` keeps fixed arrays with byte slices in map values, such as `[2]map[string][]byte`, in Go. The bridge expected lists of numbers where Go sent base64 strings.
+
 ## 6.5.0 (2026-12-29)
 
 - **Security:** `app capture --save-cases` skips a request or response that holds a private key block (`-----BEGIN ... PRIVATE KEY-----`, also inside JSON or a form) or a known access key format, even when no field name gives it away. Such a key used to be saved in the local case files as plain text. Reported by @rjaysolamo.
