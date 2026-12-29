@@ -94,7 +94,7 @@ pub struct Decision {
     pub recommendation: String,
 }
 
-const SERVER: &str = r#"WebApplication\.Create(?:Slim)?Builder|\bHttpListener\(|\.UseKestrel\(|\$_SERVER\[\s*['"]REQUEST_(?:METHOD|URI)|\$_(?:GET|POST)\[|\.listen\(|createServer\(|ListenAndServe|HTTPServer\(|HttpServer\.create|uvicorn\.run|\bapp\.run\(|SpringApplication\.run|TCPServer\.new|WEBrick::HTTPServer|Sinatra::Base|FastAPI\(|Flask\(|\bexpress\(\)|new Hono\(|\b[Ff]astify\(|\blisten\(\s*\w+\s*,\s*\w+\s*\)|\bserve\(\s*listener|\bembeddedServer\(|\brunApplication<|\b(?:Bun|Deno)\.serve\(|\bweb\.run_app\(|[=(,:]\s*get_[aw]sgi_application\(|\.(?:Run|Start|Listen)\(\s*"(?:localhost|\d+(?:\.\d+){3})?:\d+""#;
+const SERVER: &str = r#"WebApplication\.Create(?:Slim)?Builder|\bHttpListener\(|\.UseKestrel\(|\$_SERVER\[\s*['"]REQUEST_(?:METHOD|URI)|\$_(?:GET|POST)\[|\.listen\(|createServer\(|ListenAndServe|HTTPServer\(|HttpServer\.create|uvicorn\.run|\bapp\.run\(|SpringApplication\.run|TCPServer\.new|WEBrick::HTTPServer|Sinatra::Base|FastAPI\(|Flask\(|\bexpress\(\)|new Hono\(|\b[Ff]astify\(|new Koa\(|\blisten\(\s*\w+\s*,\s*\w+\s*\)|\bserve\(\s*listener|\bembeddedServer\(|\brunApplication<|\b(?:Bun|Deno)\.serve\(|\bweb\.run_app\(|[=(,:]\s*get_[aw]sgi_application\(|\.(?:Run|Start|Listen)\(\s*"(?:localhost|\d+(?:\.\d+){3})?:\d+""#;
 
 /// How an app of a web framework starts when it calls none of `SERVER`.
 fn framework_pattern(lang: Lang) -> Option<&'static str> {
@@ -1964,6 +1964,18 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
             "package main\n\nfunc main() {\n\tr := mux.NewRouter()\n\t_ = r\n}\n",
         )]);
         let report = crate::analyze::analyze_lang(&dir, Lang::Go).unwrap();
+        let plan = whole_app(&dir, &report);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(plan.shape, "server", "{:?}", plan.entry_points);
+    }
+
+    #[test]
+    fn a_koa_app_is_a_server() {
+        let dir = repo(&[(
+            "app.ts",
+            "import Koa from 'koa';\nconst app = new Koa();\nexport default app;\n",
+        )]);
+        let report = crate::analyze::analyze_lang(&dir, Lang::Ts).unwrap();
         let plan = whole_app(&dir, &report);
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(plan.shape, "server", "{:?}", plan.entry_points);
