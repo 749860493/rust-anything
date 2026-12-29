@@ -563,6 +563,9 @@ pub(super) fn expandvars_names(text: &str, windows: bool) -> Vec<String> {
             '$' if rest.starts_with('{') => {
                 let inner: String = rest[1..].chars().take_while(|c| *c != '}').collect();
                 let closed = rest[1..].chars().nth(inner.chars().count()) == Some('}');
+                // Python reads the whole braced text as one name, `${A:-$B}` included:
+                // nothing inside the braces is a separate variable.
+                step = 2 + inner.chars().count() + usize::from(closed);
                 (closed && identifier(&inner) == inner).then_some(inner)
             }
             '$' => Some(identifier(&rest)),
@@ -623,6 +626,16 @@ mod tests {
             ["PORT", "DEFAULT_PORT"]
         );
         assert_eq!(names("echo ${CACHE:+${FALLBACK}}"), ["CACHE", "FALLBACK"]);
+    }
+
+    #[test]
+    fn expandvars_reads_the_braced_name_and_nothing_inside_it() {
+        assert_eq!(
+            expandvars_names("${APP_HOME:-$HOME}/config", false),
+            Vec::<String>::new()
+        );
+        assert_eq!(expandvars_names("${A$B}", false), Vec::<String>::new());
+        assert_eq!(expandvars_names("${A}", false), vec!["A"]);
     }
 
     #[test]
