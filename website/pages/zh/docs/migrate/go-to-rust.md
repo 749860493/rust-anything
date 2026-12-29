@@ -66,6 +66,8 @@ rust-anything app wire . text --route 'GET /slug'
 | `json.Marshal` 会转义 `<`、`>` 和 `&` | `serde_json` 不会 |
 | map 的遍历顺序是故意随机的 | 测试通过了一次，可能只是运气好 |
 
+八种语言的更多例子，见 [40 处差异](/docs/migrate/what-breaks)。
+
 ## 常见问题 {#questions}
 
 ### 把 Go 迁移到 Rust 需要哪些工具？

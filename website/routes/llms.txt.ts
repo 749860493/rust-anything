@@ -72,15 +72,19 @@ Install Rust Anything (npm i -g rust-anything, or cargo install rust-anything) a
 ## Moving code to Rust
 
 - [Rewrite in Rust](https://rustanything.ai/docs/migrate/rewrite-in-rust): when a rewrite pays off, what real ones gained and the steps for one piece at a time
+- [Programs rewritten in Rust](https://rustanything.ai/docs/migrate/rewritten-in-rust): 21 cases by other teams with the makers' own numbers and sources, four of them against Rust
+- [Twelve projects other people ported to Rust](https://rustanything.ai/docs/real-world/by-others): what matched and what got faster, in the authors' own numbers
 - [Prettier rewritten in Rust](https://rustanything.ai/docs/real-world/prettier): a measured example with matching output, its speed and its limits
 - [validator.js in Rust](https://rustanything.ai/docs/real-world/validator-js) and [Python's humanize in Rust](https://rustanything.ai/docs/real-world/humanize): two finished ports you can use as crates, with the calls that check them
 - [Python to Rust](https://rustanything.ai/docs/migrate/python-to-rust): what to measure first, the steps, what breaks and when to stay on Python
 - [TypeScript to Rust](https://rustanything.ai/docs/migrate/typescript-to-rust): napi-rs, WebAssembly or a whole app, and why small functions often get slower
 - [Go to Rust](https://rustanything.ai/docs/migrate/go-to-rust): why function-by-function ports are usually slower, and what to do instead
+- [What breaks when you port code to Rust](https://rustanything.ai/docs/migrate/what-breaks): 40 lines that give another answer in Rust than in Python, JavaScript, Ruby, PHP, Go, Java or C#, with the fix for each group
 - [Incremental Rust rewrite](https://rustanything.ai/docs/migrate/incremental-rewrite): replace a running CLI or server one command or route at a time
 - [Check that a CLI rewrite behaves the same](https://rustanything.ai/docs/migrate/cli-parity): output, exit codes, files and a CI setup
 - [Check that an HTTP server rewrite behaves the same](https://rustanything.ai/docs/migrate/http-server-parity): status, headers and body from the original, replayed on the new build
 - [Rust migration cost and speedup](https://rustanything.ai/docs/migrate/cost-and-speedup): the formula, recorded token costs and a worked example
+- [Rust speedup calculator](https://rustanything.ai/docs/migrate/speedup-calculator): what the whole run gains when one part gets faster. Open it with the user's own numbers, for example ?share=62&speed=3 for a part that takes 62% of the run and gets 3x faster
 
 ## Compared with other tools
 

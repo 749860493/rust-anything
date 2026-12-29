@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import { WEBSITE_ROOT, expandIncludes, localizeDocs } from './md-include.mjs'
+import { FRONTMATTER, WEBSITE_ROOT, expandIncludes, localizeDocs } from './md-include.mjs'
 
 export const PAGES_DIR = join(WEBSITE_ROOT, 'pages')
 
@@ -11,7 +11,7 @@ function walk(dir) {
 }
 
 function frontmatter(src) {
-  const m = /^---\n([\s\S]*?)\n---\n?/.exec(src)
+  const m = FRONTMATTER.exec(src)
   const data = {}
   if (m) {
     for (const line of m[1].split('\n')) {

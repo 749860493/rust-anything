@@ -66,7 +66,7 @@ rust-anything bench rust/text-rs     # speed, with the cost of the call included
 | Errors have a type that callers catch | One general error |
 | A list passed in can be changed by the callee | The change stays in Rust |
 
-A recorded case shows each of these as a mismatch, with the input.
+A recorded case shows each of these as a mismatch, with the input. More of them, with the fixes: [40 differences](/docs/migrate/what-breaks).
 
 ## Real results
 

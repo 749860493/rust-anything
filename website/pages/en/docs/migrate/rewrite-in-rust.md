@@ -15,7 +15,7 @@ description: Should you rewrite your app in Rust? What real rewrites gained, whe
 | [Figma](https://www.figma.com/blog/rust-in-production-at-figma/) | Only the slow part of a TypeScript server | Turning documents into bytes got over 10x faster. They dropped the plan to rewrite the whole server |
 | [fish shell](https://fishshell.com/blog/rustport/) | 57,000 lines of C++ | Usually slightly faster. Planned as half a year, it took almost two |
 
-None of these used Rust Anything. Read them together: the big gains came from moving the busy part, and a full rewrite took much longer than planned.
+None of these used Rust Anything. Read them together: the big gains came from moving the busy part, and a full rewrite took much longer than planned. The [full list](/docs/migrate/rewritten-in-rust) has 21 cases with their sources, four of them against Rust.
 
 We measured our own ports too. The Rust port of [Prettier's command line](/docs/real-world/prettier) is about 18x faster on 59 real files. The port of the tiny [`ms` library](/docs/real-world/vercel-ms) is 1.8x **slower** per call, because crossing between Node and Rust costs more than the work itself.
 
@@ -39,6 +39,8 @@ rust-anything worth-it . -- python3 bench.py
 ```
 
 Replace `python3 bench.py` with a real, slow run of your program. The answer can be "keep the original". It is free, and nothing leaves your machine. [How to read it](/docs/concepts/worth-it)
+
+Only want a first idea? The [speedup calculator](/docs/migrate/speedup-calculator) shows what the whole program gains when one part gets faster.
 
 ## How to rewrite an app in Rust
 
@@ -78,7 +80,7 @@ Keep the old code until the new one has run on real traffic. For a whole program
 
 - **Everything at once.** There is nothing to show until the end, and the old program keeps changing.
 - **No record of the old behavior.** The unit tests pass, and users find the rest.
-- **Small differences.** Number formatting, sorting, dates, text length and error messages differ between languages.
+- **Small differences.** Number formatting, sorting, dates, text length and error messages differ between languages. [40 of them, each one run](/docs/migrate/what-breaks).
 - **Fast alone, slow together.** A Rust function called through a bridge pays for every call.
 - **Trusting the agent's word.** Coding agents write good Rust and still say "done" too early. Compare with the original, not with the agent's own tests.
 
@@ -102,6 +104,6 @@ No. Figma kept its server in Node and moved only the slow part. You can stop aft
 
 ### Which apps have been rewritten in Rust?
 
-Besides the ones above, we ported [Prettier](/docs/real-world/prettier), [json-server](/docs/real-world/json-server) and the search in [Fuse.js](/docs/real-world/fuse-js) to test our own tool. The [full list](/docs/real-world/overview) shows the slow results next to the fast ones.
+Bun, the fish shell, Vite's bundler, parts of Firefox and WhatsApp, and services at Cloudflare, Grab and PostHog, for example. Here are [21 cases with their numbers](/docs/migrate/rewritten-in-rust). We also ported [Prettier](/docs/real-world/prettier), [json-server](/docs/real-world/json-server) and the search in [Fuse.js](/docs/real-world/fuse-js) to test our own tool. The [full list](/docs/real-world/overview) shows the slow results next to the fast ones.
 
 Next: [From Python](/docs/migrate/python-to-rust) · [From TypeScript](/docs/migrate/typescript-to-rust) · [From Go](/docs/migrate/go-to-rust) · [Quick start](/docs/introduction/quick-start)

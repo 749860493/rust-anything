@@ -21,6 +21,8 @@ rust-anything 遇到真实代码时发生了什么，以及工具因此做了哪
 | [六种语言](/docs/real-world/six-languages) | Go 的 `path`、Ruby 的 `shellwords`、Python 的 `colorsys`，以及放在小型门面后的 JDK 和 glibc 行为 | 每个移植版都通过门禁，共 13,010 条录制用例 |
 | [测试夹具与静态运行](/docs/real-world/fixtures) | 为给工具施压而编写的测试夹具，以及只做了分析而没有运行的库 | |
 
+另有十二个项目，由没有参与过 Rust Anything 开发的人移植，见[单独的一页](/docs/real-world/by-others)。
+
 ## 分享你自己的移植
 
 移植过真实项目？欢迎写一篇总结：见[参与贡献](/docs/project/contributing#share-a-real-port)。

@@ -167,6 +167,10 @@ export function includedFiles(markdown) {
     .map((s) => join(REPO_ROOT, s.split('#')[0]))
 }
 
+export const FRONTMATTER = /^(?:<script>[\s\S]*?<\/script>\s*)?---\n([\s\S]*?)\n---\n?/
+
+export const pageBody = (source) => source.replace(FRONTMATTER, '').replace(/^<SpeedupCalculator .*\n/m, '')
+
 export function expandIncludes(markdown) {
   return markdown.replace(INCLUDE_RE, (_, spec) => includeFile(spec))
 }

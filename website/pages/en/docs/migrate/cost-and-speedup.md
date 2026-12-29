@@ -25,7 +25,7 @@ This follows [Gene Amdahl’s original speedup analysis](https://doi.org/10.1145
 | 80% | 5.00x | 2.14x | 3.57x |
 | 95% | 20.00x | 2.73x | 6.90x |
 
-Two lessons: a function that takes 10% of the time can never matter much, and the share counts for more than how fast Rust is.
+Two lessons: a function that takes 10% of the time can never matter much, and the share counts for more than how fast Rust is. Try your own numbers in the [speedup calculator](/docs/migrate/speedup-calculator).
 
 ## Get your own limit, free
 

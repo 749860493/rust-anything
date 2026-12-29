@@ -22,6 +22,8 @@ What happened when rust-anything met real code, and what changed in the tool bec
 | [Six languages](/docs/real-world/six-languages) | Go's `path`, Ruby's `shellwords`, Python's `colorsys`, JDK and glibc behavior behind small facades | every port passes its gate, 13,010 recorded cases in all |
 | [Fixtures and static runs](/docs/real-world/fixtures) | fixtures written to stress the tool, and libraries analyzed but not run | |
 
+Twelve projects ported by people who never worked on Rust Anything are on [their own page](/docs/real-world/by-others).
+
 ## Share your own port
 
 Ported something real? A write-up is welcome: see [Contributing](/docs/project/contributing#share-a-real-port).

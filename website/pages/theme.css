@@ -330,6 +330,13 @@
 .void-md td:first-child code {
   white-space: nowrap;
 }
+@media (max-width: 640px) {
+  .void-md:has(#rounding-and-division) td > code:only-child {
+    display: inline-block;
+    width: max-content;
+    max-width: 12ch;
+  }
+}
 
 /* language logos in front of language names in docs tables */
 .void-md td:first-child a[href*="/docs/languages/"] {

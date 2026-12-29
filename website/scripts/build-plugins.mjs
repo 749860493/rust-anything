@@ -3,7 +3,7 @@ import { basename, dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
 import satori from 'satori'
 import { Resvg, initWasm } from '@resvg/resvg-wasm'
-import { REPO_ROOT, WEBSITE_ROOT, expandIncludes } from './md-include.mjs'
+import { REPO_ROOT, WEBSITE_ROOT, expandIncludes, pageBody } from './md-include.mjs'
 import { docPages, PAGES_DIR } from './pages.mjs'
 
 const require = createRequire(import.meta.url)
@@ -196,7 +196,7 @@ export function llmsFull(order = []) {
     .sort((a, b) => (rank.get(a.route) ?? 1e9) - (rank.get(b.route) ?? 1e9) || a.route.localeCompare(b.route))
   const parts = pages.map((p) => {
     const src = readFileSync(join(PAGES_DIR, 'en', `${p.route.slice(1)}.md`), 'utf8')
-    const body = expandIncludes(src.replace(/^---\n[\s\S]*?\n---\n?/, ''))
+    const body = expandIncludes(pageBody(src))
       .replace(/<!--[\s\S]*?-->/g, '')
       .replace(/\]\(\//g, `](${SITE}/`)
       .replace(/(href|src)="\//g, `$1="${SITE}/`)

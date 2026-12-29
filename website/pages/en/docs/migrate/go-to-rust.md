@@ -66,6 +66,8 @@ The [incremental rewrite guide](/docs/migrate/incremental-rewrite) explains each
 | `json.Marshal` escapes `<`, `>` and `&` | `serde_json` does not |
 | Map order is random on purpose | A test that passed once may have been lucky |
 
+More examples from eight languages: [40 differences](/docs/migrate/what-breaks).
+
 ## Questions
 
 ### Which tools do I need to move Go to Rust?

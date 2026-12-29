@@ -15,7 +15,7 @@ description: 该不该用 Rust 重写你的应用？真实的重写项目收获�
 | [Figma](https://www.figma.com/blog/rust-in-production-at-figma/) | 只有 TypeScript 服务端中慢的那部分 | 把文档转换成字节的过程快了 10 倍以上。他们放弃了重写整个服务端的计划 |
 | [fish shell](https://fishshell.com/blog/rustport/) | 57,000 行 C++ | 通常略快一些。原计划半年，实际用了将近两年 |
 
-这些项目都没有使用 Rust Anything。把它们放在一起看：大幅提升来自迁移繁忙的那部分代码，而完整重写所花的时间远超计划。
+这些项目都没有使用 Rust Anything。把它们放在一起看：大幅提升来自迁移繁忙的那部分代码，而完整重写所花的时间远超计划。[完整列表](/docs/migrate/rewritten-in-rust)收录了 21 个案例和来源，其中四个是反例。
 
 我们也测量了自己的移植版。[Prettier 命令行](/docs/real-world/prettier)的 Rust 移植版在 59 个真实文件上快了约 18 倍。很小的 [`ms` 库](/docs/real-world/vercel-ms)移植之后，每次调用反而**更慢**，耗时是原来的 1.8 倍，因为在 Node 和 Rust 之间跨一次边界的开销比实际工作还大。
 
@@ -39,6 +39,8 @@ rust-anything worth-it . -- python3 bench.py
 ```
 
 把 `python3 bench.py` 换成你的程序在真实使用中跑得慢的那条命令。答案可能是“keep the original”（保留原实现）。这一步是免费的，也没有任何内容会离开你的机器。[如何解读结果](/docs/concepts/worth-it)
+
+只想先有个大概？用[加速比计算器](/docs/migrate/speedup-calculator)看看：一个部分变快之后，整个程序能快多少。
 
 ## 如何用 Rust 重写一个应用
 
@@ -78,7 +80,7 @@ rust-anything bench rust/search-rs
 
 - **一次全部重写。** 直到最后都拿不出成果，而旧程序一直在变。
 - **没有录制旧代码的行为。** 单元测试通过了，剩下的问题由用户来发现。
-- **细小的差异。** 数字格式、排序、日期、文本长度和错误消息，在不同语言之间会有差别。
+- **细小的差异。** 数字格式、排序、日期、文本长度和错误消息，在不同语言之间会有差别。[其中 40 处，每一处都实际运行过](/docs/migrate/what-breaks)。
 - **单独跑很快，放在一起就慢。** 通过桥接层调用的 Rust 函数，每次调用都要付出代价。
 - **轻信智能体的话。** 编程智能体能写出不错的 Rust，却还是会过早地说“完成了”。要与原实现对比，而不是与智能体自己写的测试对比。
 
@@ -102,6 +104,6 @@ rust-anything bench rust/search-rs
 
 ### 哪些应用已经用 Rust 重写了？
 
-除了上面那些，我们还移植了 [Prettier](/docs/real-world/prettier)、[json-server](/docs/real-world/json-server) 以及 [Fuse.js](/docs/real-world/fuse-js) 的搜索，用来测试我们自己的工具。[完整列表](/docs/real-world/overview)把慢的结果与快的结果并列展示。
+例如 Bun、fish shell、Vite 的打包器、Firefox 和 WhatsApp 的部分组件，以及 Cloudflare、Grab 和 PostHog 的一些服务。这里有 [21 个案例和它们的数据](/docs/migrate/rewritten-in-rust)。我们还移植了 [Prettier](/docs/real-world/prettier)、[json-server](/docs/real-world/json-server) 以及 [Fuse.js](/docs/real-world/fuse-js) 的搜索，用来测试我们自己的工具。[完整列表](/docs/real-world/overview)把慢的结果与快的结果并列展示。
 
 下一步：[从 Python 迁移](/docs/migrate/python-to-rust) · [从 TypeScript 迁移](/docs/migrate/typescript-to-rust) · [从 Go 迁移](/docs/migrate/go-to-rust) · [快速开始](/docs/introduction/quick-start)

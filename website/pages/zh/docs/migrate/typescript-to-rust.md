@@ -55,7 +55,7 @@ rust-anything bench rust/search-rs --explain
 | `undefined` 和缺失的键都与 `null` 不同 | 三者都是同一个 `None` |
 | `trim()` 使用 JavaScript 的空白字符列表 | Rust 的列表略有不同 |
 
-生成的 crate 自带用于数字输出、舍入、排序和 UTF-16 位置的辅助函数。
+生成的 crate 自带用于数字输出、舍入、排序和 UTF-16 位置的辅助函数。更多例子，见 [40 处差异](/docs/migrate/what-breaks)。
 
 ## 实测结果，包括慢的
 

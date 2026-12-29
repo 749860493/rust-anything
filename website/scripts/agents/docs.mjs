@@ -4,7 +4,7 @@ import { catalog } from "./commerce.mjs";
 import { readFileSync, writeFileSync, mkdirSync, readdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { build, tool, string } from "./build.mjs";
-import { expandIncludes, localizeDocs } from "../md-include.mjs";
+import { expandIncludes, localizeDocs, pageBody } from "../md-include.mjs";
 
 const origin = "https://rustanything.ai";
 const root = "dist/client";
@@ -26,7 +26,7 @@ for (const locale of locales) {
   )) {
     const src = read("pages/" + locale + href.slice(prefix.length) + ".md");
     const body = localizeDocs(
-      expandIncludes(src.replace(/^---\n[\s\S]*?\n---\n?/, "")),
+      expandIncludes(pageBody(src)),
       locale,
     )
       .replace(/<!--[\s\S]*?-->/g, "")

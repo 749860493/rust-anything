@@ -55,7 +55,7 @@ rust-anything bench rust/search-rs --explain
 | `undefined` and a missing key differ from `null` | One `None` for all three |
 | `trim()` uses the JavaScript whitespace list | Rust's list is slightly different |
 
-The generated crate includes helpers for number printing, rounding, sorting and UTF-16 positions.
+The generated crate includes helpers for number printing, rounding, sorting and UTF-16 positions. More examples: [40 differences](/docs/migrate/what-breaks).
 
 ## Real results, slow ones included
 
