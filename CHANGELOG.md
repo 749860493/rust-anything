@@ -18,6 +18,8 @@
 
 - `js-compat` now expands `$&` to the match passed to `jsre::get_substitution`. It used to copy text from the input even when a custom `exec` returned a different match.
 
+- TypeScript and JavaScript ports that change an argument in place now update nested regular expressions in the caller's objects, arrays and map values. The wrapper used to keep the old pattern even when the source or flags changed.
+
 ## 6.5.0 (2026-12-29)
 
 - **Security:** `app capture --save-cases` skips a request or response that holds a private key block (`-----BEGIN ... PRIVATE KEY-----`, also inside JSON or a form) or a known access key format, even when no field name gives it away. Such a key used to be saved in the local case files as plain text. Reported by @rjaysolamo.
