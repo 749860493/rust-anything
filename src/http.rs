@@ -2243,13 +2243,16 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
         if query.contains(|c: char| c.is_ascii_whitespace() || c.is_ascii_control()) {
             return None;
         }
-        let separator = match path.split_once('?') {
-            _ if query.is_empty() => "",
-            None => "?",
-            Some((_, "")) => "",
-            Some(_) => "&",
-        };
-        path = format!("{path}{separator}{query}");
+        // curl appends even an empty field to a nonempty query, reusing a final '&'.
+        match path.split_once('?') {
+            None if !query.is_empty() => path.push('?'),
+            Some((_, "")) if query.is_empty() => {
+                path.pop();
+            }
+            Some((_, old)) if !old.is_empty() && !old.ends_with('&') => path.push('&'),
+            _ => {}
+        }
+        path.push_str(&query);
         data.clear();
     }
     if host.contains('@') {
@@ -4362,16 +4365,18 @@ binary = true
             assert_eq!(req.body.as_deref(), Some(sent), "{args}");
         }
         assert!(request("--data-urlencode q@gone.txt").is_none());
-        for (args, path) in [
-            (
-                "-G --data-urlencode q@bytes.bin",
-                "/x?q=a+%FF%00%26%2B%0D%0A",
-            ),
-            ("-G --data-urlencode q@empty.bin", "/x"),
-            ("-G --data-urlencode q=", "/x?q="),
+        for (field, url, path) in [
+            ("q@bytes.bin", "/x", "/x?q=a+%FF%00%26%2B%0D%0A"),
+            ("q@empty.bin", "/x", "/x"),
+            ("q@empty.bin", "/x?a=1", "/x?a=1&"),
+            ("q@empty.bin", "/x?", "/x"),
+            ("q@empty.bin", "/x?a=1&", "/x?a=1&"),
+            ("q=", "/x", "/x?q="),
+            ("q=", "/x?a=1&", "/x?a=1&q="),
         ] {
-            let req = request(args).unwrap_or_else(|| panic!("skipped {args}"));
-            assert_eq!(req.path, path, "{args}");
+            let line = format!("curl -G --data-urlencode {field} 'http://localhost{url}'");
+            let req = parse_curl(&line, &root, &root).unwrap_or_else(|| panic!("skipped {line}"));
+            assert_eq!(req.path, path, "{line}");
             assert!(req.body.is_none());
         }
         std::fs::remove_dir_all(&root).unwrap();
@@ -4391,6 +4396,9 @@ binary = true
             ("-G -d a=1 -d b=2 http://localhost/x", "GET", "/x?a=1&b=2"),
             ("--get http://localhost/x?z=0 -d a=1", "GET", "/x?z=0&a=1"),
             ("-G -d a=1 'http://localhost/x?'", "GET", "/x?a=1"),
+            ("-G -d '' 'http://localhost/x?z=0'", "GET", "/x?z=0&"),
+            ("-G -d a=1 'http://localhost/x?z=0&'", "GET", "/x?z=0&a=1"),
+            ("-G 'http://localhost/x?'", "GET", "/x?"),
             ("-G -d a=1 'http://localhost/x#top'", "GET", "/x?a=1"),
             ("-X POST -G -d a=1 http://localhost/x", "POST", "/x?a=1"),
             ("-G http://localhost/x", "GET", "/x"),

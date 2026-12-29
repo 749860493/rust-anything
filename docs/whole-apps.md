@@ -333,7 +333,9 @@ rust-anything app lift .
   a case of its own.
   Both `--data-urlencode name@file` and `--data-urlencode @file` encode the file byte by byte,
   so it need not be UTF-8. With `-G`, the encoded data goes in the query. An empty file adds no
-  data, while `--data-urlencode name=` sends `name=`.
+  data, while `--data-urlencode name=` sends `name=`. With an existing query, curl appends
+  even an empty field. For example, `-G --data-urlencode q@empty.bin` turns `/x?a=1` into
+  `/x?a=1&` and leaves `/x?a=1&` unchanged.
 - A server that keeps state in files gets a fresh copy for every start: `--fresh db.json` (a file
   or folder, repeatable) is snapshotted into `http/files/` and copied into a new working
   directory each time the original, the front door or a build starts. **Files a server writes are
