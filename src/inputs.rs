@@ -22,6 +22,8 @@ const BASES: usize = 3;
 pub struct CompleteDomain {
     pub function: String,
     pub calls: usize,
+    #[serde(skip)]
+    module: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -130,6 +132,7 @@ pub(crate) fn added(w: &Wanted) -> Result<Added> {
             let domain = CompleteDomain {
                 function: f.name.clone(),
                 calls: calls.len(),
+                module: module.clone(),
             };
             let ids = calls.into_iter().map(|args| push(args, DOMAIN)).collect();
             out.boundary.domains.push(domain.clone());
@@ -232,9 +235,18 @@ impl Added {
     }
 
     pub(crate) fn leave_out(&mut self, domain: &CompleteDomain) {
-        self.cases.retain(|c| c["fn"] != domain.function.as_str());
-        self.domains.retain(|(d, _)| d != domain);
-        self.boundary.domains.retain(|d| d != domain);
+        let Some(at) = self.domains.iter().position(|(d, _)| d == domain) else {
+            return;
+        };
+        self.domains.remove(at);
+        self.cases.retain(|case| {
+            !(case["module"].as_str() == Some(domain.module.as_str())
+                && case["fn"].as_str() == Some(domain.function.as_str())
+                && case[crate::recording::FROM]["source"].as_str() == Some(DOMAIN))
+        });
+        if let Some(at) = self.boundary.domains.iter().position(|d| d == domain) {
+            self.boundary.domains.remove(at);
+        }
         self.boundary.notes.push(format!(
             "the {} of the declared domain of `{}` were not all run: the original is too slow \
              for that",
@@ -640,6 +652,7 @@ mod tests {
         let domain = CompleteDomain {
             function: "domain_fn".into(),
             calls: 2,
+            module: String::new(),
         };
         let mut added = Added {
             cases: vec![secret_case, boundary_secret_case, safe_case.clone()],
@@ -691,6 +704,7 @@ mod tests {
                 CompleteDomain {
                     function: secret.into(),
                     calls: 2,
+                    module: String::new(),
                 },
                 HashSet::from([name_secret_id.clone(), other_name_secret_id.clone()]),
             )],
@@ -732,6 +746,7 @@ mod tests {
         let shared_domain = CompleteDomain {
             function: "shared_fn".into(),
             calls: 1,
+            module: String::new(),
         };
         let mut same_name = Added {
             cases: vec![shared_a, shared_b.clone()],
@@ -762,5 +777,38 @@ mod tests {
         };
         retain_non_secret_cases(&mut ordered, &environment, Lang::Ts);
         assert_eq!(ordered.boundary.notes.len(), 1);
+    }
+    #[test]
+    fn leaving_out_one_domain_does_not_drop_another_export_with_the_same_name() {
+        let case = |module: &str| {
+            json!({
+                "fn": "f",
+                "module": module,
+                "args": [1],
+                "from": { "source": DOMAIN }
+            })
+        };
+        let domain = |module: &str| CompleteDomain {
+            function: "f".into(),
+            calls: 1,
+            module: module.into(),
+        };
+        let a = domain("a.ts");
+        let b = domain("b.ts");
+        let mut added = Added {
+            cases: vec![case("a.ts"), case("b.ts")],
+            boundary: Boundary {
+                domains: vec![a.clone(), b.clone()],
+                ..Boundary::default()
+            },
+            domains: vec![(a.clone(), HashSet::new()), (b.clone(), HashSet::new())],
+            incomplete_domain_ids: HashSet::new(),
+        };
+        added.leave_out(&a);
+        assert_eq!(added.cases.len(), 1);
+        assert_eq!(added.cases[0]["module"], "b.ts");
+        assert_eq!(added.domains.len(), 1);
+        assert_eq!(added.domains[0].0.module, "b.ts");
+        assert_eq!(added.boundary.domains.len(), 1);
     }
 }
