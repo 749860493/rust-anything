@@ -104,7 +104,15 @@ pub fn big_to_f64(n: &BigInt) -> f64 {
 /// `BigInt(s)` (`StringToBigInt`); a string that is not an integer literal throws V8's
 /// `SyntaxError`.
 pub fn string_to_bigint(s: &[u16]) -> JsResult<BigInt> {
-    let fail = || JsError::syntax(format!("Cannot convert {} to a BigInt", jstr::lossy(s)));
+    let fail = || {
+        // V8 quotes at most 1000 UTF-16 code units of the original, untrimmed input.
+        let (shown, rest) = s.split_at(s.len().min(1000));
+        let suffix = if rest.is_empty() { "" } else { "…" };
+        JsError::syntax(format!(
+            "Cannot convert {}{suffix} to a BigInt",
+            jstr::lossy(shown)
+        ))
+    };
     let t = jstr::trim(s);
     if t.is_empty() {
         return Ok(BigInt::zero());
@@ -255,6 +263,17 @@ mod tests {
         assert_eq!(num("0x1F"), 31.0);
         assert!(num("-0x1F").is_nan());
         assert!(num("1_000").is_nan());
+    }
+
+    #[test]
+    fn bigint_error_counts_utf16_units_before_lossy_conversion() {
+        // The cutoff splits the surrogate pair. A Rust error string renders its first half as U+FFFD.
+        let prefix = " ".repeat(999);
+        let input = jstr::u(&format!("{prefix}😀"));
+        assert_eq!(
+            string_to_bigint(&input).unwrap_err(),
+            JsError::syntax(format!("Cannot convert {prefix}\u{fffd}… to a BigInt"))
+        );
     }
 
     #[test]
