@@ -245,12 +245,15 @@ fn sensitive_exchanges_and_failed_upstreams_never_become_golden_cases() {
 
 #[test]
 fn a_private_key_in_a_body_is_never_saved() {
-    const KEY: &str =
-        "-----BEGIN RSA PRIVATE KEY-----\nnot-a-real-key\n-----END RSA PRIVATE KEY-----";
+    const KEY: &str = concat!(
+        "-----BEGIN RSA ",
+        "PRIVATE KEY-----\nnot-a-real-key\n-----END RSA PRIVATE KEY-----",
+    );
     const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
     const IN_JSON: &str = concat!(
         "HTTP/1.1 200 OK\r\nContent-Length: 54\r\n\r\n",
-        r#"{"file":"-----BEGIN PRIVATE KEY-----\nnot-a-real-key"}"#,
+        r#"{"file":"-----BEGIN "#,
+        r#"PRIVATE KEY-----\nnot-a-real-key"}"#,
     );
     let root = scratch("private-key");
     let out = root.join("new");

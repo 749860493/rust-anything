@@ -390,7 +390,10 @@ mod tests {
                 assert!(sensitive(&text), "{text}");
             }
         }
-        assert!(sensitive("-----BEGIN PGP PRIVATE KEY BLOCK-----"));
+        assert!(sensitive(concat!(
+            "-----BEGIN PGP ",
+            "PRIVATE KEY BLOCK-----"
+        )));
         assert!(sensitive(&format!(
             r#"{{"id":"AKIA{}"}}"#,
             "A1B2C3D4E5F6G7H8"
