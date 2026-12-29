@@ -40,7 +40,7 @@ fn run(cmd: &mut Command, what: &str) -> Result<()> {
 
 /// A class `shadow` wrote. The name is checked too: a replacement class (`<Class>.java`) repeats
 /// the original's generic types, comments included, so its text alone proves nothing.
-fn is_shadow(path: &Path) -> bool {
+pub(crate) fn is_shadow(path: &Path) -> bool {
     path.to_string_lossy().ends_with("Shadow.java")
         && std::fs::read_to_string(path).is_ok_and(|s| s.contains(crate::codegen_java::SHADOW_MARK))
 }
