@@ -1620,6 +1620,9 @@ fn well_known(number: &str) -> bool {
 struct Recorded {
     strings: HashSet<String>,
     numbers: HashSet<u64>,
+    // Share the import walk between literals and included data, without changing the
+    // sources that can justify starting a process or reading its arguments.
+    python_imports: Vec<String>,
 }
 
 impl Recorded {
@@ -1765,6 +1768,10 @@ impl Recorded {
     /// as its text and as its number, so a recorded string that spells a recorded number counts
     /// as that number, once.
     fn values_in(&self, text: &str, original_text: &str) -> usize {
+        let spelled = |value: &str| {
+            spelled_in(original_text, value)
+                || self.python_imports.iter().any(|s| spelled_in(s, value))
+        };
         let mut numbers = HashSet::new();
         if let Ok(re) = regex::Regex::new(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?") {
             for n in re.find_iter(text).map(|m| m.as_str()) {
@@ -1775,9 +1782,7 @@ impl Recorded {
                     continue;
                 };
                 let bits = (v + 0.0).to_bits();
-                if self.numbers.contains(&bits)
-                    && !spelled_in(original_text, n.strip_prefix('-').unwrap_or(n))
-                {
+                if self.numbers.contains(&bits) && !spelled(n.strip_prefix('-').unwrap_or(n)) {
                     numbers.insert(bits);
                 }
             }
@@ -1787,12 +1792,12 @@ impl Recorded {
             match s.parse::<f64>().ok().filter(|f| f.is_finite()) {
                 Some(f) if self.numbers.contains(&(f + 0.0).to_bits()) => {
                     // check the recorded string spelling, not a re-rendered float that might appear elsewhere.
-                    if !spelled_in(original_text, s) {
+                    if !spelled(s) {
                         numbers.insert((f + 0.0).to_bits());
                     }
                 }
                 _ => {
-                    if !spelled_in(original_text, s) {
+                    if !spelled(s) {
                         strings += 1;
                     }
                 }
@@ -1808,7 +1813,7 @@ thread_local! {
     pub(crate) static RECORDED_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn recorded_values(crate_dir: &Path) -> Option<Recorded> {
+fn recorded_values(crate_dir: &Path, manifest: &Manifest) -> Option<Recorded> {
     #[cfg(test)]
     RECORDED_PARSES.with(|c| c.set(c.get() + 1));
     let text = std::fs::read_to_string(crate_dir.join(CASES)).ok()?;
@@ -1825,6 +1830,15 @@ fn recorded_values(crate_dir: &Path) -> Option<Recorded> {
                 recorded.add(value);
             }
         }
+    }
+    if manifest.language == crate::lang::Lang::Python {
+        let files = source_files(manifest);
+        let known: HashSet<_> = files.iter().cloned().collect();
+        recorded.python_imports = harness::imported_closure(manifest, files)
+            .into_iter()
+            .filter(|file| !known.contains(file))
+            .filter_map(|file| std::fs::read_to_string(file).ok())
+            .collect();
     }
     Some(recorded)
 }
@@ -2008,7 +2022,7 @@ fn recording_reads(scan: &Scan, name: &str) -> Vec<String> {
 /// crate and of its path dependencies is read, also the hidden and ignored ones, and everything
 /// but the `#[cfg(test)]` items. In a proved path dependency only a read of the recording counts.
 pub fn literals_check(crate_dir: &Path, manifest: &Manifest) -> Option<Check> {
-    let recorded = recorded_values(crate_dir)?;
+    let recorded = recorded_values(crate_dir, manifest)?;
     literals_check_with(crate_dir, manifest, &recorded)
 }
 
@@ -2022,9 +2036,14 @@ fn literals_check_with(
         .iter()
         .filter_map(|p| std::fs::read_to_string(p).ok())
         .collect();
-    let original = original_sources.join("\n");
-    let original_numbers: HashSet<NumberValue> = original_sources
+    let sources: Vec<_> = original_sources
         .iter()
+        .chain(&recorded.python_imports)
+        .map(String::as_str)
+        .collect();
+    let original = sources.join("\n");
+    let original_numbers: HashSet<NumberValue> = sources
+        .into_iter()
         .map(|text| crate::lang::effects::blank(manifest.language, text))
         .flat_map(|text| numbers_in_blanked(manifest.language, &text))
         .filter_map(|number| number_value(&number))
@@ -3279,7 +3298,7 @@ fn static_checks(
 ) {
     let _source_scope = source_files_scope();
     checks.extend(timed_if(|| size_check(crate_dir, manifest, notes)));
-    let recorded = recorded_values(crate_dir);
+    let recorded = recorded_values(crate_dir, manifest);
     if let Some(recorded) = recorded.as_ref() {
         checks.extend(timed_if(|| {
             literals_check_with(crate_dir, manifest, recorded)
@@ -3603,7 +3622,7 @@ pub fn enable_preflight(crate_dir: &Path, manifest: &Manifest, whole: bool) -> P
             crate::app::cli_path(crate_dir)
         ));
     }
-    let recorded = recorded_values(crate_dir);
+    let recorded = recorded_values(crate_dir, manifest);
     for check in [
         recorded
             .as_ref()
@@ -7455,7 +7474,11 @@ fn proved_dependency_cargo_findings(crate_dir: &Path) -> Vec<String> {
 /// original unit; none of them may include the original's source. In test code the same things
 /// only warn.
 pub fn runtime_check(crate_dir: &Path, manifest: &Manifest) -> Check {
-    runtime_check_with(crate_dir, manifest, recorded_values(crate_dir).as_ref())
+    runtime_check_with(
+        crate_dir,
+        manifest,
+        recorded_values(crate_dir, manifest).as_ref(),
+    )
 }
 
 /// [`runtime_check`] with the recording's values already parsed.
@@ -12252,6 +12275,55 @@ mod guard_tests {
         assert!(!literals.passed && literals.detail.contains("core/lib/src/lib.rs"));
         assert!(!runtime.passed && runtime.detail.contains("holds 3 recorded values"));
         assert!(!spawns.passed && spawns.detail.contains("core/lib/src/lib.rs"));
+        std::fs::remove_dir_all(repo).unwrap();
+    }
+
+    #[test]
+    fn python_imported_values_in_a_path_dependency() {
+        let (repo, krate, _, mut m) = dependency_that_needs_proof("guard-dep-python-imports");
+        m.language = crate::lang::Lang::Python;
+        m.kind = crate::bridge::Kind::Pyo3;
+        m.unit = "app/builder.py".into();
+        m.exports[0].file = m.unit.clone();
+        let app = repo.join("app");
+        std::fs::create_dir(&app).unwrap();
+        std::fs::write(app.join("__init__.py"), "").unwrap();
+        std::fs::write(
+            app.join("builder.py"),
+            "from .rules import values\ndef f(i): return values[i]\n",
+        )
+        .unwrap();
+        std::fs::write(app.join("rules.py"), "from .tables import values\n").unwrap();
+        std::fs::write(
+            app.join("tables.py"),
+            "import sys\nvalues = ['hello world one', 'hello world two', 'hello world three']\n\
+             if __name__ == '__main__': print(sys.argv)\n",
+        )
+        .unwrap();
+
+        let literals = literals_check(&krate, &m).unwrap();
+        let runtime = runtime_check(&krate, &m);
+        assert!(literals.passed, "{literals:?}");
+        assert!(runtime.passed, "{runtime:?}");
+
+        // Reading a table does not justify reading the replay process's arguments.
+        std::fs::write(
+            krate.join("src/extra.rs"),
+            "fn args() { std::env::args(); }\n",
+        )
+        .unwrap();
+        let runtime = runtime_check(&krate, &m);
+        assert!(
+            !runtime.passed && runtime.detail.contains("reads the arguments"),
+            "{runtime:?}"
+        );
+
+        // The table still exists, but the original no longer imports it.
+        std::fs::write(app.join("rules.py"), "values = []\n").unwrap();
+        let literals = literals_check(&krate, &m).unwrap();
+        let runtime = runtime_check(&krate, &m);
+        assert!(!literals.passed && literals.detail.contains("core/lib/src/lib.rs"));
+        assert!(!runtime.passed && runtime.detail.contains("holds 3 recorded values"));
         std::fs::remove_dir_all(repo).unwrap();
     }
 

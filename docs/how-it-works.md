@@ -683,8 +683,10 @@ checks for each of these.
 - **`literals`**: string literals of 8 or more characters and numbers with 5 or more significant
   digits in the port's own files and its path dependencies' (not the bindings, not its
   `#[cfg(test)]` code) that equal a
-  recorded argument or result, while the original's source never spells them out. One or two are
-  named and pass; three or more fail, and so does any mention of `cases.jsonl`,
+  recorded argument or result, while the original's source never spells them out. For Python,
+  `literals` and the `runtime` check on included data also look for those values in the local
+  modules that `record` finds through direct and indirect imports. One or two unexplained
+  values are named and pass. Three or more fail, and so does any mention of `cases.jsonl`,
   `known-diffs.jsonl` or `recorded-from.json`. Powers of two and ten and the float limits are
   never counted. A constant the original really takes from a library stays with a
   `// recorded-literal: <reason>` comment on its line; a marker needs a reason, excuses at most
