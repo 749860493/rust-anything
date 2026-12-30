@@ -8,6 +8,8 @@
 
 - `app record --http` no longer skips curl examples that group `-G` with other short flags, such as `curl -sG` or `curl -GsS`.
 
+- TS/JS: when a port replaces a nested `Uint8Array` with a `Buffer` of the same length or vice versa, `index.cjs` now gives the caller the new type. It used to overwrite the old array's bytes and keep its type.
+
 - Go: `bridge` names the exported methods, declared on an exported type name, that stay in Go, and explains how to expose them through top-level functions.
 
 - On Windows, `js-compat` now reads fixed offsets such as `TZ=GMT+05:30` as Node does. Local dates and times used to come out in UTC.
