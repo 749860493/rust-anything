@@ -1399,9 +1399,15 @@ pub(crate) fn redact_repo(text: &str, forms: &[String]) -> String {
             let before = rest[..at].chars().last().or_else(|| out.chars().last());
             let tail = &rest[at + form.len()..];
             out.push_str(&rest[..at]);
-            // Treat "app...done" as progress text, but keep sibling names like "app.backup".
-            let continues_name =
-                !tail.starts_with("...") && tail.trim_start_matches('.').starts_with(name_char);
+            // An ellipsis can introduce progress text ("app...done"). A separator
+            // after the same name still identifies a sibling ("app...backup/x").
+            let continues_name = if let Some(suffix) = tail.strip_prefix("...") {
+                suffix
+                    .trim_start_matches(|c| name_char(c) || c == '.')
+                    .starts_with(['/', '\\'])
+            } else {
+                tail.trim_start_matches('.').starts_with(name_char)
+            };
             let whole = !before.is_some_and(|c| name_char(c) || matches!(c, '.' | '/' | '\\'))
                 && !continues_name;
             out.push_str(if whole { "[REPO]" } else { form });
@@ -8424,6 +8430,13 @@ mod tests {
         );
         assert_eq!(
             redact_repo(
+                "Scanning /work/app...done. See /work/app...backup/config.json",
+                &forms
+            ),
+            "Scanning [REPO]...done. See /work/app...backup/config.json"
+        );
+        assert_eq!(
+            redact_repo(
                 "at /work/app. See /work/app.log or /work/app.backup/x",
                 &forms
             ),
@@ -8434,6 +8447,8 @@ mod tests {
             "/work/app-old/x /srv/work/app/x"
         );
         let windows = printed_path_forms(vec![r"C:\work\app".to_string()]);
+        let siblings = r"C:\work\app...backup.old\x C:\\work\\app...backup\\x";
+        assert_eq!(redact_repo(siblings, &windows), siblings);
         assert_eq!(
             redact_repo(r#"{"path":"C:\\work\\app\\x"}"#, &windows),
             r#"{"path":"[REPO]\\x"}"#
