@@ -223,7 +223,11 @@ fn ts_stdout_is_one_utf8_stream_per_call() {
         "console.log(s)",
         r#"process.stdout.write('\uFEFF')
         process.stdout.write(Buffer.from([0xe2]))
+        let code = ''
+        try { process.stdout.write(Buffer.from([65]), 'bogus' as BufferEncoding) }
+        catch (error) { code = (error as NodeJS.ErrnoException).code ?? '' }
         process.stdout.write(Uint8Array.of(0x82, 0xac))
+        process.stdout.write(code)
         process.stdout.write('61', 'hex')
         process.stdout.write(new DataView(Uint8Array.of(0, 66, 0).buffer, 1, 1))
         process.stdout.write(Buffer.from([0xe2]))"#,
@@ -236,7 +240,7 @@ fn ts_stdout_is_one_utf8_stream_per_call() {
         Lang::Ts,
     );
     let cases = record(&p, TS_INPUTS);
-    let expected = "\u{feff}€aB\u{fffd}";
+    let expected = "\u{feff}€ERR_UNKNOWN_ENCODINGaB\u{fffd}";
     let port = TS_FAITHFUL.replace("s + '\\n'", &format!("'{expected}'"));
     ts_stand_in(&p.crate_dir, &port);
     let (printed, report) = shadow_run(&p, "shadow");

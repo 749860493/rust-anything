@@ -6765,6 +6765,11 @@ const captureStdout = () => {
   let text = ''
   let decoder
   stream.write = function (chunk, encoding, callback) {
+    // Node validates the encoding even for byte chunks. Let Buffer raise
+    // ERR_UNKNOWN_ENCODING before any rejected bytes reach the decoder.
+    if (typeof encoding === 'string' && encoding !== 'buffer' && !Buffer.isEncoding(encoding)) {
+      Buffer.from('', encoding)
+    }
     // One character can span writes. Keep a leading BOM as part of the output.
     decoder ??= new TextDecoder('utf-8', { ignoreBOM: true })
     const bytes = ArrayBuffer.isView(chunk) ? chunk : Buffer.from(chunk, typeof encoding === 'string' ? encoding : 'utf8')
