@@ -3045,6 +3045,66 @@ func copyValue(dst, src reflect.Value) {
 }
 "#;
 
+const SHADOW_EQUAL_GO: &str = r#"
+// Compare the same float values as the recording, including inside results
+// and changed arguments. DeepEqual treats NaN as unequal and both zeros as equal.
+func shadowEqual(a, b reflect.Value) bool {
+	if !a.IsValid() || !b.IsValid() {
+		return a.IsValid() == b.IsValid()
+	}
+	if a.Type() != b.Type() {
+		return false
+	}
+	switch a.Kind() {
+	case reflect.Interface:
+		return shadowEqual(a.Elem(), b.Elem())
+	case reflect.Float32, reflect.Float64:
+		x, y := a.Float(), b.Float()
+		return math.Float64bits(x) == math.Float64bits(y) || (math.IsNaN(x) && math.IsNaN(y))
+	case reflect.Slice:
+		if a.IsNil() != b.IsNil() {
+			return false
+		}
+		fallthrough
+	case reflect.Array:
+		if a.Len() != b.Len() {
+			return false
+		}
+		// Keep DeepEqual's fast path for slices of bytes and other
+		// scalars that cannot contain floats.
+		switch a.Type().Elem().Kind() {
+		case reflect.Float32, reflect.Float64, reflect.Interface, reflect.Slice, reflect.Array, reflect.Map, reflect.Struct:
+		default:
+			return reflect.DeepEqual(a.Interface(), b.Interface())
+		}
+		for i := 0; i < a.Len(); i++ {
+			if !shadowEqual(a.Index(i), b.Index(i)) {
+				return false
+			}
+		}
+	case reflect.Map:
+		if a.IsNil() != b.IsNil() || a.Len() != b.Len() {
+			return false
+		}
+		for it := a.MapRange(); it.Next(); {
+			if !shadowEqual(it.Value(), b.MapIndex(it.Key())) {
+				return false
+			}
+		}
+	case reflect.Struct:
+		for i := 0; i < a.NumField(); i++ {
+			if a.Field(i).CanInterface() && !shadowEqual(a.Field(i), b.Field(i)) {
+				return false
+			}
+		}
+	default:
+		// The remaining bridge types are comparable scalars.
+		return a.Equal(b)
+	}
+	return true
+}
+"#;
+
 /// A shadow package with the original's API: each call runs the original and the Rust port
 /// (through the wrapper), returns the original's results and logs mismatches.
 /// `RUST_ANYTHING_MODE=old` runs the original only, `new` the port only.
@@ -3108,12 +3168,12 @@ pub fn shadow(m: &Manifest, original: &str) -> String {
         "// Package {pkg} runs the Go original and the Rust port of `{unit}` side by side. Generated\n\
          // by rust-anything: import it in place of {original}. RUST_ANYTHING_MODE=old|shadow|new.\n\
          package {pkg}\n\n\
-         import (\n{extra_imports}\t\"log\"\n\t\"os\"\n\t\"reflect\"\n\t\"sync/atomic\"\n\n\
+         import (\n{extra_imports}\t\"log\"\n\t\"math\"\n\t\"os\"\n\t\"reflect\"\n\t\"sync/atomic\"\n\n\
          \torig \"{original}\"\n\tport \"{wrapper}\"\n)\n\n\
          var mode = func() string {{\n\tif m := os.Getenv(\"RUST_ANYTHING_MODE\"); m != \"\" {{\n\t\treturn m\n\t}}\n\treturn \"shadow\"\n}}()\n\n\
          // {calls} and {mismatches} count shadowed calls.\nvar {calls}, {mismatches} atomic.Int64\n\n\
-         {SHADOW_CONVERT_GO}\n{COPY_BACK_GO}\n\
-         func compare(name string, expected, actual []any) {{\n\t{calls}.Add(1)\n\tif !reflect.DeepEqual(expected, actual) {{\n\
+         {SHADOW_CONVERT_GO}\n{COPY_BACK_GO}\n{SHADOW_EQUAL_GO}\n\
+         func compare(name string, expected, actual []any) {{\n\t{calls}.Add(1)\n\tif !shadowEqual(reflect.ValueOf(expected), reflect.ValueOf(actual)) {{\n\
          \t\tif {mismatches}.Add(1) <= 10 {{\n\t\t\tlog.Printf(\"[rust-anything] mismatch in %s: expected %v, got %v\", name, expected, actual)\n\t\t}}\n\t}}\n}}\n",
         pkg = package_name(m),
         unit = m.unit,
@@ -3992,6 +4052,10 @@ func Lookup(id int) (string, error) {
             "package store\nimport \"errors\"\nvar ErrOtherOS = errors.New(\"other\")\n",
         )
         .unwrap();
+        store_manifest(dir, src)
+    }
+
+    fn store_manifest(dir: &std::path::Path, src: &str) -> Manifest {
         let exports = crate::lang::go::exports("store/store.go", src);
         Manifest {
             schema: String::new(),
@@ -4067,8 +4131,11 @@ func Lookup(id int) (string, error) {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn shadow_distinguishes_sentinels_with_the_same_text() {
+    fn test_store_shadow(
+        make_manifest: impl FnOnce(&std::path::Path) -> Manifest,
+        port: &str,
+        tests: &str,
+    ) {
         if std::process::Command::new("go")
             .arg("version")
             .output()
@@ -4076,8 +4143,8 @@ func Lookup(id int) (string, error) {
         {
             return;
         }
-        let dir = crate::app::temp_dir("go-shadow-sentinels").unwrap();
-        let manifest = sentinel_manifest(&dir);
+        let dir = crate::app::temp_dir("go-shadow-store").unwrap();
+        let manifest = make_manifest(&dir);
         let module = crate::harness_go::wrapper_module(&manifest);
         std::fs::write(dir.join("go.mod"), format!("module {module}\n\ngo 1.22\n")).unwrap();
         std::fs::create_dir(dir.join("shadow")).unwrap();
@@ -4086,9 +4153,99 @@ func Lookup(id int) (string, error) {
             shadow(&manifest, &format!("{module}/store")),
         )
         .unwrap();
-        // Stand in for the wrapper with its own sentinel values.
-        std::fs::write(
-            dir.join("port.go"),
+        std::fs::write(dir.join("port.go"), port).unwrap();
+        std::fs::write(dir.join("shadow/shadow_test.go"), tests).unwrap();
+        let output = std::process::Command::new("go")
+            .current_dir(&dir)
+            .args(["test", "./shadow"])
+            .env("GOWORK", "off")
+            .env("RUST_ANYTHING_MODE", "shadow")
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+
+    #[test]
+    fn shadow_compares_nan_and_signed_zero_like_recordings() {
+        let src = r#"package store
+type Reading struct { Values map[string][]float32 }
+func Sample(x float64) float64 { return x }
+func Batch(x float32) Reading { return Reading{map[string][]float32{"x": {x}}} }
+func Fill(dst []float64, x float64) { dst[0] = x }
+"#;
+        test_store_shadow(
+            |dir| {
+                std::fs::create_dir(dir.join("store")).unwrap();
+                std::fs::write(dir.join("store/store.go"), src).unwrap();
+                store_manifest(dir, src)
+            },
+            r#"package store
+import "math"
+var RustAnythingStdout any
+type Reading struct { Values map[string][]float32 }
+func Sample(x float64) float64 { return math.Abs(x) }
+func Batch(x float32) Reading { return Reading{map[string][]float32{"x": {float32(Sample(float64(x)))}}} }
+func Fill(dst []float64, x float64) { dst[0] = Sample(x) }
+"#,
+            r#"package store
+import "math"
+import "testing"
+
+func TestFloats(t *testing.T) {
+	values := []float64{
+		math.NaN(), math.Float64frombits(0xfff8000000000002),
+		math.Copysign(0, -1), 0, math.Inf(1), math.Inf(-1), 1, -1,
+	}
+	for _, x := range values {
+		want := math.Signbit(x) && !math.IsNaN(x)
+		for name, call := range map[string]func(){
+			"Sample": func() { Sample(x) },
+			"Batch":  func() { Batch(float32(x)) },
+			"Fill":   func() { Fill([]float64{1}, x) },
+		} {
+			calls, before := Calls.Load(), Mismatches.Load()
+			call()
+			if Calls.Load() != calls+1 {
+				t.Fatalf("%s(%v) did not make exactly one comparison", name, x)
+			}
+			if (Mismatches.Load() != before) != want {
+				t.Errorf("%s(%v): expected mismatch=%v", name, x, want)
+			}
+		}
+	}
+}
+
+func TestDistinctValues(t *testing.T) {
+	for _, pair := range [][2]any{
+		{math.NaN(), 1.0},
+		{[1]float64{math.Copysign(0, -1)}, [1]float64{0}},
+		{[]int{1, 2}, []int{1, 3}},
+		{[]byte(nil), []byte{}},
+		{[]float64(nil), []float64{}},
+		{map[string]float64(nil), map[string]float64{}},
+		{map[string]float64{"x": 0}, map[string]float64{"y": 0}},
+	} {
+		before := Mismatches.Load()
+		compare("distinct", []any{pair[0]}, []any{pair[1]})
+		if Mismatches.Load() != before+1 {
+			t.Errorf("missed mismatch for %#v", pair)
+		}
+	}
+}
+"#,
+        );
+    }
+
+    #[test]
+    fn shadow_distinguishes_sentinels_with_the_same_text() {
+        test_store_shadow(
+            sentinel_manifest,
             r#"package store
 
 import "errors"
@@ -4113,10 +4270,6 @@ func Lookup(id int) (string, error) {
 	}
 }
 "#,
-        )
-        .unwrap();
-        std::fs::write(
-            dir.join("shadow/shadow_test.go"),
             r#"package store
 
 import "errors"
@@ -4138,21 +4291,6 @@ func TestLookup(t *testing.T) {
 	}
 }
 "#,
-        )
-        .unwrap();
-        let output = std::process::Command::new("go")
-            .current_dir(&dir)
-            .args(["test", "./shadow"])
-            .env("GOWORK", "off")
-            .env("RUST_ANYTHING_MODE", "shadow")
-            .output()
-            .unwrap();
-        let _ = std::fs::remove_dir_all(dir);
-        assert!(
-            output.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr),
         );
     }
 

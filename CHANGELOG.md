@@ -27,6 +27,8 @@
 
 - Go: `shadow` now reports a mismatch when the port returns a different sentinel error with the same message. Regenerate the shadow package to pick up the check.
 
+- Go shadows used to report matching NaNs as different and miss a change from `-0` to `+0`. Regenerate the shadow package to compare these floats correctly in results and changed arguments.
+
 - Go wrappers and shadows keep exported sentinel error aliases even when an alias refers to another alias declared later or in another file. Callers using the older name could fail to compile. The shadow also avoids name collisions between sentinels and its counters.
 
 - Python: `bridge` preserves `/` in PyO3 signatures. The bindings used to accept positional-only arguments by keyword.
