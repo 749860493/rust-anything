@@ -3245,7 +3245,14 @@ fn error_message<'a>(lang: &str, err: &'a str) -> &'a str {
             if match lang {
                 "js" => matches!(
                     kind,
-                    "TypeError" | "RangeError" | "SyntaxError" | "ReferenceError" | "URIError" | "EvalError"
+                    "Error"
+                        | "TypeError"
+                        | "RangeError"
+                        | "SyntaxError"
+                        | "ReferenceError"
+                        | "URIError"
+                        | "EvalError"
+                        | "AggregateError"
                 ),
                 "java" => error_matches_typed(lang, err, kind.rsplit(['.', '$']).next().unwrap_or(kind)),
                 _ => error_matches_typed(lang, err, kind),
@@ -4633,6 +4640,8 @@ fn main() {{\n\
 \n\
     // The message a caller sees: after a prefix the glue turns into a class, else the whole text.\n\
     assert_eq!(error_message(\"js\", \"RangeError: too big\"), \"too big\");\n\
+    assert_eq!(error_message(\"js\", \"Error: too big\"), \"too big\");\n\
+    assert_eq!(error_message(\"js\", \"AggregateError: too big\"), \"too big\");\n\
     assert_eq!(error_message(\"js\", \"Custom: too big\"), \"Custom: too big\");\n\
     assert_eq!(error_message(\"python\", \"ValueError: neg\"), \"neg\");\n\
     assert_eq!(error_message(\"python\", \"pkg.errors.MyError: msg\"), \"msg\");\n\
