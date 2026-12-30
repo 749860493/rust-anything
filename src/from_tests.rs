@@ -813,7 +813,10 @@ __WRAPS__}
 /// A class instance is still captured as its own fields, as before.
 const JS_CAPTURE_ENC: &[(&str, &str)] = &[
     ("return { $function: v.name }", NOT_DATA),
-    ("'$function' in plain", "false"),
+    (
+        "includeResults && ['$function', '$symbol', '$cycle', '$error'].includes(keys[0])",
+        "false",
+    ),
     ("return { $symbol: String(v.description) }", NOT_DATA),
     ("return { $cycle: true }", NOT_DATA),
     ("return { $error: v.message }", NOT_DATA),

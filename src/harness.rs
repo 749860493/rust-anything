@@ -6785,13 +6785,15 @@ const enc = (v, stack = []) => {
   if (v instanceof RegExp) return { $regexp: { source: v.source, flags: v.flags } }
   if (v instanceof Error) return { $error: v.message }
   const plain = Object.fromEntries(Object.keys(v).map(k => [k, enc(v[k], next)]))
-  const isFunctionMarker = '$function' in plain && Object.keys(plain).length === 1
-  return looksLikeMarker(plain) || isFunctionMarker ? { $object: plain } : plain
+  return looksLikeMarker(plain, true) ? { $object: plain } : plain
 }
 const MARKERS = ['$undefined', '$num', '$bigint', '$utf16', '$map', '$set', '$date', '$regexp', '$bytes', '$buffer', '$typed', '$object']
-const looksLikeMarker = (v) => {
+// Only the encoder needs to reserve the markers for values that dec cannot rebuild.
+const looksLikeMarker = (v, includeResults = false) => {
   const keys = Object.keys(v)
-  return keys.length === 1 && MARKERS.includes(keys[0])
+  if (keys.length !== 1) return false
+  return MARKERS.includes(keys[0]) ||
+    (includeResults && ['$function', '$symbol', '$cycle', '$error'].includes(keys[0]))
 }
 const dec = (v) => {
   if (Array.isArray(v)) return v.map(dec)
@@ -6923,18 +6925,49 @@ const exported = (mod, name) => {
 "#;
 
 const SNAPSHOT_JS: &str = r#"
-const withoutAccessors = (v, stack = []) => {
+// Keep references intact in the copy. The regular encoder can then tell a cycle
+// from literal { $cycle: true } data, even with several ancestors in a Map or Set.
+const withoutAccessors = (v, copies = new Map()) => {
   if (v === null || typeof v !== 'object') return v
-  if (stack.includes(v)) return { $cycle: true }
-  const next = [...stack, v]
-  if (Array.isArray(v)) return v.map(x => withoutAccessors(x, next))
-  if (v instanceof Map) return new Map([...v].map(([k, x]) => [withoutAccessors(k, next), withoutAccessors(x, next)]))
-  if (v instanceof Set) return new Set([...v].map(x => withoutAccessors(x, next)))
+  if (copies.has(v)) return copies.get(v)
   if (ArrayBuffer.isView(v) || v instanceof Date || v instanceof RegExp || v instanceof Error) return v
-  return Object.fromEntries(Object.keys(v).map(k => {
-    const d = Object.getOwnPropertyDescriptor(v, k)
-    return [k, d && 'value' in d ? withoutAccessors(d.value, next) : { $accessor: true }]
-  }))
+  const out = v instanceof Map ? new Map()
+    : v instanceof Set ? new Set()
+    : Array.isArray(v) ? new Array(v.length) : {}
+  copies.set(v, out)
+  const copy = x => withoutAccessors(x, copies)
+  if (out instanceof Map) {
+    for (const [k, x] of v) out.set(copy(k), copy(x))
+  } else if (out instanceof Set) {
+    for (const x of v) out.add(copy(x))
+  } else {
+    const put = (owner, k) => {
+      const d = Object.getOwnPropertyDescriptor(owner, k)
+      const value = d && 'value' in d ? copy(d.value) : { $accessor: true }
+      Object.defineProperty(out, k, { value, enumerable: true, configurable: true })
+    }
+    if (Array.isArray(v)) {
+      // Array methods see inherited indices. Walk nearest first, looking only at
+      // present properties so copying a sparse array need not visit every hole.
+      let missing = out.length
+      for (let owner = v; owner !== null && missing > 0; owner = Object.getPrototypeOf(owner)) {
+        for (const k of Object.getOwnPropertyNames(owner)) {
+          if (/^(0|[1-9]\d*)$/.test(k) && +k < out.length && !Object.hasOwn(out, k)) {
+            put(owner, k)
+            missing--
+          }
+        }
+      }
+    } else {
+      for (const k of Object.keys(v)) put(v, k)
+    }
+  }
+  return out
+}
+const snapshot = (instance, ignore = []) => {
+  const fields = withoutAccessors(instance)
+  if (Object.getPrototypeOf(fields) === Object.prototype) for (const k of ignore) delete fields[k]
+  return enc(fields)
 }
 "#;
 
@@ -6972,9 +7005,7 @@ const callRecord = async (call) => {
 // A class scenario: construct, then call each method in turn; every step's result is recorded.
 const fieldsOf = (instance, ignore = []) => {
   try {
-    const fields = withoutAccessors(instance)
-    if (Object.getPrototypeOf(fields) === Object.prototype) for (const k of ignore) delete fields[k]
-    const text = JSON.stringify(enc(fields))
+    const text = JSON.stringify(snapshot(instance, ignore))
     return text.length <= 20000 ? JSON.parse(text) : { $sha256: createHash('sha256').update(text).digest('hex') }
   }
   catch {
@@ -8782,6 +8813,19 @@ assert(JSON.stringify(enc(new Array(1))) === '[{"$undefined":true}]', 'trailing 
 const plain = [{ $date: '2024-01-01T00:00:00.000Z' }, { $undefined: true }, { $bigint: '7' }, { $map: [['a', 1]] }, { $set: [1, 2] }, { $object: 1 }, { $function: 'status' }]
 assert(JSON.stringify(enc({ $function: 'f' })) !== JSON.stringify(enc(function f() {})), 'a function is not data')
 for (const v of plain) assert(JSON.stringify(round(v)) === JSON.stringify(v), 'plain ' + JSON.stringify(v))
+const cycle = {}
+cycle.self = cycle
+for (const [value, data] of [
+  [new Error('bad'), { $error: 'bad' }],
+  [Symbol('ready'), { $symbol: 'ready' }],
+  [cycle, { self: { $cycle: true } }],
+]) {
+  assert(same(enc(value), data), 'result marker changed ' + JSON.stringify(data))
+  assert(!same(enc(value), enc(data)), 'result mistaken for data ' + JSON.stringify(data))
+  assert(same(round(data), data), 'round trip ' + JSON.stringify(data))
+}
+const sibling = { $error: 'bad', code: 1 }
+assert(same(enc(sibling), sibling), 'a marker with a sibling is ordinary data')
 const wide = dec({ $date: '2024-01-01T00:00:00.000Z', tz: 'UTC' })
 assert(wide.tz === 'UTC' && typeof wide.$date === 'string', 'sibling keys are data')
 assert(round(new Date(0)) instanceof Date, 'dates still decode')
@@ -8821,9 +8865,42 @@ Object.defineProperty(o, 'count', { enumerable: true, get: () => ++reads })
 Object.assign(o, { nested: inner, list: [inner], map: new Map([['k', inner]]) })
 const held = { b: 2, c: { $accessor: true } }
 const want = { a: 1, count: { $accessor: true }, nested: held, list: [held], map: { $map: [['k', held]] } }
-const got = JSON.stringify(enc(withoutAccessors(o)))
+const got = JSON.stringify(snapshot(o))
 assert(got === JSON.stringify(want), got)
 assert(reads === 0, 'a getter ran')
+const self = {}
+self.link = self
+const literal = { link: { $cycle: true } }
+assert(same(snapshot(self), literal), 'snapshot lost its cycle')
+assert(!same(snapshot(self), snapshot(literal)), 'literal cycle marker in a snapshot')
+const root = { child: {} }
+const child = root.child
+child.refs = new Map([[root, 'first'], [child, 'second']])
+child.members = new Set([root, child])
+const saved = snapshot(root).child
+const cycle = { $cycle: true }
+assert(same(saved.refs, { $map: [[cycle, 'first'], [cycle, 'second']] }), 'lost an ancestor key')
+assert(same(saved.members, { $set: [cycle, cycle] }), 'lost an ancestor member')
+const shared = { n: 1 }
+const list = [shared, shared]
+list.push(list)
+Object.defineProperty(shared, '__proto__', { value: 'data', enumerable: true })
+const item = { n: 1, ['__proto__']: 'data' }
+assert(same(snapshot({ list, skip: 1 }, ['skip']), { list: [item, item, cycle] }), 'shared fields or array cycle')
+const array = []
+Object.defineProperty(array, '0', { value: 7 })
+Object.defineProperty(array, '1', { get: () => ++reads })
+assert(same(snapshot(array), [7, { $accessor: true }]) && reads === 0, 'array descriptors')
+const proto = Object.create(Array.prototype)
+Object.defineProperty(proto, '0', { value: 7 })
+Object.defineProperty(proto, '1', { get: () => ++reads })
+Object.defineProperty(proto, '2', { value: 9 })
+const inherited = new Array(4)
+inherited[2] = 3
+Object.setPrototypeOf(inherited, proto)
+const items = withoutAccessors(inherited)
+assert(items[0] === 7 && items[2] === 3 && !(3 in items), 'inherited indices and holes')
+assert(same(items[1], { $accessor: true }) && reads === 0, 'inherited array getter')
 assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
 "#
         );
