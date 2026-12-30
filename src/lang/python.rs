@@ -1332,19 +1332,45 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
             // Keep the existing monkeypatching diagnostic independent.
             if node.kind() == "assignment"
                 && let Some(left) = node.child_by_field_name("left")
+                && is_monkeypatch_target(left, source)
             {
-                let written = text(left, source);
-                if written.contains('.')
-                    && !written.starts_with("self.")
-                    && written.chars().next().is_some_and(char::is_uppercase)
-                {
-                    add(&mut facts, Risk::Monkeypatching, node);
-                }
+                add(&mut facts, Risk::Monkeypatching, node);
             }
         }
         _ => {}
     });
     facts
+}
+
+fn is_monkeypatch_target(node: Node, source: &str) -> bool {
+    let node = unwrap_parens(node);
+    match node.kind() {
+        "pattern_list" | "tuple_pattern" | "list_pattern" | "list_splat_pattern" | "list_splat" => {
+            named_children(node)
+                .into_iter()
+                .any(|c| is_monkeypatch_target(c, source))
+        }
+        "attribute" => {
+            let mut root = node;
+            while root.kind() == "attribute" {
+                let Some(obj) = root.child_by_field_name("object") else {
+                    return false;
+                };
+                root = unwrap_parens(obj);
+            }
+            if root.kind() == "list_splat"
+                && let Some(inner) = named_expr(root)
+            {
+                root = unwrap_parens(inner);
+            }
+            root.kind() == "identifier"
+                && text(root, source)
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_uppercase)
+        }
+        _ => false,
+    }
 }
 
 /// Direct module bindings initialized with mutable containers.
@@ -12446,6 +12472,45 @@ def nested_shadow() -> str:
             ("xs: list[int]", "def g(xs):\n        xs += [1]"),
         ] {
             assert!(mutates(signature, body).is_empty(), "{signature}: {body}");
+        }
+    }
+
+    #[test]
+    fn monkeypatching_matches_ast_attribute_targets() {
+        for src in [
+            "Foo.bar = 1\n",
+            "Foo.Bar.baz = 1\n",
+            "(Foo).bar = 1\n",
+            "(Foo.bar) = 1\n",
+            "a, Foo.bar = 1, 2\n",
+            "[a, Foo.bar] = [1, 2]\n",
+            "(a, Foo.bar) = (1, 2)\n",
+            "*Foo.bar, x = [1, 2]\n",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(
+                facts.risks.contains_key(&Risk::Monkeypatching),
+                "expected Risk::Monkeypatching for {src}"
+            );
+        }
+
+        for src in [
+            "self.x = 1\n",
+            "cls.x = 1\n",
+            "foo.Bar = 1\n",
+            "CACHE[\"a.b\"] = 1\n",
+            "Foo().bar = 1\n",
+            "ITEMS[0].bar = 1\n",
+            "A, obj.x = 1, 2\n",
+            "CONST = 1\n",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(
+                !facts.risks.contains_key(&Risk::Monkeypatching),
+                "unexpected Risk::Monkeypatching for {src}"
+            );
         }
     }
 }
