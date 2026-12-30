@@ -2179,11 +2179,19 @@ fn java_dec(t: &Ty, used: &mut BTreeSet<String>) -> Option<String> {
             let method = match type_name(native) {
                 "SortedSet" | "NavigableSet" | "TreeSet" => "treeSet",
                 "LinkedHashSet" => "linkedHashSet",
+                "LinkedList" => "linkedList",
                 _ => "list",
             };
             format!("r.{method}(() -> {})", java_dec(item, used)?)
         }
-        Ty::Map { value, .. } => format!("r.map(() -> {})", java_dec(value, used)?),
+        Ty::Map { value, native } => {
+            let method = if type_name(native) == "TreeMap" {
+                "treeMap"
+            } else {
+                "map"
+            };
+            format!("r.{method}(() -> {})", java_dec(value, used)?)
+        }
         _ => return None,
     })
 }
@@ -2547,6 +2555,16 @@ public final class RustAnythingWire {
                 out.put(key, item.get());
             }
             return out;
+        }
+
+        public <T> java.util.LinkedList<T> linkedList(Supplier<T> item) {
+            ArrayList<T> items = list(item);
+            return items == null ? null : new java.util.LinkedList<>(items);
+        }
+
+        public <T> java.util.TreeMap<String, T> treeMap(Supplier<T> item) {
+            LinkedHashMap<String, T> items = map(item);
+            return items == null ? null : new java.util.TreeMap<>(items);
         }
 
         public int[] ints() {
@@ -3248,6 +3266,138 @@ public class Sets {
             out.status.success(),
             "{}",
             String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn concrete_list_and_tree_map_returns_decode_to_their_declared_types() {
+        let src = r#"package acme;
+import java.util.LinkedList;
+import java.util.TreeMap;
+public class Shapes {
+    public static LinkedList<String> chain(LinkedList<String> xs) { return xs; }
+    public static TreeMap<String, Integer> counts(String word) { return new TreeMap<>(); }
+}
+"#;
+        let exports = crate::lang::java::exports("acme/Shapes.java", src);
+        assert!(exports.iter().all(|f| f.blocker.is_none()), "{exports:?}");
+        let manifest = Manifest {
+            schema: String::new(),
+            root: std::path::PathBuf::new(),
+            root_written: None,
+            unit: "acme/Shapes.java".into(),
+            language: crate::lang::Lang::Java,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: "shapes-rs".into(),
+            exports,
+            classes: vec![],
+            js_only: vec![],
+            batches: vec![],
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            domain: Default::default(),
+            proved_dependencies: Vec::new(),
+        };
+        let mut api = crate::codegen::parse_port(
+            "pub fn chain(xs: Vec<String>) -> Result<Vec<String>, String> { Ok(xs) }\n\
+             pub fn counts(word: String) -> Result<std::collections::HashMap<String, i64>, String> { Ok(Default::default()) }\n",
+        );
+        crate::bridge::match_export_names(&manifest, &mut api);
+        let native = native_class(&manifest, &api);
+        assert!(native.contains("w_chain"), "{native}");
+        assert!(
+            native.contains("public static LinkedList<String> call_chain("),
+            "{native}"
+        );
+        assert!(
+            native.contains("public static TreeMap<String, Integer> call_counts("),
+            "{native}"
+        );
+        let wrapper = wrappers(&manifest, &api)
+            .into_iter()
+            .find(|(path, _)| path == "java/acme/Shapes.java")
+            .unwrap()
+            .1;
+        if !std::process::Command::new("javac")
+            .arg("-version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "rust-anything-java-concrete-returns-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pkg = dir.join("rustanything");
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::write(pkg.join("ShapesRsNative.java"), &native).unwrap();
+        std::fs::write(pkg.join("RustAnythingWire.java"), WIRE_JAVA).unwrap();
+        std::fs::write(pkg.join("RustAnythingError.java"), ERROR_JAVA).unwrap();
+        std::fs::write(pkg.join("RustAnythingJson.java"), JSON_JAVA).unwrap();
+        let acme = dir.join("acme");
+        std::fs::create_dir_all(&acme).unwrap();
+        std::fs::write(acme.join("Shapes.java"), &wrapper).unwrap();
+        std::fs::write(
+            pkg.join("ConcreteProbe.java"),
+            r#"package rustanything;
+import java.util.LinkedList;
+import java.util.TreeMap;
+public class ConcreteProbe {
+    public static void main(String[] args) {
+        RustAnythingWire.Writer w = new RustAnythingWire.Writer(); w.tag(0);
+        RustAnythingWire.Reader r1 = new RustAnythingWire.Reader(w.bytes());
+        if (r1.linkedList(() -> r1.str()) != null) throw new AssertionError("null list");
+        RustAnythingWire.Writer w2 = new RustAnythingWire.Writer(); w2.tag(1); w2.len(0);
+        RustAnythingWire.Reader r2 = new RustAnythingWire.Reader(w2.bytes());
+        LinkedList<String> l = r2.linkedList(() -> r2.str());
+        if (l == null || !l.isEmpty()) throw new AssertionError("empty list");
+        RustAnythingWire.Writer w3 = new RustAnythingWire.Writer(); w3.tag(0);
+        RustAnythingWire.Reader r3 = new RustAnythingWire.Reader(w3.bytes());
+        if (r3.treeMap(() -> r3.str()) != null) throw new AssertionError("null map");
+        RustAnythingWire.Writer w4 = new RustAnythingWire.Writer(); w4.tag(1); w4.len(0);
+        RustAnythingWire.Reader r4 = new RustAnythingWire.Reader(w4.bytes());
+        TreeMap<String, String> m = r4.treeMap(() -> r4.str());
+        if (m == null || !m.isEmpty()) throw new AssertionError("empty map");
+        System.out.println("ok");
+    }
+}
+"#,
+        )
+        .unwrap();
+        let out = std::process::Command::new("javac")
+            .current_dir(&dir)
+            .args(["-d", "out"])
+            .args([
+                "rustanything/ShapesRsNative.java",
+                "rustanything/RustAnythingWire.java",
+                "rustanything/RustAnythingError.java",
+                "rustanything/RustAnythingJson.java",
+                "rustanything/ConcreteProbe.java",
+                "acme/Shapes.java",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let ran = std::process::Command::new("java")
+            .current_dir(&dir)
+            .args(["-cp", "out", "rustanything.ConcreteProbe"])
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            ran.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ran.stderr)
         );
     }
 
