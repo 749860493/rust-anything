@@ -800,18 +800,13 @@ __WRAPS__}
 /// object `dec` would rebuild as a plain one although it is not (a `URL`, an `ArrayBuffer`, a
 /// boxed string, anything with `toJSON`, or a RegExp, Error, Map, Set or Date from another
 /// realm), and a typed array keeps its built-in kind (a subclass is not a global `dec` can find).
-/// Array holes stay `undefined`, as `JSON.stringify` saw them before. A class instance is still
-/// captured as its own fields, as before.
+/// A class instance is still captured as its own fields, as before.
 const JS_CAPTURE_ENC: &[(&str, &str)] = &[
     ("return { $function: v.name }", NOT_DATA),
     ("'$function' in plain", "false"),
     ("return { $symbol: String(v.description) }", NOT_DATA),
     ("return { $cycle: true }", NOT_DATA),
     ("return { $error: v.message }", NOT_DATA),
-    (
-        "if (Array.isArray(v)) return v.map(x => enc(x, next))",
-        "if (Array.isArray(v)) return Array.from(v, x => enc(x, next))",
-    ),
     ("kind: v.constructor.name,", "kind: __raTypedName.call(v),"),
     (
         "const plain = Object.fromEntries(",

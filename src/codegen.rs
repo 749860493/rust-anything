@@ -1940,7 +1940,12 @@ const enc = (v, key = '', skipToJson = false) => {
   if (typeof v === 'number') return Number.isFinite(v) && !Object.is(v, -0) ? v : { $num: Object.is(v, -0) ? '-0' : String(v) }
   if (typeof v === 'string' && !v.isWellFormed()) return { $utf16: Array.from({ length: v.length }, (_, i) => v.charCodeAt(i)) }
   if (v === null || typeof v !== 'object') return v
-  if (Array.isArray(v)) return v.map((x, i) => enc(x, String(i)))
+  if (Array.isArray(v)) {
+    // Read every index so holes cross as undefined, as in recordings.
+    const items = new Array(v.length)
+    for (let i = 0; i < items.length; i++) items[i] = enc(v[i], String(i))
+    return items
+  }
   if (v instanceof Date) return { $date: Number.isNaN(v.getTime()) ? 'Invalid' : v.toISOString() }
   if (v instanceof RegExp) return { $regexp: { source: v.source, flags: v.flags } }
   if (isBuffer(v)) return { $buffer: Array.from(v) }
@@ -3658,6 +3663,12 @@ assert.equal(direct[0], 5)
             r#"
 const assert = (ok, what) => { if (!ok) { console.error(what); process.exit(1) } }
 const round = v => decode(encode(v))
+const sparse = [, null, [1, , 3], { toJSON(k) { return k } }]
+sparse[Symbol.iterator] = function* () { yield 42 }
+const values = round(sparse)
+assert(values.length === 4 && values[0] === undefined && values[1] === null, 'hole decoded as null')
+assert(values[2][1] === undefined && values[2][2] === 3, 'nested hole')
+assert(values[3] === '3', 'toJSON index after a hole')
 const plain = [
   { $map: [['a', 1]] },
   { $set: [1, 2] },

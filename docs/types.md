@@ -73,6 +73,14 @@ values and returns plain data, then check the class separately with its callers.
 | `{function(string): number}` | `serde_json::Value` | not read: the parameter counts as untyped |
 | `{RegExp}` | `crate::js::RegExp` | its `source` and `flags`, below |
 
+### Sparse arrays
+
+For TypeScript and JavaScript, recordings and the JSON path of `index.cjs` read each array
+index. In `[, null]`, the first value is `undefined` and the second is `null`. The recording
+stores `[{"$undefined":true},null]`. Decoding creates an explicit `undefined` entry, so
+`0 in array` cannot distinguish the original hole from an explicit `undefined` after a round trip.
+Record again if an older recording saved holes as `null`.
+
 ### RegExp
 
 A `RegExp` crosses as data, not as a compiled pattern: `crate::js::RegExp` in the crate's `js.rs`
