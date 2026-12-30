@@ -360,8 +360,13 @@ rust-anything app lift .
   a case of its own.
   In curl examples, the recorder resolves `.` and `..` segments in the URL path,
   including dots written as `%2e`. For example, `/api/../version?next=/a/../b` becomes
-  `/version?next=/a/../b`. Use `--path-as-is` to keep those segments. Paths supplied
-  through `--inputs` and captured request targets keep their original spelling.
+  `/version?next=/a/../b`. Use `--path-as-is` to keep those segments unless
+  `-G` appends data, in which case curl rebuilds the URL first. With either
+  setting, curl percent-encodes non-ASCII path bytes and uppercases the hex digits
+  in existing path escapes. For example, `/café/%2f?next=%2f` becomes
+  `/caf%C3%A9/%2F?next=%2f`. The original query keeps its spelling, while `-G`
+  uppercases escapes in the data it appends. Paths supplied through `--inputs`
+  and captured request targets keep their original spelling.
   In a curl example, an explicit `-H` or `--header` for `User-Agent` or `Referer` takes
   precedence over `-A` or `-e` in either order. For example, `-H 'User-Agent:' -A demo`
   omits the header, while `-H 'User-Agent;' -A demo` sends an empty value.
