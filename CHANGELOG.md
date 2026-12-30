@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The skill says how to go on when nobody can answer, such as in a headless or background run: keep every check, take the recommended answers and write them to `rust/DECISIONS.md` as assumed. Agents used to skip `record` and `gate` there, because the skill waited for the user.
+
 - `app record` now reads `printf '%s\n' one two | mytool` from documented examples. It also records CRLF, escaped backslashes and `%%` correctly in `printf` formats. Record again to update the saved input.
 
 - `gate --sandbox` replays recorded behavior with the same network and file write limits as `record --sandbox` on supported host drivers, also as `sandbox` in the MCP tool `gate` (#2930). Builds and batch checks stay outside the sandbox. The first line of the verdict says so.
