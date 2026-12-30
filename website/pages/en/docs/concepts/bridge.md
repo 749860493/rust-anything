@@ -36,7 +36,7 @@ The common CommonJS forms are read too: `module.exports = name`, a function assi
 | TypeScript/JavaScript | napi-rs or wasm-bindgen with a generated binary wire; classes and async included |
 | Python | PyO3 (abi3), direct conversion, typed exceptions |
 | C | `extern "C"` functions with the original names and a header |
-| Go | typed cgo calls and a generated binary wire, in a package with the original API |
+| Go | typed cgo calls and a generated binary wire, in a package with the original API; structs with methods included |
 | Ruby | a magnus extension under the original modules |
 | Java | typed JNI and a generated binary wire, in wrapper classes with the original methods |
 | [Kotlin](/docs/languages/kotlin) | the Java bridge: typed JNI in Java wrapper classes calling the compiled Kotlin statics |

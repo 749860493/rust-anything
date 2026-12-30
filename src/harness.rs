@@ -1148,6 +1148,17 @@ pub(crate) fn parse_inputs(
                         at(i + 1)
                     );
                 }
+                let name = call["method"].as_str().unwrap_or_default();
+                if manifest.language == crate::lang::Lang::Go
+                    && !c.methods.iter().any(|m| m.name == name)
+                {
+                    let known: Vec<&str> = c.methods.iter().map(|m| m.name.as_str()).collect();
+                    bail!(
+                        "{}: `{class}` has no ported method `{name}` (methods: {})",
+                        at(i + 1),
+                        known.join(", ")
+                    );
+                }
             }
             case["module"] = Value::String(module_for(&c.file)?);
             cases.push(case);
@@ -1805,7 +1816,7 @@ fn summarize(
         count += 1;
         let class_error = case["results"]
             .as_array()
-            .is_some_and(|r| r.iter().any(|x| x.get("error").is_some()));
+            .is_some_and(|r| r.iter().any(|x| x.get("ok").is_none()));
         errors +=
             usize::from(case.get("error").is_some() || case.get("panic").is_some() || class_error);
         let name = case["fn"]
@@ -2499,7 +2510,12 @@ fn build_unit(crate_dir: &Path) -> Result<PathBuf> {
         Kind::Ffi if manifest.language == crate::lang::Lang::Swift => {
             crate::harness_swift::build(crate_dir, &manifest)
         }
-        Kind::CAbi | Kind::Ffi => crate::harness_c::build(crate_dir, &manifest),
+        Kind::CAbi | Kind::Ffi => {
+            if manifest.language == crate::lang::Lang::Go {
+                crate::bridge::ffi_port(crate_dir, &manifest)?;
+            }
+            crate::harness_c::build(crate_dir, &manifest)
+        }
         Kind::Napi => {
             let target = crate::cache::target_for(crate_dir)?;
             let started = std::time::SystemTime::now();
@@ -2766,19 +2782,22 @@ pub fn bench_rows(
     original: &serde_json::Map<String, Value>,
     rust: &serde_json::Map<String, Value>,
 ) -> Vec<BenchRow> {
+    let classes = m.classes.iter().map(|c| format!("class {}", c.name));
     m.exports
         .iter()
-        .filter_map(|f| {
-            let (old, new) = (original.get(&f.name)?, rust.get(&f.name)?);
+        .map(|f| f.name.clone())
+        .chain(classes)
+        .filter_map(|name| {
+            let (old, new) = (original.get(&name)?, rust.get(&name)?);
             let (o, n) = (old["ns"].as_f64()?, new["ns"].as_f64()?);
             let cases = old["cases"].as_u64()?;
             if cases == 0 || new["cases"].as_u64() != Some(cases)
                 || ![o, n, o / n].iter().all(|v| v.is_finite() && *v > 0.0) {
-                eprintln!("bench: omitted {} because the two timings are invalid or cover different case counts", f.name);
+                eprintln!("bench: omitted {name} because the two timings are invalid or cover different case counts");
                 return None;
             }
             Some(BenchRow {
-                name: f.name.clone(),
+                name,
                 cases: usize::try_from(cases).ok()?,
                 original_ns: o,
                 rust_ns: n,
@@ -4703,6 +4722,27 @@ fn fold_into(v: i64, (lo, hi): (i64, i64)) -> i64 {
     i64::try_from(folded).unwrap_or(lo)
 }
 
+fn fit_go_arguments(params: &[crate::ts::exports::Param], args: &mut [Value]) {
+    for (p, arg) in params.iter().zip(args) {
+        if let Some(go) = &p.native_type {
+            fit_go_integers(go, arg);
+        }
+    }
+}
+
+fn fit_go_integers(go: &str, value: &mut Value) {
+    let item = go
+        .strip_prefix("[]")
+        .or_else(|| crate::codegen_go::fixed_array(go).map(|(_, item)| item));
+    if let (Some(item), Some(items)) = (item, value.as_array_mut()) {
+        for value in items {
+            fit_go_integers(item, value);
+        }
+    } else if let (Some(range), Some(v)) = (go_int_range(go), value.as_i64()) {
+        *value = json!(fold_into(v, range));
+    }
+}
+
 /// The length and item type of a parameter whose native type is a Go fixed-size array (`[4]int`).
 fn fixed_array_param(p: &crate::ts::exports::Param) -> Option<(usize, &str)> {
     p.native_type
@@ -5031,7 +5071,10 @@ pub fn scenarios_salted(
     );
     (0..count)
         .map(|_| {
-            let ctor = args_for(&class.constructor, types, &mut rng);
+            let mut ctor = args_for(&class.constructor, types, &mut rng);
+            if class.made_by.is_some() {
+                fit_go_arguments(&class.constructor, &mut ctor);
+            }
             let steps = if class.methods.is_empty() {
                 0
             } else {
@@ -5044,6 +5087,9 @@ pub fn scenarios_salted(
                 .map(|_| {
                     let m = &class.methods[rng.below(class.methods.len())];
                     let mut args = args_for(&m.params, types, &mut rng);
+                    if class.made_by.is_some() {
+                        fit_go_arguments(&m.params, &mut args);
+                    }
                     for arg in &mut args {
                         if arg.is_string() {
                             if !seen.is_empty() && rng.below(2) == 0 {
@@ -7497,6 +7543,72 @@ mod tests {
         assert!(traps.iter().any(|args| args[0][0] == i64::MAX));
     }
 
+    fn go_counter() -> crate::ts::exports::ExportedClass {
+        let source = "package counter\n\ntype Counter struct{ n int }\n\n\
+             func NewCounter(step uint8) *Counter { return &Counter{n: int(step)} }\n\n\
+             func (c *Counter) Add(by int8, name string) int { return c.n }\n\n\
+             func (c *Counter) Write(data []byte, rows [][]int16, pair [2]uint16) int { return c.n }\n";
+        let (functions, mut classes) =
+            crate::lang::go::file_exports("counter/counter.go", source, &[]);
+        assert_eq!(functions.len(), 1, "{functions:?}");
+        assert_eq!(classes[0].blocker, None);
+        classes.remove(0)
+    }
+
+    #[test]
+    fn bench_has_a_row_for_a_go_class() {
+        let m: Manifest = serde_json::from_value(json!({
+            "schema": crate::bridge::SCHEMA, "root": ".", "unit": "counter/", "language": "go",
+            "kind": "ffi", "crate_name": "counter-rs", "exports": [], "classes": [go_counter()],
+        }))
+        .unwrap();
+        let timed = |ns: f64| json!({ "class Counter": { "cases": 4, "ns": ns } });
+        let rows = super::bench_rows(
+            &m,
+            timed(300.0).as_object().unwrap(),
+            timed(100.0).as_object().unwrap(),
+        );
+        let [row] = rows.as_slice() else {
+            panic!("{rows:?}")
+        };
+        assert_eq!((row.name.as_str(), row.cases), ("class Counter", 4));
+        assert_eq!(row.speedup, 3.0);
+    }
+
+    #[test]
+    fn a_go_class_gets_integers_that_fit_its_parameters() {
+        let class = go_counter();
+        let scenarios = super::scenarios(&class, 200, &[]);
+        let fits = |v: &Value, range: std::ops::RangeInclusive<i64>| {
+            v.as_i64().is_some_and(|n| range.contains(&n))
+        };
+        for scenario in &scenarios {
+            assert!(fits(&scenario["ctor"][0], 0..=255), "{scenario}");
+            for call in scenario["calls"].as_array().unwrap() {
+                let args = &call["args"];
+                if call["method"] == "Add" {
+                    assert!(fits(&args[0], -128..=127), "{scenario}");
+                    continue;
+                }
+                let items = |list: &Value| list.as_array().unwrap().clone();
+                assert!(
+                    items(&args[0]).iter().all(|n| fits(n, 0..=255)),
+                    "{scenario}"
+                );
+                for row in items(&args[1]) {
+                    assert!(
+                        items(&row).iter().all(|n| fits(n, -32768..=32767)),
+                        "{scenario}"
+                    );
+                }
+                assert!(
+                    items(&args[2]).iter().all(|n| fits(n, 0..=65535)),
+                    "{scenario}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_go_fixed_size_array_alias_keeps_fixed_length_generation() {
         let exports = crate::lang::go::exports(
@@ -9939,6 +10051,33 @@ mod unknown_name_tests {
             .unwrap_err()
         );
         assert!(err.contains("unknown field `cals`"), "{err}");
+    }
+
+    #[test]
+    fn an_input_line_for_a_go_class_names_a_ported_method() {
+        let source = "package counter\n\ntype Counter struct{ n int }\n\n\
+             func NewCounter(step int) *Counter { return &Counter{n: step} }\n\n\
+             func (c *Counter) Add(by int) int { return c.n }\n\n\
+             func (c *Counter) Size() int { return c.n }\n";
+        let mut m = unit(&[], &[], &[]);
+        m.language = crate::lang::Lang::Go;
+        m.classes = crate::lang::go::file_exports("counter.go", source, &[]).1;
+        let opts = RecordOptions {
+            crate_dir: Path::new("."),
+            count: 0,
+            inputs: None,
+            module: None,
+            resolve_from: None,
+            node_args: &[],
+            sandbox: false,
+        };
+        let read = |line: &str| parse_inputs(&opts, &m, line, |n| format!("in.jsonl:{n}"));
+        let good = r#"{"class":"Counter","ctor":[1],"calls":[{"method":"Add","args":[1]}]}"#;
+        assert_eq!(read(good).unwrap().len(), 1);
+        assert_eq!(
+            read(&good.replace("Add", "Drop")).unwrap_err().to_string(),
+            "in.jsonl:1: `Counter` has no ported method `Drop` (methods: Add, Size)"
+        );
     }
 
     #[test]

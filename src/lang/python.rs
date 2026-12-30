@@ -6251,6 +6251,7 @@ fn class(
         constructor,
         methods,
         blocker: (!blockers.is_empty()).then(|| blockers.join(", ")),
+        made_by: None,
     })
 }
 

@@ -2768,6 +2768,7 @@ mod tests {
                 ..Default::default()
             }],
             blocker: None,
+            made_by: None,
         }];
         let lib = lib_rs(
             &m,
@@ -2998,6 +2999,7 @@ mod tests {
                 ..Default::default()
             }],
             blocker: None,
+            made_by: None,
         }];
         let api = PortApi {
             classes: vec![PortClass {

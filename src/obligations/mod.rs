@@ -1001,7 +1001,10 @@ fn first_lines_with(text: &str, needles: &[&str]) -> Vec<u32> {
 /// What reading a file of a language without tree reading gives the registry: its exported
 /// functions (and classes).
 fn other_facts(lang: Lang, path: &str, text: &str) -> FileFacts {
-    let (functions, classes) = crate::lang::exports(lang, path, text);
+    let (functions, mut classes) = crate::lang::exports(lang, path, text);
+    if lang == Lang::Go {
+        classes.clear();
+    }
     let mut named: Vec<facts::Named> = functions
         .into_iter()
         .map(|f| facts::Named::new(f.name, f.line, None))

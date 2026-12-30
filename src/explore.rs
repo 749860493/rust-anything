@@ -2958,6 +2958,7 @@ mod tests {
                 },
             ],
             blocker: None,
+            made_by: None,
         };
         let d = domain(&class, &[], None, &[], &Values::default());
         assert_eq!(
@@ -3032,6 +3033,7 @@ mod tests {
             }],
             methods: Vec::new(),
             blocker: None,
+            made_by: None,
         };
         let fresh: Vec<Vec<Value>> = a.floats.iter().map(|f| vec![json!(f)]).collect();
         assert_eq!(domain(&class, &[], None, &[], &a).ctors, fresh);
@@ -3059,6 +3061,7 @@ mod tests {
                 ..Default::default()
             }],
             blocker: None,
+            made_by: None,
         }];
         std::fs::write(
             dir.join(SETTINGS),
@@ -3093,6 +3096,7 @@ mod tests {
             constructor: Vec::new(),
             methods: Vec::new(),
             blocker: None,
+            made_by: None,
         }];
         std::fs::write(
             dir.join(SETTINGS),

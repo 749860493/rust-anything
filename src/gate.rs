@@ -239,6 +239,9 @@ fn fix_for(check: &Check, crate_dir: &Path) -> Option<String> {
         "coverage" => {
             format!("rust-anything record {c} with an input for each export listed")
         }
+        "error cases" if check.detail.starts_with(crate::error_paths::NOT_REACHED) => {
+            format!("rust-anything record {q} --inputs FILE with inputs that fail")
+        }
         "error cases" | "panics" => {
             format!("rust-anything diff {q} to see the cases where the port's errors differ")
         }
@@ -7958,20 +7961,8 @@ fn panic_sites(
 /// code of every port file, so a `#[cfg(test)]` line, a `//` inside a string or a panic in a helper
 /// the failing export calls changes nothing; every `// INFALLIBLE:` that excuses one is counted.
 pub fn panics_check(crate_dir: &Path, manifest: &Manifest) -> Check {
-    let exports: Vec<(String, String, u32)> = manifest
-        .exports
-        .iter()
-        .map(|f| (f.name.clone(), f.file.clone(), f.line))
-        .collect();
-    let raised = crate::error_paths::raises(manifest.language, &manifest.root, &exports);
     let cases = std::fs::read_to_string(crate_dir.join(CASES)).unwrap_or_default();
-    let failed = crate::error_paths::recorded_errors(&cases);
-    let failing: BTreeSet<String> = manifest
-        .exports
-        .iter()
-        .filter(|f| failed.contains(&f.name) || raised.iter().any(|r| r.export == f.name))
-        .map(|f| crate::bridge::snake_case(&f.name))
-        .collect();
+    let failing = crate::error_paths::failing_in_rust(manifest, &cases);
     let files: Vec<(String, String)> = port_files(crate_dir)
         .iter()
         .filter_map(|p| {
@@ -9220,6 +9211,21 @@ mod tests {
             Some(
                 "port the functions still stubbed in port/src/port.rs, then `rust-anything gate port` again"
             )
+        );
+        assert_eq!(
+            fix_for(
+                &check(
+                    "error cases",
+                    &format!("{}: add inputs", crate::error_paths::NOT_REACHED)
+                ),
+                dir
+            )
+            .as_deref(),
+            Some("rust-anything record port --inputs FILE with inputs that fail")
+        );
+        assert!(
+            fix_for(&check("error cases", "`f` panics"), dir)
+                .is_some_and(|f| f.starts_with("rust-anything diff port"))
         );
         assert!(fix_for(&check("fmt", ""), dir).is_some_and(|f| f.starts_with("cargo fmt")));
         assert!(

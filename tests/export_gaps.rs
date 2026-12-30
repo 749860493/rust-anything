@@ -188,7 +188,7 @@ fn bridge_and_gate_name_what_a_python_all_leaves_out() {
 fn a_go_bridge_refusal_names_the_methods_that_stay() {
     let root = go_project(
         "go-pointer",
-        "package demo\ntype Verifier struct{}\nfunc NewVerifier() *Verifier { return nil }\n\
+        "package demo\ntype Verifier struct{}\nfunc OpenVerifier() *Verifier { return nil }\n\
          func (*Verifier) Read() {}\n",
     );
     let refused = try_bridge(&root, "a.go", &[]).unwrap_err();
@@ -196,7 +196,7 @@ fn a_go_bridge_refusal_names_the_methods_that_stay() {
     assert_eq!(
         refused.to_string(),
         format!(
-            "every export of `a.go` must stay in Go: NewVerifier (takes or returns a pointer (`*Verifier`)). {note}"
+            "every export of `a.go` must stay in Go: OpenVerifier (takes or returns a pointer (`*Verifier`)). {note}"
         )
     );
 
@@ -211,16 +211,13 @@ fn a_go_bridge_refusal_names_the_methods_that_stay() {
         format!(
             "unit `a.go` exports no functions; bridge a unit with an exported function API. \
              {note} {}",
-            GO_LIMIT_BESIDE_METHODS.trim_end_matches('.')
+            GO_EXPORT_LIMIT.trim_end_matches('.')
         )
     );
 }
 
-const GO_LIMIT_BESIDE_METHODS: &str = "The original may export more: types, constants, variables and methods declared on an \
+const GO_EXPORT_LIMIT: &str = "The original may export more: types, constants, variables and methods declared on an \
      unexported type name are not listed.";
-
-const GO_EXPORT_LIMIT: &str = "The original may export more: the Go scan lists exported top-level functions; methods, \
-     types, constants and variables are not listed.";
 
 fn go_project(name: &str, source: &str) -> common::Scratch {
     let root = project(name, "a.go", source);
@@ -230,8 +227,9 @@ fn go_project(name: &str, source: &str) -> common::Scratch {
 
 fn go_methods_note(names: &str) -> String {
     format!(
-        "Not ported, because `bridge` takes top-level functions only: {names}. To bridge one, \
-         export a function that takes and returns plain data and calls it."
+        "Not ported, because `bridge` takes functions, and methods only of a struct that an \
+         exported `New` or `New<Type>` makes: {names}. To bridge one, export a function that \
+         takes and returns plain data and calls it."
     )
 }
 
@@ -254,13 +252,28 @@ fn a_go_bridge_lists_methods_in_its_notes() {
     assert!(
         outcome
             .notes
-            .ends_with(&[note.clone(), GO_LIMIT_BESIDE_METHODS.into()]),
+            .ends_with(&[note.clone(), GO_EXPORT_LIMIT.into()]),
         "{:?}",
         outcome.notes
     );
     let manifest = Manifest::load(&outcome.crate_dir).unwrap();
     assert_eq!(export_gaps::gate_note(&manifest), None);
     assert!(export_gaps::package_notes(&manifest).is_empty());
+}
+
+#[test]
+fn a_go_method_on_an_alias_of_a_ported_type_is_not_listed() {
+    let root = go_project(
+        "go-alias",
+        "package demo\ntype Box struct{ n int }\ntype B = Box\nfunc NewBox(n int) *Box { return &Box{n} }\nfunc (b *B) N() int { return b.n }\nfunc (b *Box) Twice() int { return 2 * b.n }\n",
+    );
+    let outcome = try_bridge(&root, "a.go", &[]).unwrap();
+    assert_eq!(outcome.exports, ["class Box"]);
+    assert!(
+        !outcome.notes.iter().any(|note| note.contains("(*B).N")),
+        "{:?}",
+        outcome.notes
+    );
 }
 
 #[test]

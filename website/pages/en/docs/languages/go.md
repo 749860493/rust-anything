@@ -15,6 +15,12 @@ description: Port a Go package to Rust through typed cgo calls and a generated b
 
 `profile` works through `go test`: `rust-anything profile <repo> -- go test -run X -bench . ./pkg`. `rust-anything record <crate> --from-tests -- go test ./pkg` adds the calls your tests make. Batches are `NewFnBatch(items)`; close them when done.
 
+## Types with methods
+
+A struct behind a pointer, such as `NewStore(limit int) (*Store, error)` with `Put` and `Count`, is ported as a whole: a Rust struct with `new` and the same methods, which keeps the state. The Go wrapper has the same type, constructor and methods, and it frees the Rust value when Go drops it. `record` makes values and calls their methods in a random order, and `--inputs` takes your own sequences of calls. `--from-tests` adds calls to functions only.
+
+A type stays in Go when callers can reach its fields, when its constructor or one of its methods cannot cross (a callback, a channel, a context, another pointer), or when a method waits for another goroutine. `bridge` names the reason. A function that reads the environment stays too: export one that takes the values as parameters. The rules and the limits are in [types](https://github.com/erkamyaman/rust-anything/blob/main/docs/types.md#structs-with-methods).
+
 ## What a port has to get right
 
 - Functions with an anonymous struct parameter or result stay in Go. To bridge one, declare an exported struct with supported fields in the same file and use its name in the signature.

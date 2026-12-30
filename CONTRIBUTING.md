@@ -210,6 +210,8 @@ container. While you work, and when a port you are making needs a fix in rust-an
   - `tests/go_maps.rs`: nil and empty Go maps reach the port as empty maps.
   - `tests/go_unsigned.rs`: Go `uint64`, `uint` and `uintptr` keep their range in the port.
   - `tests/go_names.rs`: Go functions whose names are not ASCII build and reach the port.
+  - `tests/go_classes.rs`: a Go struct with methods is ported with its state, and an app uses the
+    wrapper from several goroutines.
   - `tests/go_zero_arg_wire_clippy.rs`: a zero-argument Go export generates a crate that passes clippy, also when no
     export of the unit takes an argument.
   - `tests/go_invalid_utf8.rs`: Go strings with invalid UTF-8 decode as one U+FFFD per invalid byte in `String` ports and round-trip untouched when a port opts into `Vec<u8>` or `{"$bytes": [...]}`.

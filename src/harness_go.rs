@@ -220,7 +220,15 @@ pub fn record(
     let bin = build_driver(crate_dir, m, false)?;
     let slim: Vec<Value> = cases
         .iter()
-        .map(|c| serde_json::json!({ "fn": c["fn"], "args": c["args"] }))
+        .map(|c| match c.get("class") {
+            Some(class) => serde_json::json!({
+                "class": class,
+                "ctor": c["ctor"],
+                "calls": c["calls"],
+                "whole": c.get(crate::recording::FROM).is_some(),
+            }),
+            None => serde_json::json!({ "fn": c["fn"], "args": c["args"] }),
+        })
         .collect();
     let out = crate_dir.join(CASES);
     crate::harness::record_cases(
@@ -235,7 +243,49 @@ pub fn record(
             Ok(cmd)
         },
     )?;
+    if let Some(warning) = methods_with_effects(m, &std::fs::read_to_string(&out)?) {
+        eprintln!("warning: {warning}");
+    }
     Ok(out)
+}
+
+fn methods_with_effects(m: &Manifest, cases: &str) -> Option<String> {
+    let mut found = std::collections::BTreeMap::new();
+    for case in cases
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    {
+        let Some(class) = m.classes.iter().find(|c| case["class"] == *c.name) else {
+            continue;
+        };
+        let made_by = class.made_by.iter().map(|f| f.name.clone());
+        let calls = case["calls"].as_array().into_iter().flatten();
+        let methods = calls
+            .filter_map(|call| call["method"].as_str())
+            .map(|method| format!("{}.{method}", class.name));
+        let results = case["results"].as_array().into_iter().flatten();
+        for (name, result) in made_by.chain(methods).zip(results) {
+            if result.get("stdout").is_some() || result.get("args_after").is_some() {
+                *found.entry((name, class.name.as_str())).or_insert(0usize) += 1;
+            }
+        }
+    }
+    let ((_, class), _) = found.first_key_value()?;
+    let names: Vec<String> = found
+        .iter()
+        .map(|((name, _), calls)| {
+            format!(
+                "`{name}` in {}",
+                crate::report::count(*calls, "recorded call")
+            )
+        })
+        .collect();
+    Some(format!(
+        "{} printed something or changed an argument. A ported constructor or method can only \
+         return a value, so `diff` will fail there. Return it in the original, or keep the type \
+         in Go with `rust-anything bridge ... --keep {class}`",
+        names.join(", ")
+    ))
 }
 
 pub fn diff(crate_dir: &Path, m: &Manifest) -> Result<DiffOutcome> {
@@ -303,6 +353,48 @@ pub fn bench(crate_dir: &Path, m: &Manifest, min_ms: u64) -> Result<Vec<BenchRow
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_method_that_prints_or_changes_an_argument_is_named_after_the_recording() {
+        let (_, classes) = crate::lang::go::file_exports(
+            "log.go",
+            "package log\ntype Log struct { n int }\nfunc NewLog(n int) *Log { return &Log{n} }\nfunc (l *Log) Add(xs []int) int { return l.n }\nfunc (l *Log) N() int { return l.n }\n",
+            &[],
+        );
+        let m: Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": ".",
+            "unit": "./",
+            "language": crate::lang::Lang::Go,
+            "kind": crate::bridge::Kind::Ffi,
+            "crate_name": "log-rs",
+            "exports": [],
+            "classes": classes,
+        }))
+        .unwrap();
+        let case = |results: Value| {
+            let calls = serde_json::json!([
+                { "method": "N", "args": [] },
+                { "method": "Add", "args": [[1]] },
+            ]);
+            serde_json::json!({ "class": "Log", "ctor": [1], "calls": calls, "results": results })
+                .to_string()
+        };
+        let quiet = case(serde_json::json!([{ "ok": true }, { "ok": 1 }, { "ok": 1 }]));
+        assert_eq!(methods_with_effects(&m, &quiet), None);
+        let printed = case(serde_json::json!([
+            { "ok": true, "stdout": "made" }, { "ok": 1 }, { "ok": 1, "args_after": [[2]] },
+        ]));
+        let warning = methods_with_effects(&m, &format!("{quiet}\n{printed}\n")).unwrap();
+        assert!(
+            warning.starts_with(
+                "`Log.Add` in 1 recorded call, `NewLog` in 1 recorded call printed something or \
+                 changed an argument."
+            ),
+            "{warning}"
+        );
+        assert!(warning.contains("--keep Log`"), "{warning}");
+    }
 
     #[test]
     fn module_of_reads_a_go_mod_with_a_non_utf8_comment() {

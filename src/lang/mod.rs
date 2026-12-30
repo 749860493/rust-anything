@@ -326,6 +326,18 @@ pub fn holds_state(reason: &str) -> bool {
         .any(|p| reason.starts_with(p))
 }
 
+pub(crate) fn member_reason(reason: &str) -> &str {
+    let reason = reason.strip_prefix("class: ").unwrap_or(reason);
+    reason
+        .strip_prefix('`')
+        .and_then(|rest| rest.split_once("`: "))
+        .map_or(reason, |(_, why)| why)
+}
+
+pub(crate) fn reads_environment(reason: &str) -> bool {
+    chain_end(member_reason(reason)).starts_with("reads the environment (")
+}
+
 /// Whether `reason` keeps an export for something it reads that a caller could pass in instead
 /// (the environment, the clock or randomness, state outside its arguments), not for its shape.
 pub fn reads_outside_input(reason: &str) -> bool {
@@ -882,7 +894,7 @@ pub fn exports(
     match lang {
         Lang::Python => python::exports(path, text),
         Lang::C => (c::exports(path, text), Vec::new()),
-        Lang::Go => (go::exports(path, text), Vec::new()),
+        Lang::Go => go::file_exports(path, text, &[]),
         Lang::Ruby => (ruby::exports(path, text), Vec::new()),
         Lang::Java => (java::exports(path, text), Vec::new()),
         Lang::Kotlin => (kotlin::exports(path, text), Vec::new()),

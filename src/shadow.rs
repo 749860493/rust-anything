@@ -73,9 +73,26 @@ pub(crate) fn manual_switch_advice(crate_dir: &Path, manifest: &Manifest) -> Opt
                 .display(),
             crate::codegen_csharp::rust_namespaces_text(manifest)
         ),
+        Lang::Go if manifest.exports.is_empty() && !manifest.classes.is_empty() => format!(
+            "a Go shadow compares functions only, so there is no shadow module for {}; once `diff` \
+             passes, import {} from {} in place of the original package{}",
+            class_names(manifest),
+            crate::harness_go::wrapper_module(manifest),
+            crate_dir.join("go").display(),
+            kept_first(manifest)
+        ),
         _ => return None,
     };
     Some(advice)
+}
+
+fn class_names(manifest: &Manifest) -> String {
+    let names: Vec<String> = manifest
+        .classes
+        .iter()
+        .map(|c| format!("`{}`", c.name))
+        .collect();
+    names.join(", ")
 }
 
 pub(crate) fn link_switch_advice(crate_dir: &Path, manifest: &Manifest) -> Option<String> {
@@ -388,10 +405,18 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
             std::process::Command::new("gofmt").arg("-w").arg(&path),
             crate::process::QUICK,
         );
+        let notes = if manifest.classes.is_empty() {
+            Vec::new()
+        } else {
+            vec![format!(
+                "Not in the shadow, because a Go shadow compares functions only: {}.",
+                class_names(&manifest)
+            )]
+        };
         return Ok(ShadowOutcome {
             path,
             exports: manifest.exports.iter().map(|f| f.name.clone()).collect(),
-            notes: Vec::new(),
+            notes,
         });
     }
     let mut files: Vec<&str> = manifest
@@ -1478,6 +1503,38 @@ mod tests {
         assert!(
             refused.ends_with("in place of the original files"),
             "{refused}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_go_shadow_compares_functions_and_says_which_types_it_leaves_out() {
+        let class = "package box\n\ntype Box struct{ n int }\n\n\
+                     func NewBox(n int) *Box { return &Box{n} }\n\n\
+                     func (b *Box) Size() int { return b.n }\n";
+        let (root, crate_dir) = bridged("go-class", "box.go", class);
+        std::fs::write(root.join("go.mod"), "module example.com/box\n\ngo 1.22\n").unwrap();
+        let refused = super::shadow(&crate_dir, None).unwrap_err().to_string();
+        assert!(
+            refused.starts_with(
+                "a Go shadow compares functions only, so there is no shadow module for `Box`; once \
+                 `diff` passes, import rust-anything.local/orig_rs from "
+            ),
+            "{refused}"
+        );
+        let manifest = crate::bridge::Manifest::load(&crate_dir).unwrap();
+        let enable = crate::enable::supported_in(&crate_dir, &manifest).unwrap_err();
+        assert_eq!(enable.to_string(), refused);
+        let _ = std::fs::remove_dir_all(root);
+
+        let both = format!("{class}\nfunc Double(n int) int {{ return 2 * n }}\n");
+        let (root, crate_dir) = bridged("go-class-and-function", "box.go", &both);
+        std::fs::write(root.join("go.mod"), "module example.com/box\n\ngo 1.22\n").unwrap();
+        let shadow = super::shadow(&crate_dir, None).unwrap();
+        assert_eq!(shadow.exports, ["Double"]);
+        assert_eq!(
+            shadow.notes,
+            ["Not in the shadow, because a Go shadow compares functions only: `Box`."]
         );
         let _ = std::fs::remove_dir_all(root);
     }

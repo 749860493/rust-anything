@@ -1982,7 +1982,17 @@ pub const CASE_FIELDS: [&str; 24] = [
 ];
 
 /// The fields of one step in a class scenario's `results`.
-pub const STEP_FIELDS: [&str; 4] = ["ok", "error", "error_type", "error_base"];
+pub const STEP_FIELDS: [&str; 9] = [
+    "ok",
+    "error",
+    "error_type",
+    "error_base",
+    "panic",
+    "sentinel",
+    "sentinel_placeholder",
+    "args_after",
+    "stdout",
+];
 
 /// The first field of a recorded case that no recorder writes, as `` `name` `` or
 /// `` `results[2].name` ``: a misspelled field is never compared, so the case would check less than
@@ -2014,11 +2024,20 @@ pub fn unknown_field_message(field: &str) -> String {
 /// A function has one outcome. A class whose constructor throws can have
 /// scheduled method calls with no results, because they never ran.
 fn class_result(step: &Value) -> bool {
-    match (step.get("ok"), step.get("error")) {
-        (Some(_), None) => true,
-        (None, Some(error)) => error.is_string() || error.is_object(),
+    match (step.get("ok"), step.get("error"), step.get("panic")) {
+        (Some(_), None, None) => true,
+        (None, Some(error), None) => error.is_string() || error.is_object(),
+        (None, None, Some(panic)) => panic.is_string(),
         _ => false,
     }
+}
+
+fn placeholder_problem(outcome: &Value) -> bool {
+    outcome.get("sentinel_placeholder").is_some_and(|flag| {
+        flag != true
+            || !outcome["error"].is_string()
+            || outcome["sentinel"].as_str().is_none_or(str::is_empty)
+    })
 }
 
 pub(crate) fn function_result(case: &Value) -> bool {
@@ -2142,11 +2161,10 @@ pub(crate) fn outcome_problem(case: &Value) -> Option<&'static str> {
     if let Err(problem) = validate_python_initialized(case) {
         return Some(problem);
     }
-    if let Some(flag) = case.get("sentinel_placeholder")
-        && (flag != true
-            || !case["error"].is_string()
-            || !case["fn"].is_string()
-            || case["sentinel"].as_str().is_none_or(str::is_empty))
+    let steps = || case["results"].as_array().into_iter().flatten();
+    if placeholder_problem(case)
+        || steps().any(placeholder_problem)
+        || (case.get("sentinel_placeholder").is_some() && !case["fn"].is_string())
     {
         return Some("a sentinel placeholder needs a named function error and a true flag");
     }
@@ -2171,9 +2189,9 @@ pub(crate) fn outcome_problem(case: &Value) -> Option<&'static str> {
                 );
             }
             if results.is_empty() || !results.iter().all(class_result) {
-                return Some("each class step needs an `ok` value or an `error`");
+                return Some("each class step needs an `ok` value, an `error` or a `panic`");
             }
-            let ran = if results[0].get("error").is_some() {
+            let ran = if results[0].get("ok").is_none() {
                 0
             } else {
                 calls.len()
@@ -3128,6 +3146,16 @@ pub fn with_from(line: &str, from: &Value) -> String {
     format!("{body}{sep}\"{FROM}\":{from}}}")
 }
 
+fn ended_early(input: &Value, recorded: &Value) -> bool {
+    recorded["class"].is_string()
+        && input["class"] == recorded["class"]
+        && input["ctor"] == recorded["ctor"]
+        && matches!(
+            (input["calls"].as_array(), recorded["calls"].as_array()),
+            (Some(planned), Some(ran)) if planned.starts_with(ran)
+        )
+}
+
 /// The lines of `text` (what a driver recorded from `inputs`, in their order) with the `from` of
 /// the input each one recorded. A driver leaves some inputs out (timed out, not encodable), so
 /// each line is matched to the next input with the same call, or to the next input of the same
@@ -3167,6 +3195,7 @@ pub(crate) fn stamp_sources(
                     }
                     positions.pop_front()
                 })
+                .or_else(|| (next..inputs.len()).find(|&j| ended_early(&inputs[j], &case)))
                 .or_else(|| {
                     (next < inputs.len() && name(&inputs[next]) == name(&case)).then_some(next)
                 });
@@ -3368,6 +3397,42 @@ mod tests {
             unknown_case_field(&json!({"class": "C", "ctor": [], "calls": [], "results": [{"ok": 1}, {"eror": "e"}]})).as_deref(),
             Some("`results[1].eror`")
         );
+    }
+
+    #[test]
+    fn a_step_of_a_go_scenario_can_panic_and_name_its_sentinel() {
+        let case = |calls: usize, results: Value| {
+            let calls = vec![json!({"method": "Get", "args": []}); calls];
+            json!({"class": "Store", "ctor": [], "calls": calls, "results": results})
+        };
+        for good in [
+            case(0, json!([{"panic": "no key"}])),
+            case(1, json!([{"ok": true}, {"panic": "closed", "stdout": "x"}])),
+            case(
+                1,
+                json!([{"ok": true}, {"error": "closed", "sentinel": "ErrClosed"}]),
+            ),
+            case(
+                1,
+                json!([{"ok": true}, {"error": "a: closed", "sentinel": "ErrClosed",
+                "sentinel_placeholder": true}]),
+            ),
+            case(1, json!([{"ok": true}, {"ok": 1, "args_after": [[2]]}])),
+        ] {
+            assert_eq!(outcome_problem(&good), None, "{good}");
+            assert_eq!(unknown_case_field(&good), None, "{good}");
+        }
+        for bad in [
+            case(1, json!([{"panic": "no key"}, {"ok": 1}])),
+            case(1, json!([{"ok": true}, {"ok": 1, "panic": "closed"}])),
+            case(1, json!([{"ok": true}, {"panic": 1}])),
+            case(
+                1,
+                json!([{"ok": true}, {"error": "x", "sentinel_placeholder": true}]),
+            ),
+        ] {
+            assert!(outcome_problem(&bad).is_some(), "{bad}");
+        }
     }
 
     #[test]
@@ -5830,6 +5895,32 @@ mod source_tests {
             stamp_sources(text, &inputs[..1], crate::lang::Lang::Ts),
             None
         );
+    }
+
+    #[test]
+    fn a_scenario_that_ended_early_gets_the_source_of_its_own_input() {
+        let call = |method: &str| json!({ "method": method, "args": [] });
+        let input = |ctor: i64, methods: &[&str], line: u64| {
+            let calls: Vec<Value> = methods.iter().map(|m| call(m)).collect();
+            json!({ "class": "Store", "ctor": [ctor], "calls": calls, "from": { "source": "inputs", "line": line } })
+        };
+        let inputs = [
+            input(1, &["Wait"], 1),
+            input(1, &["Put", "Fail", "Put"], 2),
+            input(2, &["Fail"], 3),
+            input(3, &["Fail", "Put"], 4),
+        ];
+        let recorded = [
+            json!({ "class": "Store", "ctor": [1], "calls": [call("Put"), call("Fail")], "results": [{ "ok": true }, { "ok": 1 }, { "panic": "failed" }] }),
+            json!({ "class": "Store", "ctor": [3], "calls": [call("Fail")], "results": [{ "ok": true }, { "panic": "failed" }] }),
+        ];
+        let text: String = recorded.iter().map(|case| format!("{case}\n")).collect();
+        let stamped = stamp_sources(&text, &inputs, crate::lang::Lang::Go).unwrap();
+        let lines: Vec<Value> = stamped
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap()[FROM]["line"].clone())
+            .collect();
+        assert_eq!(lines, [2, 4]);
     }
 
     #[test]

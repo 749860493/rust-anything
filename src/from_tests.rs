@@ -1022,6 +1022,13 @@ end
 const GO_HOOK_FILE: &str = "rust_anything_capture.go";
 
 fn go_overlay(m: &Manifest, hook: &Path, skipped: &mut Vec<String>) -> Result<PathBuf> {
+    skipped.extend(m.classes.iter().map(|c| {
+        format!(
+            "{} ({}): calls on a type with methods. Write them as `class` lines in a file for \
+             `--inputs`",
+            c.name, c.file
+        )
+    }));
     let mut by_file: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for f in &m.exports {
         by_file
@@ -1622,6 +1629,28 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[test]
+    fn go_capture_says_that_it_does_not_see_calls_on_a_type() {
+        let hook = crate::app::temp_dir("from-tests-go-type").unwrap();
+        let m: Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA, "root": hook, "unit": "store/", "language": "go",
+            "kind": "ffi", "crate_name": "store-rs", "exports": [],
+            "classes": [{ "name": "Store", "file": "store/store.go", "line": 5,
+                "constructor": [], "methods": [] }],
+        }))
+        .unwrap();
+        let mut skipped = Vec::new();
+        go_overlay(&m, &hook, &mut skipped).unwrap();
+        assert_eq!(
+            skipped,
+            [
+                "Store (store/store.go): calls on a type with methods. Write them as `class` lines \
+                 in a file for `--inputs`"
+            ]
+        );
+        std::fs::remove_dir_all(&hook).unwrap();
     }
 
     #[test]

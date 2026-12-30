@@ -35,7 +35,17 @@
 
 - Python: `bridge` preserves `/` in PyO3 signatures. The bindings used to accept positional-only arguments by keyword.
 
+- Go: a struct that `New<Type>` or `New` makes, such as `NewVerifier(...) *Verifier`, is now ported with its methods and its state: `record` and `diff` run sequences of calls, and the Go wrapper keeps the type, the constructor, the methods and the errors. A type that cannot cross stays in Go with the reason, and for a function that reads the environment `bridge` now says to export one that takes the values as parameters (reported in #2927 by @DragonJAR).
+
 - Go: `bridge` names the exported methods, declared on an exported type name, that stay in Go, and explains how to expose them through top-level functions.
+
+- Go: `refresh` and `build` now refuse a port that declares a Go `string` or `[]string` as another type, such as `Vec<i64>`, and name the function, the parameter or result, and the type to use (`Vec<u8>` for the exact bytes). `record` worked with such a port, and `diff` then failed every case with `invalid type: string "a", expected a sequence` (reported in #2925 by @DragonJAR).
+
+- Go: a ported function that takes nothing and prints no longer panics with `invalid type: null, expected a sequence`. The wrapper sent `null` in place of an empty argument list.
+
+- Go: `gate` no longer asks for a recorded failing case of a function that never returns an error, such as `Close() error { return nil }` or a `Write` that never sets its `err` result. No input could make it fail. When a failing case is missing, the suggested command is now `record --inputs`, no longer `diff`.
+
+- A class or Go type with a method such as `len()`, `next()` or `toString()` no longer fails `gate`'s clippy check: `bridge` writes the matching `#[allow(...)]` above the port's `impl`. A class named `Self` becomes `SelfClass` in Rust.
 
 - Go: `record` preserves invalid UTF-8 bytes in stdout, including output before a panic. Previously a port printing replacement characters could pass `diff`. Record affected cases again to recover the original bytes.
 

@@ -412,6 +412,12 @@ fn port(
         .iter()
         .map(|f| f.file.clone())
         .chain(m.classes.iter().map(|c| c.file.clone()))
+        .chain(
+            m.classes
+                .iter()
+                .flat_map(|c| &c.methods)
+                .map(|f| f.file.clone()),
+        )
         .chain(m.js_only.iter().map(|j| j.file.clone()))
         .filter(|f| !f.is_empty())
         .collect();
@@ -2136,6 +2142,21 @@ mod tests {
             text.contains("| gate passed, switched on | 40 | not run | passed | none |"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn a_go_type_lists_the_files_of_its_methods() {
+        let method = serde_json::json!({ "name": "Take", "params": [], "returns": "int", "is_async": false,
+            "line": 3, "file": "store/take.go" });
+        let m: Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA, "root": ".", "unit": "store/", "language": "go",
+            "kind": "ffi", "crate_name": "store-rs", "exports": [],
+            "classes": [{ "name": "Store", "file": "store/store.go", "line": 5,
+                "constructor": [], "methods": [method] }],
+        }))
+        .unwrap();
+        let found = port(Path::new("."), Path::new("./store-rs"), &m, &[], || None);
+        assert_eq!(found.files, ["store/store.go", "store/take.go"]);
     }
 
     #[test]

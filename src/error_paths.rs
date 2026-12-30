@@ -2,9 +2,9 @@
 //! recorded case reaches each of them, and whether the port panics where the original failed
 //! politely.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -13,6 +13,9 @@ use serde_json::Value;
 use crate::bridge::{Manifest, snake_case};
 use crate::gate::Check;
 use crate::lang::Lang;
+use crate::ts::exports::ExportedFn;
+
+pub(crate) const NOT_REACHED: &str = "no recorded case reaches these error paths";
 
 /// The marker that allows a panic in `port.rs`: the original treats that state as impossible too.
 pub const INFALLIBLE: &str = "INFALLIBLE:";
@@ -331,7 +334,12 @@ pub fn reads_raises(lang: Lang) -> bool {
 /// Every line, inside `range`, where the function fails on purpose, in source order. `code` is
 /// `outside_block_comments(lang, lines)`: it depends on the file alone, so a caller that asks about
 /// many functions of one file computes it once.
-fn raise_lines(lang: Lang, code: &[String], range: Range<usize>) -> Vec<usize> {
+fn raise_lines(
+    lang: Lang,
+    code: &[String],
+    range: Range<usize>,
+    never_fails: impl FnOnce() -> bool,
+) -> Vec<usize> {
     if range.is_empty() {
         return Vec::new();
     }
@@ -361,7 +369,7 @@ fn raise_lines(lang: Lang, code: &[String], range: Range<usize>) -> Vec<usize> {
                 return Vec::new();
             }
             let sites = find_all(&GO_ERROR_SITE);
-            if sites.is_empty() {
+            if sites.is_empty() && !never_fails() {
                 vec![range.start]
             } else {
                 sites
@@ -372,8 +380,31 @@ fn raise_lines(lang: Lang, code: &[String], range: Range<usize>) -> Vec<usize> {
 }
 
 /// The first line, inside `range`, where the function fails on purpose.
-fn raise_line(lang: Lang, code: &[String], range: Range<usize>) -> Option<usize> {
-    raise_lines(lang, code, range).into_iter().next()
+fn raise_line(
+    lang: Lang,
+    code: &[String],
+    range: Range<usize>,
+    never_fails: impl FnOnce() -> bool,
+) -> Option<usize> {
+    raise_lines(lang, code, range, never_fails)
+        .into_iter()
+        .next()
+}
+
+#[derive(Default)]
+struct NeverFailing(HashMap<PathBuf, HashSet<String>>);
+
+impl NeverFailing {
+    fn holds(&mut self, root: &Path, file: &str, function: &str) -> bool {
+        let package = root.join(file).parent().unwrap_or(root).to_path_buf();
+        self.0
+            .entry(package)
+            .or_insert_with_key(|package| {
+                let sources = crate::codegen_go::package_sources(root, package, None);
+                crate::lang::go::never_failing(&sources)
+            })
+            .contains(function)
+    }
 }
 
 /// A place where an export fails on purpose.
@@ -411,6 +442,8 @@ pub fn raise_sites(lang: Lang, root: &Path, exports: &[(String, String, u32)]) -
     if !reads_raises(lang) {
         return Vec::new();
     }
+    let _target = (lang == Lang::Go).then(crate::lang::go::target_scope);
+    let mut never_failing = NeverFailing::default();
     let mut out = Vec::new();
     for same_file in exports.chunk_by(|a, b| a.1 == b.1) {
         let file = &same_file[0].1;
@@ -430,7 +463,8 @@ pub fn raise_sites(lang: Lang, root: &Path, exports: &[(String, String, u32)]) -
             if start >= lines.len() {
                 continue;
             }
-            for at in raise_lines(lang, &code, body(lang, &lines, start)) {
+            let never_fails = || never_failing.holds(root, file, name);
+            for at in raise_lines(lang, &code, body(lang, &lines, start), never_fails) {
                 out.push(RaiseSite {
                     export: name.clone(),
                     file: file.clone(),
@@ -449,6 +483,8 @@ pub fn raises(lang: Lang, root: &Path, exports: &[(String, String, u32)]) -> Vec
     if !reads_raises(lang) {
         return Vec::new();
     }
+    let _target = (lang == Lang::Go).then(crate::lang::go::target_scope);
+    let mut never_failing = NeverFailing::default();
     let mut out = Vec::new();
     for same_file in exports.chunk_by(|a, b| a.1 == b.1) {
         let file = &same_file[0].1;
@@ -468,7 +504,8 @@ pub fn raises(lang: Lang, root: &Path, exports: &[(String, String, u32)]) -> Vec
             if start >= lines.len() {
                 continue;
             }
-            if let Some(at) = raise_line(lang, &code, body(lang, &lines, start)) {
+            let never_fails = || never_failing.holds(root, file, name);
+            if let Some(at) = raise_line(lang, &code, body(lang, &lines, start), never_fails) {
                 out.push(Raise {
                     export: name.clone(),
                     site: format!("{file}:{}", at + 1),
@@ -479,13 +516,85 @@ pub fn raises(lang: Lang, root: &Path, exports: &[(String, String, u32)]) -> Vec
     out
 }
 
-/// Names of the functions with at least one recorded case that failed.
+/// Names of the functions with at least one recorded case that failed, of the classes whose
+/// constructor failed (`Store`) and of the methods that failed (`Store.Put`).
 pub fn recorded_errors(cases: &str) -> BTreeSet<String> {
-    crate::lang::without_bom(cases)
+    let failed = |v: &Value| v.get("error").is_some() || v.get("panic").is_some();
+    let mut out = BTreeSet::new();
+    for case in crate::lang::without_bom(cases)
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .filter(|c| c.get("error").is_some() || c.get("panic").is_some())
-        .filter_map(|c| c["fn"].as_str().map(str::to_string))
+    {
+        if let Some(name) = case["fn"].as_str().filter(|_| failed(&case)) {
+            out.insert(name.to_string());
+        }
+        let Some(class) = case["class"].as_str() else {
+            continue;
+        };
+        let calls = case["calls"].as_array().into_iter().flatten();
+        let steps = calls.map(|call| format!("{class}.{}", call["method"].as_str().unwrap_or("")));
+        let results = case["results"].as_array().into_iter().flatten();
+        out.extend(
+            std::iter::once(class.to_string())
+                .chain(steps)
+                .zip(results)
+                .filter(|(_, result)| failed(result))
+                .map(|(name, _)| name),
+        );
+    }
+    out
+}
+
+struct Ported<'a> {
+    name: String,
+    rust_name: String,
+    recorded_as: String,
+    original: &'a ExportedFn,
+}
+
+fn ported(manifest: &Manifest) -> Vec<Ported<'_>> {
+    let functions = manifest.exports.iter().map(|f| Ported {
+        name: f.name.clone(),
+        rust_name: snake_case(&f.name),
+        recorded_as: f.name.clone(),
+        original: f,
+    });
+    let go_types = manifest
+        .classes
+        .iter()
+        .filter_map(|c| Some((c, c.made_by.as_ref()?)));
+    let of_go_types = go_types.flat_map(|(c, made_by)| {
+        let methods = c.methods.iter().map(move |m| Ported {
+            name: format!("{}.{}", c.name, m.name),
+            rust_name: snake_case(&m.name),
+            recorded_as: format!("{}.{}", c.name, m.name),
+            original: m,
+        });
+        std::iter::once(Ported {
+            name: made_by.name.clone(),
+            rust_name: "new".into(),
+            recorded_as: c.name.clone(),
+            original: made_by,
+        })
+        .chain(methods)
+    });
+    functions.chain(of_go_types).collect()
+}
+
+pub(crate) fn ported_places(manifest: &Manifest) -> Vec<(String, String, u32)> {
+    ported(manifest)
+        .into_iter()
+        .map(|p| (p.name, p.original.file.clone(), p.original.line))
+        .collect()
+}
+
+pub(crate) fn failing_in_rust(manifest: &Manifest, cases: &str) -> BTreeSet<String> {
+    let raised = raises(manifest.language, &manifest.root, &ported_places(manifest));
+    let failed = recorded_errors(cases);
+    ported(manifest)
+        .into_iter()
+        .filter(|p| failed.contains(&p.recorded_as) || raised.iter().any(|r| r.export == p.name))
+        .map(|p| p.rust_name)
         .collect()
 }
 
@@ -693,14 +802,14 @@ pub fn panics(port: &str) -> Vec<Panic> {
 
 /// The `error cases` and `panics` checks of `gate`.
 pub fn checks(crate_dir: &Path, manifest: &Manifest) -> Vec<Check> {
-    let exports: Vec<(String, String, u32)> = manifest
-        .exports
-        .iter()
-        .map(|f| (f.name.clone(), f.file.clone(), f.line))
-        .collect();
-    let raised = raises(manifest.language, &manifest.root, &exports);
+    let raised = raises(manifest.language, &manifest.root, &ported_places(manifest));
     let cases = std::fs::read_to_string(crate_dir.join(crate::harness::CASES)).unwrap_or_default();
     let failed = recorded_errors(&cases);
+    let failed: BTreeSet<String> = ported(manifest)
+        .into_iter()
+        .filter(|p| failed.contains(&p.recorded_as))
+        .map(|p| p.name)
+        .collect();
     let unreached: Vec<String> = raised
         .iter()
         .filter(|r| !failed.contains(&r.export))
@@ -734,19 +843,14 @@ pub fn checks(crate_dir: &Path, manifest: &Manifest) -> Vec<Check> {
             }
         } else {
             format!(
-                "no recorded case reaches these error paths: add inputs that fail (record --inputs)\n{}",
+                "{NOT_REACHED}: add inputs that fail (record --inputs)\n{}",
                 unreached.join("\n")
             )
         },
     );
 
     let port = std::fs::read_to_string(crate_dir.join("src/port.rs")).unwrap_or_default();
-    let fails: BTreeSet<String> = manifest
-        .exports
-        .iter()
-        .filter(|f| failed.contains(&f.name) || raised.iter().any(|r| r.export == f.name))
-        .map(|f| snake_case(&f.name))
-        .collect();
+    let fails = failing_in_rust(manifest, &cases);
     let bad: Vec<String> = panics(&port)
         .into_iter()
         .filter(|p| fails.contains(&p.function))
@@ -1392,6 +1496,63 @@ pub fn real_after_tests(v: Option<i64>) -> i64 {
     }
 
     #[test]
+    fn a_go_type_counts_the_failures_of_its_constructor_and_methods() {
+        let dir = crate::app::temp_dir("error-paths-go-type").unwrap();
+        let store = "package store\n\nimport \"errors\"\n\ntype Store struct{ n int }\n\n\
+                     func NewStore(n int) (*Store, error) {\n\tif n < 0 {\n\t\t\
+                     return nil, errors.New(\"negative\")\n\t}\n\treturn &Store{n}, nil\n}\n";
+        let take = "package store\n\nimport \"errors\"\n\n\
+                    func (s *Store) Take(n int) (int, error) {\n\tif n > s.n {\n\t\t\
+                    return 0, errors.New(\"too few\")\n\t}\n\ts.n -= n\n\treturn s.n, nil\n}\n\n\
+                    func (s *Store) Left() int { return s.n }\n";
+        std::fs::write(dir.join("store.go"), store).unwrap();
+        std::fs::write(dir.join("take.go"), take).unwrap();
+        let mut classes = crate::lang::go::file_exports("store.go", store, &[take]).1;
+        for m in &mut classes[0].methods {
+            m.file = "take.go".into();
+        }
+        let manifest: Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": dir,
+            "unit": "./",
+            "language": Lang::Go,
+            "kind": crate::bridge::Kind::Ffi,
+            "crate_name": "store-rs",
+            "exports": [],
+            "classes": classes,
+        }))
+        .unwrap();
+        let check = |cases: &[serde_json::Value]| {
+            let cases: String = cases.iter().map(|c| format!("{c}\n")).collect();
+            std::fs::write(dir.join(crate::harness::CASES), &cases).unwrap();
+            let failing = failing_in_rust(&manifest, &cases);
+            (checks(&dir, &manifest).remove(0), failing)
+        };
+        let scenario = |n: i64, results: serde_json::Value| {
+            let calls = serde_json::json!([{"method": "Take", "args": [5]}]);
+            serde_json::json!({"class": "Store", "ctor": [n], "calls": calls, "results": results})
+        };
+        let negative = scenario(-1, serde_json::json!([{"error": "negative"}]));
+        let (found, failing) = check(std::slice::from_ref(&negative));
+        assert!(!found.passed);
+        assert_eq!(
+            found.detail,
+            "no recorded case reaches these error paths: add inputs that fail (record --inputs)\n\
+             Store.Take fails at take.go:7"
+        );
+        assert_eq!(failing, BTreeSet::from(["new".into(), "take".into()]));
+        let few = scenario(1, serde_json::json!([{"ok": true}, {"error": "too few"}]));
+        let (found, _) = check(&[negative, few]);
+        assert!(found.passed, "{}", found.detail);
+        assert_eq!(
+            found.detail,
+            "each of the 2 functions that raise an error on purpose (`NewStore` and `Store.Take`) \
+             has a recorded failing case"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn raises_and_raise_sites_ignore_enable_blocks() {
         let dir = crate::app::temp_dir("error-paths-enable-block").unwrap();
         let original = "export function add(a: number, b: number): number {\n  return a + b;\n}\nexport function div(a: number, b: number): number {\n  if (b === 0) throw new Error('zero');\n  return a / b;\n}\n";
@@ -1476,6 +1637,77 @@ pub fn real_after_tests(v: Option<i64>) -> i64 {
             ]
         );
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_go_function_that_only_returns_nil_errors_never_fails() {
+        let dir = crate::app::temp_dir("error-paths-go-nil-errors").unwrap();
+        let source = "package p\n\n\
+             func (s *Store) Close() error { return nil }\n\
+             func Size(n int) (int, error) {\n\tif n > 1 {\n\t\treturn n, nil\n\t}\n\treturn 0, nil\n}\n\
+             func Full() error { return ErrFull }\n\
+             func Named() (err error) {\n\tdefer func() { err = ErrFull }()\n\treturn nil\n}\n\
+             func Stop() error { panic(\"stop\") }\n\
+             func Inner() (int, error) { return size() }\n\
+             func (s *Store) Write(b []byte) (n int, err error) {\n\tn = len(b)\n\treturn\n}\n\
+             func Assigned() (n int, err error) {\n\tn, err = size()\n\treturn\n}\n\
+             func Outer(n int) (int, error) { return Size(n) }\n\
+             func Again(n int) error {\n\tif n > 0 {\n\t\treturn Again(n - 1)\n\t}\n\treturn nil\n}\n\
+             func (s *Store) WriteString(t string) (int, error) { return s.Write([]byte(t)) }\n\
+             func (s *Store) Flush() error { return s.flush() }\n\
+             func (s *Store) Sync() error { return s.sync() }\n\
+             func Through(sync func() error) error { return sync() }\n\
+             func Later() error {\n\tf := func() error { return ErrFull }\n\tkeep(f)\n\treturn nil\n}\n";
+        std::fs::write(dir.join("p.go"), source).unwrap();
+        std::fs::write(
+            dir.join("q.go"),
+            "package p\n\n\
+             func (s *Store) flush() error { return nil }\n\
+             func (s *Store) sync() error { return ErrFull }\n\
+             func (o *Other) sync() error { return nil }\n\
+             func sync() error { return nil }\n",
+        )
+        .unwrap();
+        let line = |head: &str| {
+            let at = source.lines().position(|l| l.starts_with(head)).unwrap();
+            u32::try_from(at + 1).unwrap()
+        };
+        let exports: Vec<(String, String, u32)> = [
+            ("Store.Close", "func (s *Store) Close"),
+            ("Size", "func Size"),
+            ("Full", "func Full"),
+            ("Named", "func Named"),
+            ("Stop", "func Stop"),
+            ("Inner", "func Inner"),
+            ("Store.Write", "func (s *Store) Write("),
+            ("Assigned", "func Assigned"),
+            ("Outer", "func Outer"),
+            ("Again", "func Again"),
+            ("Store.WriteString", "func (s *Store) WriteString"),
+            ("Store.Flush", "func (s *Store) Flush"),
+            ("Store.Sync", "func (s *Store) Sync"),
+            ("Through", "func Through"),
+            ("Later", "func Later"),
+        ]
+        .map(|(name, head)| (name.to_string(), "p.go".to_string(), line(head)))
+        .to_vec();
+        let failing: Vec<String> = raises(Lang::Go, &dir, &exports)
+            .into_iter()
+            .map(|r| r.export)
+            .collect();
+        assert_eq!(
+            failing,
+            [
+                "Full",
+                "Named",
+                "Stop",
+                "Inner",
+                "Assigned",
+                "Store.Sync",
+                "Through"
+            ]
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

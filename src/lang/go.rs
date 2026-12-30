@@ -12,7 +12,7 @@ use super::syntax::{self, named_children, text};
 use crate::risks::Risk;
 use crate::ts::deps::CrateMatch;
 use crate::ts::discover::{FileKind, Package, SourceFile, Workspace};
-use crate::ts::exports::{ExportedFn, Param};
+use crate::ts::exports::{ExportedClass, ExportedFn, Param};
 use crate::ts::scan::{FileFacts, Import};
 
 fn language() -> tree_sitter::Language {
@@ -1623,7 +1623,7 @@ fn nested_go_to_ts_with_map_keys(
             .map(|v| format!("Record<string, {v}>"));
     }
     if t.starts_with('*') {
-        return Err(format!("takes or returns a pointer (`{t}`)"));
+        return Err(pointer_reason(t));
     }
     if t.starts_with("func") {
         return Err("takes or returns a function".into());
@@ -1742,9 +1742,56 @@ fn custom_codecs(root: Node, source: &str, aliases: &[super::TypeAlias]) -> Vec<
         .collect()
 }
 
+struct Receiver<'a> {
+    name: Option<&'a str>,
+    owner: &'a str,
+    pointer: bool,
+}
+
+fn receiver<'a>(method: Node, source: &'a str) -> Option<Receiver<'a>> {
+    let receiver = method.child_by_field_name("receiver")?;
+    let param = go_items(receiver)
+        .into_iter()
+        .find(|n| n.kind() == "parameter_declaration")?;
+    let mut ty = param.child_by_field_name("type")?;
+    let mut pointer = false;
+    loop {
+        ty = match ty.kind() {
+            "parenthesized_type" => *go_items(ty).first()?,
+            "pointer_type" if !pointer => {
+                pointer = true;
+                *go_items(ty).first()?
+            }
+            "generic_type" => ty.child_by_field_name("type")?,
+            "type_identifier" => break,
+            _ => return None,
+        };
+    }
+    Some(Receiver {
+        name: param.child_by_field_name("name").map(|n| text(n, source)),
+        owner: text(ty, source),
+        pointer,
+    })
+}
+
+pub(crate) fn alias_names(source: &str) -> Vec<(String, String)> {
+    syntax::parse(&language(), source).map_or_else(Vec::new, |tree| {
+        type_aliases(tree.root_node(), source)
+            .into_iter()
+            .map(|alias| (alias.name, alias.target))
+            .collect()
+    })
+}
+
+pub(crate) struct ExportedMethod {
+    pub owner: String,
+    pub name: String,
+    pub line: u32,
+}
+
 /// Exported methods declared on an exported type name, as `(*Type).Method` or `Type.Method`, with
 /// their lines. Aliases are not resolved.
-pub(crate) fn exported_methods(source: &str) -> Vec<(String, u32)> {
+pub(crate) fn exported_methods(source: &str) -> Vec<ExportedMethod> {
     let Some(tree) = syntax::parse(&language(), source) else {
         return Vec::new();
     };
@@ -1756,39 +1803,24 @@ pub(crate) fn exported_methods(source: &str) -> Vec<(String, u32)> {
             if !name.starts_with(char::is_uppercase) {
                 return None;
             }
-            let receiver = node.child_by_field_name("receiver")?;
-            let param = go_items(receiver)
-                .into_iter()
-                .find(|n| n.kind() == "parameter_declaration")?;
-            let mut ty = param.child_by_field_name("type")?;
-            let mut pointer = false;
-            loop {
-                ty = match ty.kind() {
-                    "parenthesized_type" => *go_items(ty).first()?,
-                    "pointer_type" if !pointer => {
-                        pointer = true;
-                        *go_items(ty).first()?
-                    }
-                    "generic_type" => ty.child_by_field_name("type")?,
-                    "type_identifier" => break,
-                    _ => return None,
-                };
-            }
-            let base = text(ty, source);
-            if !base.starts_with(char::is_uppercase) {
+            let Receiver { owner, pointer, .. } = receiver(node, source)?;
+            if !owner.starts_with(char::is_uppercase) {
                 return None;
             }
-            let method = if pointer {
-                format!("(*{base}).{name}")
-            } else {
-                format!("{base}.{name}")
-            };
-            Some((method, syntax::line(node)))
+            Some(ExportedMethod {
+                owner: owner.to_string(),
+                name: if pointer {
+                    format!("(*{owner}).{name}")
+                } else {
+                    format!("{owner}.{name}")
+                },
+                line: syntax::line(node),
+            })
         })
         .collect()
 }
 
-/// Exported top-level functions. Methods stay with their types: Go has no classes to bridge.
+/// Exported top-level functions.
 pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
     exports_with_sources(path, source, &[])
 }
@@ -1797,12 +1829,40 @@ pub fn exports(path: &str, source: &str) -> Vec<ExportedFn> {
 /// `types.go` is visible to a function in `api.go`, as the Go compiler sees it. A source whose
 /// package name differs is ignored.
 pub fn exports_with_sources(path: &str, source: &str, others: &[&str]) -> Vec<ExportedFn> {
+    file_exports(path, source, others).0
+}
+
+pub(crate) type FileExports = (Vec<ExportedFn>, Vec<ExportedClass>);
+
+pub(crate) fn file_exports(path: &str, source: &str, others: &[&str]) -> FileExports {
     if !path.ends_with(".go") || path.ends_with("_test.go") {
-        return Vec::new();
+        return FileExports::default();
     }
     let sources = std::iter::once((path, source, true))
         .chain(others.iter().map(|other| (path, *other, false)));
     package_exports(sources).remove(path).unwrap_or_default()
+}
+
+fn pointer_reason(ty: &str) -> String {
+    format!("takes or returns a pointer (`{ty}`)")
+}
+
+pub(crate) fn settle_functions(functions: &mut Vec<ExportedFn>, ported: &[ExportedClass]) {
+    for class in ported {
+        let Some(made_by) = &class.made_by else {
+            continue;
+        };
+        functions.retain(|f| made_by.name != f.name || made_by.file != f.file);
+        let pointer = pointer_reason(&format!("*{}", class.name));
+        for f in functions.iter_mut() {
+            if f.blocker.as_ref() == Some(&pointer) {
+                f.blocker = Some(format!(
+                    "takes or returns a `*{}`, and in the port only `{}` makes one",
+                    class.name, made_by.name
+                ));
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -1819,7 +1879,7 @@ struct Declarations {
 /// caller wants exports for this file or only needs its declarations.
 pub(crate) fn package_exports<'a>(
     files: impl IntoIterator<Item = (&'a str, &'a str, bool)>,
-) -> HashMap<String, Vec<ExportedFn>> {
+) -> HashMap<String, FileExports> {
     let mut packages = HashMap::<_, Declarations>::new();
     let mut trees = Vec::new();
     for (path, source, selected) in files {
@@ -1882,16 +1942,28 @@ pub(crate) fn package_exports<'a>(
     for context in packages.values_mut() {
         context.wire = resolve_defined(&mut context.structs, &context.defined, &context.aliases);
     }
-    trees
-        .into_iter()
+    let mut out: HashMap<String, FileExports> = trees
+        .iter()
         .filter(|(_, _, selected, _, _)| *selected)
         .map(|(path, source, _, tree, key)| {
-            (
-                path.to_owned(),
-                exports_in(path, source, tree.root_node(), &packages[&key]),
-            )
+            let functions = exports_in(path, source, tree.root_node(), &packages[key]);
+            ((*path).to_owned(), (functions, Vec::new()))
         })
-        .collect()
+        .collect();
+    for (key, context) in &packages {
+        let members: Vec<_> = trees.iter().filter(|(.., owner)| owner == key).collect();
+        let files: Vec<_> = members
+            .iter()
+            .map(|(path, source, _, tree, _)| (*path, *source, tree.root_node()))
+            .collect();
+        for (at, class) in classes_in(&files, context) {
+            let (path, _, selected, ..) = members[at];
+            if *selected && let Some((_, classes)) = out.get_mut(*path) {
+                classes.push(class);
+            }
+        }
+    }
+    out
 }
 
 impl Declarations {
@@ -3325,13 +3397,61 @@ fn container_write(
 }
 
 fn exports_in(path: &str, source: &str, root: Node, context: &Declarations) -> Vec<ExportedFn> {
+    let functions = named_children(root)
+        .into_iter()
+        .filter(|node| node.kind() == "function_declaration");
+    signatures_in(path, source, root, context, functions, None)
+}
+
+fn result_types(node: Node, source: &str) -> Vec<String> {
+    let mut results = Vec::new();
+    let Some(r) = node.child_by_field_name("result") else {
+        return results;
+    };
+    if r.kind() != "parameter_list" {
+        return vec![text(r, source).to_string()];
+    }
+    for p in named_children(r)
+        .into_iter()
+        .filter(|p| p.kind() != "comment")
+    {
+        let t = p
+            .child_by_field_name("type")
+            .map_or("", |t| text(t, source))
+            .to_string();
+        let mut cursor = p.walk();
+        let count = p.children_by_field_name("name", &mut cursor).count().max(1);
+        results.extend(std::iter::repeat_n(t, count));
+    }
+    results
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Made {
+    Pointer,
+    Value,
+}
+
+fn made_type(result: &str, class: &str) -> Option<Made> {
+    let (ty, made) = match result.trim().strip_prefix('*') {
+        Some(ty) => (ty, Made::Pointer),
+        None => (result, Made::Value),
+    };
+    (ty.split('[').next().unwrap_or(ty).trim() == class).then_some(made)
+}
+
+fn signatures_in<'t>(
+    path: &str,
+    source: &str,
+    root: Node,
+    context: &Declarations,
+    nodes: impl IntoIterator<Item = Node<'t>>,
+    class: Option<&str>,
+) -> Vec<ExportedFn> {
     let aliases = &context.aliases;
     let imports = go_import_bindings(root, source);
     let mut out = Vec::new();
-    for node in named_children(root) {
-        if node.kind() != "function_declaration" {
-            continue;
-        }
+    for node in nodes {
         let name = node
             .child_by_field_name("name")
             .map(|n| text(n, source).to_string())
@@ -3402,25 +3522,7 @@ fn exports_in(path: &str, source: &str, root: Node, context: &Declarations) -> V
             }
         }
         // Results: none, one type, or a list; a trailing `error` is the error channel.
-        let mut results: Vec<String> = Vec::new();
-        if let Some(r) = node.child_by_field_name("result") {
-            if r.kind() == "parameter_list" {
-                for p in named_children(r)
-                    .into_iter()
-                    .filter(|p| p.kind() != "comment")
-                {
-                    let t = p
-                        .child_by_field_name("type")
-                        .map_or("", |t| text(t, source))
-                        .to_string();
-                    let mut cursor = p.walk();
-                    let count = p.children_by_field_name("name", &mut cursor).count().max(1);
-                    results.extend(std::iter::repeat_n(t, count));
-                }
-            } else {
-                results.push(text(r, source).to_string());
-            }
-        }
+        let mut results = result_types(node, source);
         let fallible = results.last().is_some_and(|r| {
             super::resolve_type_aliases(r, aliases)
                 .is_ok_and(|resolved| resolved.text.trim() == "error")
@@ -3437,6 +3539,15 @@ fn exports_in(path: &str, source: &str, root: Node, context: &Declarations) -> V
                     .as_ref()
                     .map_or_else(|_| r.clone(), |resolved| resolved.text.clone()),
             );
+            if node.kind() == "function_declaration"
+                && class.is_some_and(|class| {
+                    resolved
+                        .as_ref()
+                        .is_ok_and(|resolved| made_type(&resolved.text, class).is_some())
+                })
+            {
+                continue;
+            }
             match resolved
                 .as_ref()
                 .map_err(Clone::clone)
@@ -3465,7 +3576,12 @@ fn exports_in(path: &str, source: &str, root: Node, context: &Declarations) -> V
         );
         if blocker.is_none() {
             let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
-            blocker = super::effects::function_reason(super::Lang::Go, &names, text(node, source));
+            let judge = if class.is_some() {
+                super::effects::reason
+            } else {
+                super::effects::function_reason
+            };
+            blocker = judge(super::Lang::Go, &names, text(node, source));
         }
         // The wire type T[] represents both slices and fixed arrays.
         // Only the Go underlying type tells us if an outer write is shared.
@@ -3515,6 +3631,16 @@ fn exports_in(path: &str, source: &str, root: Node, context: &Declarations) -> V
                 }
             }
         }
+        if class.is_some()
+            && let Some(changed) = mutates.first()
+        {
+            blocker.get_or_insert_with(|| {
+                format!(
+                    "mutates its argument `{changed}` in place: the recording only compares \
+                     return values, not the arguments after the call"
+                )
+            });
+        }
         out.push(ExportedFn {
             mutates,
             prints,
@@ -3542,6 +3668,629 @@ fn exports_in(path: &str, source: &str, root: Node, context: &Declarations) -> V
         });
     }
     out
+}
+
+struct MethodNode<'a> {
+    at: usize,
+    node: Node<'a>,
+    name: &'a str,
+    receiver: Receiver<'a>,
+}
+
+struct PackageCode<'a, 'b> {
+    files: &'b [(&'a str, &'a str, Node<'a>)],
+    functions: Vec<(usize, Node<'a>)>,
+    methods: Vec<MethodNode<'a>>,
+    variables: Vec<(usize, Node<'a>)>,
+}
+
+fn classes_in<'a>(
+    files: &[(&'a str, &'a str, Node<'a>)],
+    context: &Declarations,
+) -> Vec<(usize, ExportedClass)> {
+    let mut functions = Vec::new();
+    let mut methods = Vec::new();
+    let mut variables = Vec::new();
+    let mut structs = Vec::new();
+    for (at, (_, source, root)) in files.iter().enumerate() {
+        for node in named_children(*root) {
+            match node.kind() {
+                "function_declaration" => functions.push((at, node)),
+                "method_declaration" => {
+                    if let (Some(name), Some(receiver)) =
+                        (node.child_by_field_name("name"), receiver(node, source))
+                    {
+                        methods.push(MethodNode {
+                            at,
+                            node,
+                            name: text(name, source),
+                            receiver,
+                        });
+                    }
+                }
+                "type_declaration" => structs.extend(
+                    named_children(node)
+                        .into_iter()
+                        .filter(|spec| spec.kind() == "type_spec")
+                        .map(|spec| (at, spec)),
+                ),
+                "var_declaration" => syntax::walk(node, |n| {
+                    if n.kind() == "var_spec" {
+                        variables.push((at, n));
+                    }
+                }),
+                _ => {}
+            }
+        }
+    }
+    let package = PackageCode {
+        files,
+        functions,
+        methods,
+        variables,
+    };
+    structs
+        .into_iter()
+        .filter_map(|(at, spec)| Some((at, class_of(&package, context, at, spec)?)))
+        .collect()
+}
+
+fn class_of(
+    package: &PackageCode,
+    context: &Declarations,
+    at: usize,
+    spec: Node,
+) -> Option<ExportedClass> {
+    let PackageCode {
+        files,
+        functions,
+        methods,
+        ..
+    } = package;
+    let (path, source, _) = files[at];
+    let name = text(spec.child_by_field_name("name")?, source);
+    let fields = spec
+        .child_by_field_name("type")
+        .filter(|ty| ty.kind() == "struct_type")?;
+    if !name.starts_with(char::is_uppercase) {
+        return None;
+    }
+    let resolved = |ty: &str| {
+        super::resolve_type_aliases(ty, &context.aliases)
+            .map_or_else(|_| ty.to_string(), |resolved| resolved.text)
+    };
+    let makes = |wanted: &str| {
+        functions.iter().find_map(|(at, node)| {
+            let source = files[*at].1;
+            if text(node.child_by_field_name("name")?, source) != wanted {
+                return None;
+            }
+            let mut results: Vec<String> = result_types(*node, source)
+                .iter()
+                .map(|result| resolved(result))
+                .collect();
+            let fallible = results.last().is_some_and(|last| last.trim() == "error");
+            if fallible {
+                results.pop();
+            }
+            let [result] = results.as_slice() else {
+                return None;
+            };
+            Some((*at, *node, made_type(result, name)?, fallible))
+        })
+    };
+    let (made_at, made_node, made, fallible) =
+        makes(&format!("New{name}")).or_else(|| makes("New"))?;
+    let signatures = |at: usize, node: Node, class: Option<&str>| {
+        let (path, source, root) = files[at];
+        signatures_in(path, source, root, context, [node], class).pop()
+    };
+    signatures(made_at, made_node, None)?.blocker?;
+    let own: Vec<&MethodNode> = methods
+        .iter()
+        .filter(|m| resolved(m.receiver.owner) == name)
+        .collect();
+    let mut exported: Vec<ExportedFn> = own
+        .iter()
+        .filter_map(|m| signatures(m.at, m.node, Some(name)))
+        .collect();
+    if exported.is_empty() {
+        return None;
+    }
+    let mut made_by = signatures(made_at, made_node, Some(name))?;
+    let hidden = |node: Node, at: usize, receiver: Option<&str>| {
+        hidden_reason(node, files[at].1).or_else(|| {
+            let mut seen = HashSet::from([node.id()]);
+            reason_through_calls(package, &own, node, at, receiver, &mut seen)
+        })
+    };
+    let itself = |ty: &Option<String>| ty.as_deref().is_some_and(|ty| names_type(ty, name));
+    let takes_itself = |f: &ExportedFn| f.params.iter().any(|p| itself(&p.native_type));
+    let stays = || format!("takes or returns a `{name}`, and only its methods can cross");
+    if made_by.blocker.is_none() {
+        made_by.blocker =
+            hidden(made_node, made_at, None).or_else(|| takes_itself(&made_by).then(stays));
+    }
+    for f in &mut exported {
+        if f.blocker.is_none()
+            && let Some(m) = own.iter().find(|m| m.name == f.name)
+        {
+            f.blocker = hidden(m.node, m.at, m.receiver.name)
+                .or_else(|| (takes_itself(f) || itself(&f.native_return)).then(stays));
+        }
+    }
+
+    let mut blockers = Vec::new();
+    if spec.child_by_field_name("type_parameters").is_some() {
+        blockers.push("generic: Go instantiates it per type".to_string());
+    }
+    let mut readable = Vec::new();
+    let mut state = Vec::new();
+    for field in direct_struct_fields(fields) {
+        let mut cursor = field.walk();
+        let names: Vec<&str> = field
+            .children_by_field_name("name", &mut cursor)
+            .map(|n| text(n, source))
+            .collect();
+        let ty = field
+            .child_by_field_name("type")
+            .map_or("", |t| text(t, source));
+        state.extend(names.iter().map(|name| (*name, ty)));
+        if names.is_empty() {
+            let pointer = if text(field, source).starts_with('*') && !ty.starts_with('*') {
+                "*"
+            } else {
+                ""
+            };
+            blockers.push(format!(
+                "embeds `{pointer}{ty}`, so callers reach its fields and methods too"
+            ));
+        }
+        readable.extend(
+            names
+                .into_iter()
+                .filter(|n| n.starts_with(char::is_uppercase)),
+        );
+    }
+    if !readable.is_empty() {
+        blockers.push(format!(
+            "has the exported {} `{}`, which callers can read and write",
+            if readable.len() == 1 {
+                "field"
+            } else {
+                "fields"
+            },
+            readable.join("`, `")
+        ));
+    }
+    if made == Made::Pointer && returns_nil(made_node, files[made_at].1, fallible) {
+        blockers.push(format!(
+            "`{}` can return nil without an error, and the port's `new` gives a value or an error",
+            made_by.name
+        ));
+    }
+    if made == Made::Value
+        && let Some(m) = own
+            .iter()
+            .find(|m| m.receiver.pointer && m.name.starts_with(char::is_uppercase))
+    {
+        blockers.push(format!(
+            "`{}` returns the value itself and `{}` has a pointer receiver: each Go copy has its \
+             own state, the Rust value has one",
+            made_by.name, m.name
+        ));
+    }
+    if let Some(m) = own
+        .iter()
+        .find(|m| compares_with_nil(m.node, files[m.at].1, m.receiver.name))
+    {
+        blockers.push(format!(
+            "`{}` handles a nil `*{name}`, and the wrapper has no Rust value to ask then",
+            m.name
+        ));
+    }
+    if let Some(wait) = waits_for_another_call(files, &own, &state) {
+        blockers.push(format!(
+            "{wait}, and the port runs the calls on one value one after another"
+        ));
+    }
+    if exported.iter().any(|f| f.name == "New") {
+        blockers.push("`New`: the port's `new` is the constructor".into());
+    }
+    if let Some((a, b)) = crate::bridge::rust_name_clash(&exported) {
+        blockers.push(format!(
+            "`{}` and `{}` both become `{}` in Rust",
+            a.name,
+            b.name,
+            crate::bridge::snake_case(&a.name)
+        ));
+    }
+    if exported
+        .iter()
+        .all(|f| f.native_return.as_deref() == Some("()"))
+    {
+        blockers.push(
+            "none of its methods returns anything: the recording compares what they return, so a \
+             port that does nothing would pass"
+                .into(),
+        );
+    }
+    Some(ExportedClass {
+        name: name.to_string(),
+        file: path.to_string(),
+        line: syntax::line(spec),
+        constructor: made_by.params.clone(),
+        methods: exported,
+        blocker: (!blockers.is_empty()).then(|| blockers.join("; ")),
+        made_by: Some(made_by),
+    })
+}
+
+fn compares_with_nil(method: Node, source: &str, receiver: Option<&str>) -> bool {
+    let mut compared = false;
+    syntax::walk(method, |n| {
+        if n.kind() == "binary_expression" {
+            let sides = [
+                n.child_by_field_name("left"),
+                n.child_by_field_name("right"),
+            ]
+            .map(|side| side.map(|side| text(side, source)));
+            compared |=
+                receiver.is_some() && sides.contains(&receiver) && sides.contains(&Some("nil"));
+        }
+    });
+    compared
+}
+
+fn hidden_reason(node: Node, source: &str) -> Option<String> {
+    super::effects::go_type_reason(text(node, source)).or_else(|| {
+        let mut started = Vec::new();
+        if waits_for_goroutines(node, source, &mut started) {
+            return None;
+        }
+        let line = started.first()?.lines().next()?;
+        Some(format!(
+            "starts a goroutine that goes on after the call (`{line}`): the recording holds only \
+             what the calls return"
+        ))
+    })
+}
+
+fn waits_for_goroutines<'a>(node: Node, source: &'a str, started: &mut Vec<&'a str>) -> bool {
+    if node.kind() == "go_statement" {
+        started.push(text(node, source));
+        return false;
+    }
+    let waits = match node.kind() {
+        "unary_expression" => text(node, source).starts_with("<-"),
+        "selector_expression" => node
+            .child_by_field_name("field")
+            .is_some_and(|field| text(field, source) == "Wait"),
+        _ => false,
+    };
+    named_children(node)
+        .into_iter()
+        .fold(waits, |waits, child| {
+            waits_for_goroutines(child, source, started) || waits
+        })
+}
+
+fn field_behind<'a>(node: Node, source: &'a str, receiver: &str) -> Option<&'a str> {
+    if node.kind() == "parenthesized_expression" {
+        return field_behind(*go_items(node).first()?, source, receiver);
+    }
+    let operand = node.child_by_field_name("operand")?;
+    if node.kind() == "selector_expression" && text(operand, source) == receiver {
+        return Some(text(node.child_by_field_name("field")?, source));
+    }
+    field_behind(operand, source, receiver)
+}
+
+fn has_a_default(communication: Node) -> bool {
+    let mut node = communication;
+    while let Some(parent) = node.parent() {
+        match parent.kind() {
+            "receive_statement" => node = parent,
+            "communication_case" => {
+                return parent.child_by_field_name("communication") == Some(node)
+                    && parent.parent().is_some_and(|select| {
+                        let cases = named_children(select);
+                        cases.iter().any(|case| case.kind() == "default_case")
+                    });
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn waits_for_another_call(
+    files: &[(&str, &str, Node)],
+    methods: &[&MethodNode],
+    state: &[(&str, &str)],
+) -> Option<String> {
+    let has_a_mutex = state.iter().any(|(_, ty)| {
+        ["sync.Mutex", "sync.RWMutex", "sync.Locker"]
+            .iter()
+            .any(|mutex| ty.contains(mutex))
+    });
+    let unlocks = |name: &str| {
+        methods
+            .iter()
+            .any(|m| m.name == name && text(m.node, files[m.at].1).contains("Unlock"))
+    };
+    methods.iter().find_map(|m| {
+        let source = files[m.at].1;
+        let field_type = |node: Node| {
+            let name = field_behind(node, source, m.receiver.name?)?;
+            state
+                .iter()
+                .find(|(field, _)| *field == name)
+                .map(|(_, ty)| *ty)
+        };
+        let mut waits = Vec::new();
+        let mut locked = Vec::new();
+        let mut unlocked = Vec::new();
+        let mut a_helper_unlocks = false;
+        syntax::walk(m.node, |n| {
+            let part = |name: &str| n.child_by_field_name(name);
+            match n.kind() {
+                "send_statement" => {
+                    if part("channel").and_then(field_type).is_some() && !has_a_default(n) {
+                        waits.push(text(n, source));
+                    }
+                }
+                "unary_expression" => {
+                    if text(n, source).starts_with("<-")
+                        && part("operand").and_then(field_type).is_some()
+                        && !has_a_default(n)
+                    {
+                        waits.push(text(n, source));
+                    }
+                }
+                "range_clause" => {
+                    let channel = |ty: &str| ty.starts_with("chan") || ty.starts_with("<-chan");
+                    if let Some(right) = part("right")
+                        && field_type(right).is_some_and(channel)
+                    {
+                        waits.push(text(right, source));
+                    }
+                }
+                "selector_expression" => {
+                    let called = n
+                        .parent()
+                        .is_some_and(|call| call.child_by_field_name("function") == Some(n));
+                    let (Some(on), Some(name)) = (part("operand"), part("field")) else {
+                        return;
+                    };
+                    match text(name, source) {
+                        "Lock" | "RLock" if called => locked.push(text(on, source)),
+                        "Unlock" | "RUnlock" => unlocked.push(text(on, source)),
+                        "Wait"
+                            if field_type(on).is_some_and(|ty| {
+                                ty.contains("sync.Cond") || ty.contains("sync.WaitGroup")
+                            }) =>
+                        {
+                            waits.push(text(n, source));
+                        }
+                        helper => a_helper_unlocks |= unlocks(helper),
+                    }
+                }
+                _ => {}
+            }
+        });
+        if let Some(wait) = waits.first().and_then(|wait| wait.lines().next()) {
+            return Some(format!(
+                "`{}` can wait for another goroutine (`{wait}`)",
+                m.name
+            ));
+        }
+        let left = locked.into_iter().find(|on| !unlocked.contains(on))?;
+        (has_a_mutex && !a_helper_unlocks && m.name.starts_with(char::is_uppercase))
+            .then(|| format!("`{}` returns with `{left}` locked", m.name))
+    })
+}
+
+fn names_type(ty: &str, name: &str) -> bool {
+    ty.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .any(|word| word == name)
+}
+
+fn returned(statement: Node) -> Vec<Node> {
+    go_items(statement)
+        .first()
+        .map_or_else(Vec::new, |list| go_items(*list))
+}
+
+fn own_returns(node: Node) -> Vec<Node> {
+    match node.kind() {
+        "func_literal" => Vec::new(),
+        "return_statement" => vec![node],
+        _ => named_children(node)
+            .into_iter()
+            .flat_map(own_returns)
+            .collect(),
+    }
+}
+
+fn returns_nil(function: Node, source: &str, fallible: bool) -> bool {
+    let nil = |value: Option<&Node>| value.is_some_and(|v| text(*v, source) == "nil");
+    own_returns(function).into_iter().any(|statement| {
+        let values = returned(statement);
+        nil(values.first()) && (!fallible || nil(values.last()))
+    })
+}
+
+pub(crate) fn never_failing(sources: &[String]) -> HashSet<String> {
+    let files: Vec<_> = sources
+        .iter()
+        .filter_map(|source| {
+            let source = super::without_bom(source);
+            Some((source, syntax::parse(&language(), source)?))
+        })
+        .collect();
+    let functions: HashMap<String, (&str, Node)> = files
+        .iter()
+        .flat_map(|(source, tree)| {
+            named_children(tree.root_node())
+                .into_iter()
+                .filter(|node| matches!(node.kind(), "function_declaration" | "method_declaration"))
+                .filter_map(|node| {
+                    let name = text(node.child_by_field_name("name")?, source);
+                    let name = match receiver(node, source) {
+                        Some(receiver) => format!("{}.{name}", receiver.owner),
+                        None => name.to_string(),
+                    };
+                    Some((name, (*source, node)))
+                })
+        })
+        .collect();
+    functions
+        .keys()
+        .filter(|name| never_fails(&functions, name, &mut HashSet::new()))
+        .cloned()
+        .collect()
+}
+
+fn never_fails(
+    functions: &HashMap<String, (&str, Node)>,
+    name: &str,
+    seen: &mut HashSet<String>,
+) -> bool {
+    if !seen.insert(name.to_string()) {
+        return true;
+    }
+    let Some(&(source, function)) = functions.get(name) else {
+        return false;
+    };
+    let error = function
+        .child_by_field_name("result")
+        .and_then(|results| go_items(results).last().copied())
+        .and_then(|last| last.children_by_field_name("name", &mut last.walk()).last())
+        .map(|name| text(name, source));
+    let returns = own_returns(function);
+    !returns.is_empty()
+        && !error.is_some_and(|name| name != "_" && uses_the_name(function, source, name))
+        && returns.into_iter().all(|statement| {
+            returned(statement).last().is_none_or(|value| {
+                text(*value, source) == "nil"
+                    || passes_on(function, source, *value)
+                        .is_some_and(|called| never_fails(functions, &called, seen))
+            })
+        })
+}
+
+fn passes_on(function: Node, source: &str, value: Node) -> Option<String> {
+    if value.kind() != "call_expression" {
+        return None;
+    }
+    let called = value.child_by_field_name("function")?;
+    if called.kind() == "identifier" {
+        let name = text(called, source);
+        return (!uses_the_name(function, source, name)).then(|| name.to_string());
+    }
+    let on = text(called.child_by_field_name("operand")?, source);
+    let name = text(called.child_by_field_name("field")?, source);
+    let own = receiver(function, source)?;
+    (own.name == Some(on)).then(|| format!("{}.{name}", own.owner))
+}
+
+fn uses_the_name(function: Node, source: &str, name: &str) -> bool {
+    let is_called = |node: Node| {
+        node.parent()
+            .and_then(|call| call.child_by_field_name("function"))
+            == Some(node)
+    };
+    let mut used = false;
+    for part in ["parameters", "body"] {
+        if let Some(part) = function.child_by_field_name(part) {
+            syntax::walk(part, |node| {
+                used |=
+                    node.kind() == "identifier" && text(node, source) == name && !is_called(node);
+            });
+        }
+    }
+    used
+}
+
+fn reason_through_calls(
+    package: &PackageCode,
+    own: &[&MethodNode],
+    node: Node,
+    at: usize,
+    receiver: Option<&str>,
+    seen: &mut HashSet<usize>,
+) -> Option<String> {
+    let (_, source, root) = package.files[at];
+    let imports = go_import_bindings(root, source);
+    let mut used = Vec::new();
+    let body = node.child_by_field_name("body").unwrap_or(node);
+    syntax::walk(body, |n| match n.kind() {
+        "identifier" => used.push((None, text(n, source))),
+        "selector_expression" => {
+            if let (Some(on), Some(name)) = (
+                n.child_by_field_name("operand"),
+                n.child_by_field_name("field"),
+            ) {
+                used.push((Some(text(on, source)), text(name, source)));
+            }
+        }
+        _ => {}
+    });
+    for (on, name) in used {
+        let named = |node: Node, at: usize| {
+            node.child_by_field_name("name")
+                .is_some_and(|n| text(n, package.files[at].1) == name)
+        };
+        let mut called: Vec<(usize, Node, Option<&str>)> = Vec::new();
+        match on {
+            None => {
+                let declared = package.functions.iter().chain(&package.variables);
+                called.extend(
+                    declared
+                        .filter(|(at, node)| named(*node, *at))
+                        .map(|(at, node)| (*at, *node, None)),
+                );
+            }
+            Some(on) if imports.contains_key(on) => {}
+            Some(on) => {
+                let mine = receiver.is_none_or(|receiver| receiver == on);
+                called.extend(
+                    package
+                        .methods
+                        .iter()
+                        .filter(|m| m.name == name)
+                        .filter(|m| {
+                            let is_own = own.iter().any(|own| own.node.id() == m.node.id());
+                            if is_own {
+                                mine && !name.starts_with(char::is_uppercase)
+                            } else {
+                                receiver != Some(on)
+                            }
+                        })
+                        .map(|m| (m.at, m.node, m.receiver.name)),
+                );
+            }
+        }
+        for (at, node, receiver) in called {
+            if !seen.insert(node.id()) {
+                continue;
+            }
+            let source = package.files[at].1;
+            let reason =
+                super::effects::reason(super::Lang::Go, &["the receiver"], text(node, source))
+                    .or_else(|| hidden_reason(node, source))
+                    .or_else(|| reason_through_calls(package, own, node, at, receiver, seen));
+            if let Some(reason) = reason {
+                return Some(if node.kind() == "var_spec" {
+                    format!("uses `{name}`, which {reason}")
+                } else {
+                    format!("calls `{name}`, which {reason}")
+                });
+            }
+        }
+    }
+    None
 }
 
 /// The package clause of a Go file.
@@ -3624,17 +4373,22 @@ fn package_clause(root: Node, source: &str) -> Option<String> {
 pub fn used_exported_aliases(sources: &[String], functions: &[String]) -> Vec<String> {
     let mut used = HashSet::new();
     let mut aliases = HashSet::new();
-    for source in sources {
-        let Some(tree) = syntax::parse(&language(), source) else {
-            continue;
-        };
+    let trees: Vec<_> = sources
+        .iter()
+        .filter_map(|source| Some((source, syntax::parse(&language(), source)?)))
+        .collect();
+    let written: Vec<_> = trees
+        .iter()
+        .flat_map(|(source, tree)| type_aliases(tree.root_node(), source))
+        .collect();
+    aliases.extend(
+        written
+            .iter()
+            .map(|alias| alias.name.clone())
+            .filter(|name| name.starts_with(char::is_uppercase)),
+    );
+    for (source, tree) in &trees {
         let root = tree.root_node();
-        aliases.extend(
-            type_aliases(root, source)
-                .into_iter()
-                .map(|alias| alias.name)
-                .filter(|name| name.starts_with(char::is_uppercase)),
-        );
         // A defined type must travel with the wrapper too: `func Lookup(id ID)` names `ID`, and
         // the generated package needs `type ID string` to compile.
         for decl in named_children(root)
@@ -3659,12 +4413,21 @@ pub fn used_exported_aliases(sources: &[String], functions: &[String]) -> Vec<St
         }
         for function in named_children(root)
             .into_iter()
-            .filter(|node| node.kind() == "function_declaration")
+            .filter(|node| matches!(node.kind(), "function_declaration" | "method_declaration"))
         {
             let Some(name) = function.child_by_field_name("name") else {
                 continue;
             };
-            if !functions.iter().any(|wanted| wanted == text(name, source)) {
+            let mut name = text(name, source).to_string();
+            if function.kind() == "method_declaration" {
+                let Some(receiver) = receiver(function, source) else {
+                    continue;
+                };
+                let owner = super::resolve_type_aliases(receiver.owner, &written)
+                    .map_or_else(|_| receiver.owner.to_string(), |resolved| resolved.text);
+                name = format!("{owner}.{name}");
+            }
+            if !functions.contains(&name) {
                 continue;
             }
             for field in ["parameters", "result"] {
@@ -3687,6 +4450,14 @@ pub fn used_exported_aliases(sources: &[String], functions: &[String]) -> Vec<St
 }
 
 pub(crate) fn named_type_decls(sources: &[String], names: &[String]) -> Vec<(String, String)> {
+    type_decls_beside(sources, names, &[])
+}
+
+pub(crate) fn type_decls_beside(
+    sources: &[String],
+    names: &[String],
+    declared: &[String],
+) -> Vec<(String, String)> {
     fn dependencies(root: Node<'_>, source: &str) -> Vec<String> {
         let mut out = Vec::new();
         syntax::walk(root, |node| {
@@ -3724,7 +4495,10 @@ pub(crate) fn named_type_decls(sources: &[String], names: &[String]) -> Vec<(Str
                 .into_iter()
                 .filter(|n| matches!(n.kind(), "type_spec" | "type_alias"))
             {
-                let Some(name) = spec.child_by_field_name("name") else {
+                let Some(name) = spec
+                    .child_by_field_name("name")
+                    .filter(|name| !declared.iter().any(|d| d == text(*name, source)))
+                else {
                     continue;
                 };
                 let dependencies = spec
@@ -6116,6 +6890,460 @@ func Slice(v []*Inner) []*Inner { return v }
         );
     }
 
+    const VERIFIER: &str = "package scope\n\
+        import \"sync\"\n\
+        type Scope struct { Dir string; Revision int }\n\
+        type Verifier struct {\n\tmu sync.Mutex\n\tproject string\n\trevision uint64\n}\n\
+        func NewVerifier(project string, start uint64) *Verifier { return &Verifier{project: project, revision: start} }\n\
+        func VerifierFromEnv() (*Verifier, error) { return nil, nil }\n\
+        func (v *Verifier) Read(dir string) (Scope, error) { return Scope{dir, int(v.next())}, nil }\n\
+        func (v *Verifier) next() uint64 { v.revision++; return v.revision }\n";
+
+    fn only_class(source: &str) -> ExportedClass {
+        let (_, mut classes) = file_exports("a.go", source, &[]);
+        assert_eq!(classes.len(), 1, "{source}");
+        classes.remove(0)
+    }
+
+    fn class_reason(source: &str) -> Option<String> {
+        crate::bridge::class_reason(&only_class(source), &[], false)
+    }
+
+    #[test]
+    fn a_struct_behind_a_pointer_is_a_class_with_its_constructor_and_methods() {
+        let sibling = "package scope\nfunc (v *Verifier) Revision() uint64 { return v.revision }\n\
+                       func (v *Verifier) Reset() { v.revision = 0 }\n";
+        let (functions, classes) = file_exports("a.go", VERIFIER, &[sibling]);
+        let names: Vec<&str> = functions.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["NewVerifier", "VerifierFromEnv"]);
+        let [class] = classes.as_slice() else {
+            panic!("{classes:?}")
+        };
+        assert_eq!((class.name.as_str(), class.line), ("Verifier", 4));
+        assert_eq!(class.blocker, None);
+        assert_eq!(crate::bridge::class_reason(class, &[], false), None);
+        let made_by = class.made_by.as_ref().unwrap();
+        assert_eq!((made_by.name.as_str(), made_by.line), ("NewVerifier", 9));
+        assert_eq!(made_by.native_return.as_deref(), Some("(*Verifier)"));
+        assert_eq!(made_by.params, class.constructor);
+        assert_eq!(class.constructor[1].native_type.as_deref(), Some("uint64"));
+        let methods: Vec<(&str, Option<&str>)> = class
+            .methods
+            .iter()
+            .map(|f| (f.name.as_str(), f.native_return.as_deref()))
+            .collect();
+        assert_eq!(
+            methods,
+            [
+                ("Read", Some("(Scope, error)")),
+                ("Revision", Some("(uint64)")),
+                ("Reset", Some("()"))
+            ]
+        );
+        assert_eq!(class.methods[0].params[0].name, "dir");
+        assert_eq!(class.methods[0].returns, "{ Dir: string; Revision: int }");
+        assert!(file_exports("b.go", sibling, &[VERIFIER]).1.is_empty());
+    }
+
+    #[test]
+    fn a_class_is_made_by_its_own_constructor_or_by_new() {
+        let own = |constructors: &str| {
+            let source = format!(
+                "package demo\ntype Box struct {{ n int }}\n{constructors}\nfunc (b *Box) N() int {{ return b.n }}\n"
+            );
+            file_exports("a.go", &source, &[])
+                .1
+                .pop()
+                .map(|c| c.made_by.unwrap().name)
+        };
+        let made = |name: &str| Some(name.to_string());
+        assert_eq!(own("func New() *Box { return &Box{} }"), made("New"));
+        assert_eq!(
+            own(
+                "func New() *Box { return &Box{} }\nfunc NewBox(n int) (*Box, error) { return &Box{n}, nil }"
+            ),
+            made("NewBox")
+        );
+        assert_eq!(
+            own("func NewBox() Box { return Box{} }\nfunc (b Box) M() {}"),
+            made("NewBox")
+        );
+        assert_eq!(
+            own("type B = Box\nfunc NewBox() *B { return &B{} }"),
+            made("NewBox")
+        );
+        assert_eq!(own("func NewBox() int { return 1 }"), None);
+        assert_eq!(own("func NewBox() (*Box, int) { return nil, 1 }"), None);
+        assert_eq!(own("func OpenBox() *Box { return &Box{} }"), None);
+        assert_eq!(own("func NewBox() []*Box { return nil }"), None);
+    }
+
+    #[test]
+    fn a_type_that_is_plain_data_or_has_no_exported_method_is_no_class() {
+        for source in [
+            "package demo\ntype Point struct { X, Y int }\nfunc NewPoint(x, y int) Point { return Point{x, y} }\nfunc (p Point) Sum() int { return p.X + p.Y }",
+            "package demo\ntype Token struct { n int }\nfunc NewToken() *Token { return &Token{} }",
+            "package demo\ntype Token struct { n int }\nfunc NewToken() *Token { return &Token{} }\nfunc (t *Token) n2() int { return t.n }",
+            "package demo\ntype token struct { n int }\nfunc NewToken() *token { return &token{} }\nfunc (t *token) N() int { return t.n }",
+            "package demo\ntype Set map[string]bool\nfunc NewSet() Set { return Set{} }\nfunc (s Set) Has(k string) bool { return s[k] }",
+        ] {
+            assert!(file_exports("a.go", source, &[]).1.is_empty(), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_class_that_cannot_cross_says_why() {
+        let with = |fields: &str, rest: &str| {
+            format!(
+                "package demo\nimport (\"context\"; \"fmt\"; \"os\"; \"time\")\ntype Box struct {{ n int; {fields} }}\n{rest}\n"
+            )
+        };
+        let new = "func NewBox(n int) *Box { return &Box{n: n} }\n";
+        for (fields, rest, reason) in [
+            (
+                "Limit int",
+                format!("{new}func (b *Box) N() int {{ return b.n }}"),
+                "has the exported field `Limit`, which callers can read and write",
+            ),
+            (
+                "Limit, Size int; Name string",
+                format!("{new}func (b *Box) N() int {{ return b.n }}"),
+                "has the exported fields `Limit`, `Size`, `Name`, which callers can read and write",
+            ),
+            (
+                "sync.Mutex",
+                format!("{new}func (b *Box) N() int {{ return b.n }}"),
+                "embeds `sync.Mutex`, so callers reach its fields and methods too",
+            ),
+            (
+                "*base",
+                format!("{new}func (b *Box) N() int {{ return b.n }}"),
+                "embeds `*base`, so callers reach its fields and methods too",
+            ),
+            (
+                "sync.Mutex; Limit int",
+                format!("{new}func (b *Box) N() int {{ return b.n }}"),
+                "embeds `sync.Mutex`, so callers reach its fields and methods too; has the exported field `Limit`, which callers can read and write",
+            ),
+            (
+                "",
+                "func NewBox(f func()) *Box { return &Box{} }\nfunc (b *Box) N() int { return b.n }"
+                    .into(),
+                "`NewBox`: takes or returns a function",
+            ),
+            (
+                "",
+                "func NewBox(n ...int) *Box { return &Box{} }\nfunc (b *Box) N() int { return b.n }"
+                    .into(),
+                "`NewBox`: is variadic",
+            ),
+            (
+                "",
+                "func NewBox() *Box { return &Box{n: time.Now().Second()} }\nfunc (b *Box) N() int { return b.n }"
+                    .into(),
+                "`NewBox`: takes nothing and reads the clock or randomness (`time.Now`): one recorded case is one moment",
+            ),
+            (
+                "",
+                "func NewBox(s string) *Box { return &Box{n: len(os.Getenv(s))} }\nfunc (b *Box) N() int { return b.n }"
+                    .into(),
+                "`NewBox`: reads the environment (`os.Getenv`): the recording would hold this machine's value",
+            ),
+            (
+                "",
+                "func NewBox(n int) *Box { if n < 0 { return nil }; return &Box{n: n} }\nfunc (b *Box) N() int { return b.n }"
+                    .into(),
+                "`NewBox` can return nil without an error, and the port's `new` gives a value or an error",
+            ),
+            (
+                "",
+                "func NewBox(n int) (*Box, error) { if n < 0 { return nil, nil }; return &Box{n: n}, nil }\nfunc (b *Box) N() int { return b.n }"
+                    .into(),
+                "`NewBox` can return nil without an error, and the port's `new` gives a value or an error",
+            ),
+            (
+                "",
+                "func NewBox(n int) Box { return Box{n: n} }\nfunc (b Box) N() int { return b.n }\nfunc (b *Box) Inc() { b.n++ }"
+                    .into(),
+                "`NewBox` returns the value itself and `Inc` has a pointer receiver: each Go copy has its own state, the Rust value has one",
+            ),
+            (
+                "",
+                format!("{new}func (b *Box) Watch(c chan int) int {{ return b.n }}"),
+                "`Watch`: takes or returns a channel",
+            ),
+            (
+                "",
+                format!("{new}func (b *Box) Run(ctx context.Context) int {{ return b.n }}"),
+                "`Run`: uses `context.Context` from another package",
+            ),
+            (
+                "",
+                format!("{new}func (b *Box) Self() *Box {{ return b }}"),
+                "`Self`: takes or returns a pointer (`*Box`)",
+            ),
+            (
+                "",
+                format!("{new}func (b *Box) Print() int {{ fmt.Println(b.n); return b.n }}"),
+                "`Print`: prints (`fmt.Print`): the recording only compares return values, not output",
+            ),
+            (
+                "",
+                format!("{new}func (b *Box) Fill(xs []int) int {{ xs[0] = b.n; return b.n }}"),
+                "`Fill`: mutates its argument `xs` in place (assigns an element): the recording only compares return values, not the arguments after the call",
+            ),
+            (
+                "",
+                format!(
+                    "{new}func (b *Box) Home() string {{ return b.a() }}\nfunc (b *Box) a() string {{ return b.home() }}\nfunc (b *Box) home() string {{ return os.Getenv(\"HOME\") }}"
+                ),
+                "`Home`: calls `a`, which calls `home`, which reads the environment (`os.Getenv`): the recording would hold this machine's value",
+            ),
+            (
+                "",
+                format!("{new}func (b *Box) Inc() {{ b.n++ }}"),
+                "none of its methods returns anything: the recording compares what they return, so a port that does nothing would pass",
+            ),
+            (
+                "",
+                format!("{new}func (b *Box) New() int {{ return b.n }}"),
+                "`New`: the port's `new` is the constructor",
+            ),
+            (
+                "",
+                format!(
+                    "{new}func (b *Box) GetURL() int {{ return b.n }}\nfunc (b *Box) GetUrl() int {{ return b.n }}"
+                ),
+                "`GetURL` and `GetUrl` both become `get_url` in Rust",
+            ),
+        ] {
+            let source = with(fields, &rest);
+            assert_eq!(class_reason(&source).as_deref(), Some(reason), "{source}");
+        }
+        for (rest, name) in [
+            (
+                "func NewUnit(n int) *Unit { return &Unit{} }\nfunc (u *Unit) Next() Unit { return Unit{} }",
+                "Next",
+            ),
+            (
+                "func NewUnit(n int) *Unit { return &Unit{} }\nfunc (u *Unit) Same(all []Unit) bool { return len(all) == 1 }",
+                "Same",
+            ),
+            (
+                "func NewUnit(other Unit) *Unit { return &Unit{} }\nfunc (u *Unit) N() int { return 1 }",
+                "NewUnit",
+            ),
+        ] {
+            let source = format!("package demo\ntype Unit struct {{}}\n{rest}\n");
+            assert_eq!(
+                class_reason(&source),
+                Some(format!(
+                    "`{name}`: takes or returns a `Unit`, and only its methods can cross"
+                )),
+                "{source}"
+            );
+        }
+        assert_eq!(
+            class_reason(
+                "package demo\ntype Stack[T any] struct { items []T }\nfunc NewStack[T any]() *Stack[T] { return &Stack[T]{} }\nfunc (s *Stack[T]) Len() int { return len(s.items) }"
+            )
+            .as_deref(),
+            Some("generic: Go instantiates it per type")
+        );
+    }
+
+    #[test]
+    fn a_type_that_shows_more_than_its_calls_return_stays_in_go() {
+        let class = |fields: &str, rest: &str| {
+            class_reason(&format!(
+                "package demo\nimport (\"math/rand\"; \"os\"; \"sync\"; \"time\")\n\
+                 type Box struct {{ n int; {fields} }}\n{rest}\n"
+            ))
+        };
+        let new = "func NewBox(n int) *Box { return &Box{n: n} }\n";
+        let moment = "reads the clock or randomness (`time.Now`): one recorded case is one moment";
+        let machine =
+            "reads the environment (`os.Getenv`): the recording would hold this machine's value";
+        for (fields, rest, reason) in [
+            (
+                "",
+                "func NewBox(n int) *Box { return &Box{n: n + time.Now().Second()} }\nfunc (b *Box) N() int { return b.n }"
+                    .to_string(),
+                format!("`NewBox`: {moment}"),
+            ),
+            (
+                "at time.Time",
+                format!("{new}func (b *Box) Old(n int) bool {{ return int(time.Since(b.at)) > n }}"),
+                "`Old`: reads the clock or randomness (`time.Since`): one recorded case is one moment".into(),
+            ),
+            (
+                "",
+                format!(
+                    "{new}func (b *Box) Old(n int) bool {{ return b.now() > n }}\n\
+                     func (b *Box) now() int {{ return clock() }}\n\
+                     var clock = func() int {{ return time.Now().Second() }}"
+                ),
+                format!("`Old`: calls `now`, which uses `clock`, which {moment}"),
+            ),
+            (
+                "c ticker",
+                format!(
+                    "{new}func (b *Box) Old(n int) bool {{ return b.c.now() > n }}\n\
+                     type ticker struct{{}}\nfunc (ticker) now() int {{ return time.Now().Second() }}"
+                ),
+                format!("`Old`: calls `now`, which {moment}"),
+            ),
+            (
+                "",
+                "func NewBox(n int) *Box { return &Box{n: n + len(mode())} }\nfunc (b *Box) N() int { return b.n }\nfunc mode() string { return os.Getenv(\"MODE\") }"
+                    .into(),
+                format!("`NewBox`: calls `mode`, which {machine}"),
+            ),
+            (
+                "",
+                format!("{new}func (b *Box) Roll() int {{ return rand.Intn(b.n) }}"),
+                "`Roll`: takes nothing and reads the clock or randomness (`rand`): one recorded case is one moment".into(),
+            ),
+            (
+                "",
+                format!("{new}func (b *Box) Later(n int) int {{\n\tgo func() {{\n\t\tb.n += n\n\t}}()\n\treturn n\n}}"),
+                "`Later`: starts a goroutine that goes on after the call (`go func() {`): the recording holds only what the calls return".into(),
+            ),
+            (
+                "",
+                "func NewBox(n int) *Box { b := &Box{n: n}; go b.roll(); return b }\nfunc (b *Box) N() int { return b.n }\nfunc (b *Box) roll() { b.n = 0 }"
+                    .into(),
+                "`NewBox`: starts a goroutine that goes on after the call (`go b.roll()`): the recording holds only what the calls return".into(),
+            ),
+            (
+                "",
+                format!("{new}func (b *Box) N() int {{ if nil == b {{ return 0 }}; return b.n }}"),
+                "`N` handles a nil `*Box`, and the wrapper has no Rust value to ask then".into(),
+            ),
+        ] {
+            assert_eq!(class(fields, &rest), Some(reason), "{rest}");
+        }
+        for (fields, rest) in [
+            (
+                "dice *rand.Rand",
+                "func NewBox(seed int64) *Box { return &Box{dice: rand.New(rand.NewSource(seed))} }\nfunc (b *Box) Roll() int { return b.dice.Intn(6) }".to_string(),
+            ),
+            (
+                "",
+                format!("{new}func (b *Box) Both(n int) int {{ var all sync.WaitGroup; all.Add(1); go func() {{ defer all.Done(); b.n += n }}(); all.Wait(); return b.n }}"),
+            ),
+            (
+                "next *Box",
+                format!("{new}func (b *Box) Last() bool {{ return b.next == nil }}"),
+            ),
+            (
+                "at time.Time",
+                format!("{new}func (b *Box) Year() int {{ return b.at.Year() + int(time.Second) }}\nfunc Now() int {{ return time.Now().Second() }}"),
+            ),
+        ] {
+            assert_eq!(class(fields, &rest), None, "{rest}");
+        }
+    }
+
+    #[test]
+    fn a_type_whose_calls_wait_for_each_other_stays_in_go() {
+        let class = |fields: &str, methods: &str| {
+            class_reason(&format!(
+                "package demo\ntype Box struct {{ n int; {fields} }}\n\
+                 func NewBox(n int) *Box {{ return &Box{{n: n}} }}\n\
+                 func (b *Box) N() int {{ return b.n }}\n{methods}\n"
+            ))
+        };
+        let one_by_one = "and the port runs the calls on one value one after another";
+        for (fields, methods, wait) in [
+            (
+                "items chan int",
+                "func (b *Box) Pop() int { return <-b.items }",
+                "`Pop` can wait for another goroutine (`<-b.items`)",
+            ),
+            (
+                "items chan int",
+                "func (b *Box) Push(n int) int { b.items <- n; return n }",
+                "`Push` can wait for another goroutine (`b.items <- n`)",
+            ),
+            (
+                "items map[string]chan int",
+                "func (b *Box) Pop(k string) int {\n\tselect {\n\tcase n := <-b.items[k]:\n\t\treturn n\n\t}\n}",
+                "`Pop` can wait for another goroutine (`<-b.items[k]`)",
+            ),
+            (
+                "items <-chan int",
+                "func (b *Box) loop() { for n := range b.items { b.n += n } }",
+                "`loop` can wait for another goroutine (`b.items`)",
+            ),
+            (
+                "timer *time.Ticker",
+                "func (b *Box) Tick() int { <-b.timer.C; return b.n }",
+                "`Tick` can wait for another goroutine (`<-b.timer.C`)",
+            ),
+            (
+                "mu sync.Mutex; full *sync.Cond",
+                "func (b *Box) Pop() int { b.mu.Lock(); defer b.mu.Unlock(); b.full.Wait(); return b.n }",
+                "`Pop` can wait for another goroutine (`b.full.Wait`)",
+            ),
+            (
+                "group sync.WaitGroup",
+                "func (b *Box) Done() int { b.group.Wait(); return b.n }",
+                "`Done` can wait for another goroutine (`b.group.Wait`)",
+            ),
+            (
+                "mu sync.RWMutex",
+                "func (b *Box) Start() int { b.mu.RLock(); return b.n }",
+                "`Start` returns with `b.mu` locked",
+            ),
+            (
+                "mu sync.Mutex; keys map[string]*sync.Mutex",
+                "func (b *Box) Lock(k string) int { b.mu.Lock(); mu := b.keys[k]; b.mu.Unlock(); mu.Lock(); return b.n }",
+                "`Lock` returns with `mu` locked",
+            ),
+        ] {
+            assert_eq!(
+                class(fields, methods),
+                Some(format!("{wait}, {one_by_one}")),
+                "{methods}"
+            );
+        }
+        for (fields, methods) in [
+            (
+                "mu sync.RWMutex",
+                "func (b *Box) Add(n int) int { b.mu.Lock(); defer b.mu.Unlock(); b.n += n; return b.read() }\n\
+                 func (b *Box) Read() int { b.mu.RLock(); n := b.n; b.mu.RUnlock(); return n }\n\
+                 func (b *Box) read() int { return b.n }",
+            ),
+            (
+                "mu sync.Mutex",
+                "func (b *Box) Add(n int) int { b.lock(); defer b.mu.Unlock(); b.n += n; return b.n }\n\
+                 func (b *Box) lock() { b.mu.Lock() }",
+            ),
+            (
+                "mu sync.Mutex",
+                "func (b *Box) Add(n int) int { b.mu.Lock(); defer b.done(); b.n += n; return b.n }\n\
+                 func (b *Box) done() { b.mu.Unlock() }",
+            ),
+            (
+                "done chan struct{}",
+                "func (b *Box) Closed() bool {\n\tselect {\n\tcase <-b.done:\n\t\treturn true\n\tdefault:\n\t\treturn false\n\t}\n}\n\
+                 func (b *Box) Close() int { close(b.done); return b.n }",
+            ),
+            (
+                "",
+                "func (b *Box) Sum(xs []int) int {\n\tpart := make(chan int)\n\tvar all sync.WaitGroup\n\tall.Add(1)\n\tgo func() { defer all.Done(); part <- len(xs) }()\n\tn := <-part\n\tall.Wait()\n\treturn n\n}",
+            ),
+            (
+                "door Door",
+                "func (b *Box) Shut() bool { return b.door.Lock() }\n\
+                 func (b *Box) Each(rows map[string]int) int { for range rows { b.n++ }; return b.n }",
+            ),
+        ] {
+            assert_eq!(class(fields, methods), None, "{methods}");
+        }
+    }
+
     #[test]
     fn finds_exported_methods() {
         let source = "package x\n\
@@ -6135,17 +7363,21 @@ func Slice(v []*Inner) []*Inner { return v }
                       func TopLevel() {}\n\
                       var sample = `func (Verifier) InString() {}`\n\
                       /* func (Verifier) InComment() {} */\n";
+        let methods = exported_methods(source);
+        let found: Vec<(&str, &str, u32)> = methods
+            .iter()
+            .map(|m| (m.owner.as_str(), m.name.as_str(), m.line))
+            .collect();
         assert_eq!(
-            exported_methods(source),
+            found,
             [
-                ("(*Verifier).Read", 7),
-                ("Point.Dist", 8),
-                ("(*Stack).Push", 9),
-                ("(*Verifier).Reset", 10),
-                ("(*Verifier).Close", 11),
-                ("État.Écrire", 12),
+                ("Verifier", "(*Verifier).Read", 7),
+                ("Point", "Point.Dist", 8),
+                ("Stack", "(*Stack).Push", 9),
+                ("Verifier", "(*Verifier).Reset", 10),
+                ("Verifier", "(*Verifier).Close", 11),
+                ("État", "État.Écrire", 12),
             ]
-            .map(|(name, line)| (name.to_string(), line))
         );
     }
 

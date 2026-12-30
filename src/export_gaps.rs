@@ -71,8 +71,9 @@ impl Account {
             names.push_str(&format!(", and {} more", count - LIMIT));
         }
         Some(format!(
-            "Not ported, because `bridge` takes top-level functions only: {names}. To bridge one, \
-             export a function that takes and returns plain data and calls it."
+            "Not ported, because `bridge` takes functions, and methods only of a struct that an \
+             exported `New` or `New<Type>` makes: {names}. To bridge one, export a function that \
+             takes and returns plain data and calls it."
         ))
     }
 
@@ -96,8 +97,8 @@ impl Account {
                 self.unlisted.join("; ")
             ));
         }
-        if let Some(methods) = self.go_methods_note() {
-            notes.push(methods);
+        notes.extend(self.go_methods_note());
+        if lang == Lang::Go {
             notes.push(
                 "The original may export more: types, constants, variables and methods \
                  declared on an unexported type name are not listed."

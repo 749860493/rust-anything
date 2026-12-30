@@ -69,12 +69,8 @@ pub(crate) fn read(manifest: &Manifest) -> UnitSources {
                 .extend(found.into_iter().map(|o| (file.clone(), o)));
         }
     } else {
-        let exports: Vec<(String, String, u32)> = manifest
-            .exports
-            .iter()
-            .map(|f| (f.name.clone(), f.file.clone(), f.line))
-            .collect();
-        for site in crate::error_paths::raise_sites(lang, &manifest.root, &exports) {
+        let places = crate::error_paths::ported_places(manifest);
+        for site in crate::error_paths::raise_sites(lang, &manifest.root, &places) {
             let file = site.file.replace('\\', "/");
             error(&file, &site.export, site.line, statement(&site.text));
         }

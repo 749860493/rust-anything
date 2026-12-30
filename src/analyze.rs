@@ -969,6 +969,8 @@ fn check_bridgeable(
         let (mut exports, mut bridgeable) = (0, 0);
         let mut names = order::Names::default();
         let mut foreign = Vec::new();
+        let mut go_classes = Vec::new();
+        let mut go_kept_classes = Vec::new();
         let mut warnings = Vec::new();
         for file in &unit.files {
             if lang != Lang::Ts {
@@ -984,9 +986,7 @@ fn check_bridgeable(
                         )
                     })
                 } else if lang == Lang::Go {
-                    go_exports
-                        .remove(file)
-                        .map(|functions| (functions, Vec::new()))
+                    go_exports.remove(file)
                 } else {
                     python_exports.next().unwrap_or_else(|| {
                         let (text, _) = read_source(&root.join(file))?;
@@ -1001,10 +1001,23 @@ fn check_bridgeable(
                 for c in &classes {
                     names.add(&c.name, &c.file, c.line, false);
                 }
-                bridgeable += classes
-                    .iter()
-                    .filter(|c| crate::bridge::class_reason(c, &[], false).is_none())
-                    .count();
+                for c in classes {
+                    let Some(why) = crate::bridge::class_reason(&c, &[], false) else {
+                        bridgeable += 1;
+                        go_classes.push(c);
+                        continue;
+                    };
+                    if lang == Lang::Go {
+                        go_kept_classes.push(Kept {
+                            name: c.name,
+                            reads: crate::lang::reads_outside_input(crate::lang::member_reason(
+                                &why,
+                            )),
+                            why,
+                            abi: false,
+                        });
+                    }
+                }
                 continue;
             }
             let Some(defs) = ts_defs(root, file, &mut type_cache) else {
@@ -1054,6 +1067,9 @@ fn check_bridgeable(
                 }
             }
         }
+        let listed = foreign.len();
+        crate::lang::go::settle_functions(&mut foreign, &go_classes);
+        exports -= listed - foreign.len();
         if lang == Lang::Java {
             crate::lang::java::qualify_clashing_methods(&mut foreign);
         }
@@ -1099,6 +1115,7 @@ fn check_bridgeable(
         }
         names.check(lang, step, unit);
         bridgeable += planned.len() - kept.len();
+        kept.splice(0..0, go_kept_classes);
         unit.exports = exports;
         unit.bridgeable = bridgeable;
         // A unit that stays in the original keeps its status, but its exports are still there.

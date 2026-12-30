@@ -4939,7 +4939,8 @@ fn go_cgo_library_changes_the_callers_slice_and_prints_through_the_caller() {
                 "fx/fx.go",
                 "package fx\n\nimport (\n\t\"fmt\"\n\t\"sort\"\n)\n\n\
                  func SortInPlace(xs []int) { sort.Ints(xs) }\n\n\
-                 func Say(s string) int {\n\tfmt.Println(s)\n\treturn len(s)\n}\n",
+                 func Say(s string) int {\n\tfmt.Println(s)\n\treturn len(s)\n}\n\n\
+                 func Hello() int {\n\tfmt.Println(\"hi\")\n\treturn 1\n}\n",
             ),
         ],
     );
@@ -4948,7 +4949,9 @@ fn go_cgo_library_changes_the_callers_slice_and_prints_through_the_caller() {
             "#![forbid(unsafe_code)]\n\n/// Port of `SortInPlace` (`fx.go:9`).\n\
              pub fn sort_in_place(xs: &mut Vec<i64>) -> Result<(), String> {{\n    {sort}\n    Ok(())\n}}\n\n\
              /// Port of `Say` (`fx.go:11`).\npub fn say(s: String, stdout: &mut String) -> Result<i64, String> {{\n    {say}\n    \
-             Ok(s.len() as i64)\n}}\n"
+             Ok(s.len() as i64)\n}}\n\n\
+             /// Port of `Hello` (`fx.go:16`).\npub fn hello(stdout: &mut String) -> Result<i64, String> {{\n    \
+             stdout.push_str(\"hi\\n\");\n    Ok(1)\n}}\n"
         )
     };
     let faithful = port("xs.sort();", "stdout.push_str(&s); stdout.push('\\n');");
