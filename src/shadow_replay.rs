@@ -270,9 +270,12 @@ pub fn replay(
             .wrap(&cmd, false)?;
         }
         let mut report = Report::default();
-        while let Some(bytes) =
+        while let Some(mut bytes) =
             line(&mut reader).context("trace must be newline-terminated and at most 1 MiB")?
         {
+            if report.cases == 0 && bytes.starts_with(b"\xef\xbb\xbf") {
+                bytes.drain(..3);
+            }
             report.cases += 1;
             ensure!(expected.is_none_or(|n| report.cases <= n), "extra trace");
             let trace: Trace = crate::replay_json::parse(&bytes)
@@ -471,5 +474,45 @@ mod tests {
             );
         }
         assert!(line(&mut vec![b'a'; LIMIT + 1].as_slice()).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_trace_file_saved_with_a_utf8_bom_replays() {
+        if !std::process::Command::new("python3")
+            .arg("--version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+        {
+            return;
+        }
+        let dir = crate::app::temp_dir("shadow-replay-bom").unwrap();
+        let adapter = dir.join("adapter.py");
+        std::fs::write(
+            &adapter,
+            r#"import sys
+sys.stdin.readline()
+print('{"call":"api","request":"r"}', flush=True)
+sys.stdin.readline()
+print('{"output":"o"}', flush=True)
+"#,
+        )
+        .unwrap();
+        let trace = concat!(
+            "\u{feff}",
+            r#"{"input":"x","events":[{"call":"api","request":"r","reply":"y"}],"output":"o"}"#,
+            "\n"
+        );
+        let build = format!(
+            "python3 -I {}",
+            crate::app::shell_quote(&adapter.to_string_lossy())
+        );
+        let report = replay(trace.as_bytes(), &build, Duration::from_secs(5), true, None);
+        let _ = std::fs::remove_dir_all(&dir);
+        let report = report.unwrap();
+        assert_eq!((report.cases, report.matched), (1, 1), "{report:?}");
+        assert!(report.failures.is_empty(), "{report:?}");
     }
 }
