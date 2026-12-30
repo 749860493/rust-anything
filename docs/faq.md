@@ -53,7 +53,14 @@ error Go compares its message, the effects and the recorded sentinel's name, not
 values (a case recorded without `post` compares no effects); calls that return no error compare
 every value. Swift compares the message unless the type is a trap, and a recorded trap is matched
 by a Rust panic as well as by a returned error. So a different message fails there with or without
-`--messages`. Python has one exception, in the scalar comparison only: a differing error whose
+`--messages`.
+
+Python also checks separately recorded constructor arguments. For an `OSError`, this includes
+`filename`, `filename2` and `winerror`, even without `--messages`. For example, a port that
+raises `FileNotFoundError(2, "missing", "other.txt")` for a missing `input.txt` fails replay
+even though both exceptions have the same `args`. Re-record old cases that lack those fields.
+
+Python has one exception, in the scalar comparison only: a differing error whose
 message starts `TypeError: argument '` is accepted when the original raised any error (a prefix
 check, not a check of what refused the argument). The batch check compares the type without that
 exception. A lone surrogate is the usual cause: printing one raises `UnicodeEncodeError` in the

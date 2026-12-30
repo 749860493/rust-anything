@@ -1467,11 +1467,9 @@ def error_type(error):
 
 
 def error_args(error):
-    """The constructor arguments recorded with an error, when the original kept any but the
-    message; None for an error recorded as plain text."""
-    if isinstance(error, dict) and set(error) == {"$error"}:
-        return error["$error"].get("args")
-    return None
+    """Include the paths and Windows error code that OSError keeps outside e.args."""
+    details = error["$error"] if isinstance(error, dict) and set(error) == {"$error"} else {}
+    return [details.get(key) for key in ("args", "filename", "filename2", "winerror")]
 
 
 def same(expected, actual, sort, messages=False):
@@ -1899,6 +1897,18 @@ for args in [("bad",), ("bad", 1)]:
 out["bool_args_differ_from_int"] = not m.same(failure(True), failure(1), False)
 out["dropped_args_rejected"] = not m.same(failure(True), {"error": "ValueError: bad"}, False)
 out["kept_args_accepted"] = m.same(failure(2), failure(2), False)
+def missing(path, dest=None, code=None):
+    e = FileNotFoundError(2, "missing", path, None, dest)
+    if code is not None:
+        e.winerror = code
+    return {"error": m.error_text(e)}
+want = missing(b"src", "dst", 2)
+assert m.same(want, missing(b"src", "dst", 2), False)
+for got in [missing(b"other", "dst", 2), missing(b"src", "other", 2),
+            missing(b"src", "dst", 3), missing(b"src")]:
+    assert not m.same(want, got, False)
+    assert not m.same(got, want, True)
+assert not m.same(missing(""), {"error": m.error_text(FileNotFoundError(2, "missing"))}, False)
 for kind in [ValueError, TypeError, RuntimeError]:
     number = m.error_text(kind(2))
     string = m.error_text(kind("2"))

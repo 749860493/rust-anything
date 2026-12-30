@@ -105,7 +105,16 @@ impl Answers {
         }
         match error.as_str() {
             Some(text) => json!(text.split(':').next()),
-            None => json!([error["$error"]["type"], error["$error"]["args"]]),
+            None => {
+                let details = &error["$error"];
+                json!([
+                    details["type"],
+                    details["args"],
+                    details["filename"],
+                    details["filename2"],
+                    details["winerror"]
+                ])
+            }
         }
     }
 }
@@ -186,6 +195,16 @@ mod tests {
         let args =
             |n: i32| json!({ "error": { "$error": { "type": "E", "message": "m", "args": [n] } } });
         assert!(py.same(&args(1), &args(1)) && !py.same(&args(1), &args(2)));
+        let missing = json!({"error": {"$error": {"type": "FileNotFoundError",
+            "args": [2, "missing"], "filename": "src", "filename2": "dst", "winerror": 2}}});
+        for key in ["filename", "filename2", "winerror"] {
+            let mut changed = missing.clone();
+            changed["error"]["$error"]
+                .as_object_mut()
+                .unwrap()
+                .remove(key);
+            assert!(!py.same(&missing, &changed), "{key}");
+        }
     }
 
     #[test]
