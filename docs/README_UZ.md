@@ -55,6 +55,8 @@ rust-anything doctor
 rust-anything analyze .
 ```
 
+**Claude Code plugin:** `claude plugin install rust-anything --marketplace erkamyaman/rust-anything`
+
 `doctor` vositalaringizni tekshiradi. Agar u faqat agent sozlamasi yo'qligini xabar qilsa, baribir `analyze` ni ishga tushirib, quyidagi misolni sinab ko'rishingiz mumkin. `analyze` [nomzodlarni ishga tushirish vaqtidagi bog'liqlik bo'yicha tartiblaydi](how-it-works.md#reading-a-recommendation) va model ishlatmasdan yoki kodingizni o'zgartirmasdan xavflarni belgilaydi.
 
 [npm, Homebrew, Scoop, Debian va Nix](install.md) · [Kod yozuvchi agentingizni ulang](install.md#agents) · [Hujjatlar](https://rustanything.ai/) · [Agentlar uchun qo'llanma](https://rustanything.ai/llms.txt)

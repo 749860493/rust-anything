@@ -57,6 +57,8 @@ rust-anything doctor
 rust-anything analyze .
 ```
 
+**Claude Code plugin:** `claude plugin install rust-anything --marketplace erkamyaman/rust-anything`
+
 يفحص `doctor` أدواتك. إن لم يُبلغ إلا عن نقص في إعداد الوكيل، فلا يزال بإمكانك تشغيل `analyze` وتجربة المثال أدناه. يقوم `analyze` [بترتيب المرشحين حسب الاعتماديات وقت التشغيل](how-it-works.md#reading-a-recommendation) ويشير إلى المخاطر دون استخدام نموذج أو تغيير شيفرتك.
 
 [npm وHomebrew وScoop وDebian وNix](install.md) · [اربط وكيل البرمجة الخاص بك](install.md#agents) · [التوثيق](https://rustanything.ai/) · [مرجع للوكلاء](https://rustanything.ai/llms.txt)

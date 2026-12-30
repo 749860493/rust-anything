@@ -25,6 +25,7 @@ const tasks: Record<string, string> = {
   'quick-start': 'Walk me through one local example. Show the original inputs, replay result and first mismatch. Explain how I can reproduce the result.',
   install: 'Check my platform, existing tool versions and PATH. Recommend one compatible install method and show how to verify the installation.',
   doctor: 'Run rust-anything doctor locally and explain each failed check. Prioritize the smallest fix for my environment.',
+  'claude-code': 'Run rust-anything --version. If it is missing, show me the two install lines for Claude Code and wait. Then find one function or command in this repository that could move to Rust, show me how to measure it and give me the plan before you write any Rust.',
   agents: 'Check which Rust Anything tools are already available to this agent. Explain any missing setup and how to verify it.',
   rustify: 'Help me assess this project in Rustify on Mac. Recommend a mode, folder, workload and target. Explain which information stays local and which optional steps use Pro.',
   gate: 'Review the existing replay evidence and explain whether the gate passes. List exact mismatches and missing test cases. Keep the original active.',

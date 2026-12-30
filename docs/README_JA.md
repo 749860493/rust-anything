@@ -55,6 +55,8 @@ rust-anything doctor
 rust-anything analyze .
 ```
 
+**Claude Code plugin:** `claude plugin install rust-anything --marketplace erkamyaman/rust-anything`
+
 `doctor` はツールを確認します。不足がエージェントのセットアップだけなら、そのまま `analyze` を実行し、下の例を試せます。`analyze` は[候補を実行時の依存関係の順に並べ](how-it-works.md#reading-a-recommendation)、モデルを使わず、コードも変更せずにリスクを指摘します。
 
 [npm、Homebrew、Scoop、Debian、Nix](install.md) · [コーディングエージェントを接続する](install.md#agents) · [ドキュメント](https://rustanything.ai/) · [エージェント向けリファレンス](https://rustanything.ai/llms.txt)

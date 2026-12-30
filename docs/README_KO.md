@@ -55,6 +55,8 @@ rust-anything doctor
 rust-anything analyze .
 ```
 
+**Claude Code plugin:** `claude plugin install rust-anything --marketplace erkamyaman/rust-anything`
+
 `doctor`는 도구를 점검합니다. 빠진 것이 에이전트 설정뿐이라고 나오면, 그래도 `analyze`를 실행하고 아래 예제를 해 볼 수 있습니다. `analyze`는 [후보를 런타임 의존성 순으로 정렬하고](how-it-works.md#reading-a-recommendation), 모델을 쓰거나 코드를 바꾸지 않고 위험을 표시합니다.
 
 [npm, Homebrew, Scoop, Debian, Nix](install.md) · [코딩 에이전트 연결하기](install.md#agents) · [문서](https://rustanything.ai/) · [에이전트 레퍼런스](https://rustanything.ai/llms.txt)

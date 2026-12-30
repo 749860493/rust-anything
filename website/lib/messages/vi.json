@@ -83,6 +83,7 @@
       "/docs/introduction/quick-start": "Bắt đầu nhanh",
       "/docs/introduction/install": "Cài đặt",
       "/docs/introduction/agents": "Thiết lập agent",
+      "/docs/agents/claude-code": "Claude Code",
       "/docs/introduction/doctor": "Doctor",
       "/docs/concepts/the-loop": "Vòng lặp",
       "/docs/concepts/analyze": "Profile và phân tích",

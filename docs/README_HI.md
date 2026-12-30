@@ -55,6 +55,8 @@ rust-anything doctor
 rust-anything analyze .
 ```
 
+**Claude Code plugin:** `claude plugin install rust-anything --marketplace erkamyaman/rust-anything`
+
 `doctor` आपके टूल जाँचता है। अगर यह सिर्फ़ एजेंट सेटअप की कमी बताता है, तब भी आप `analyze` चला सकते हैं और नीचे दिया उदाहरण आज़मा सकते हैं। `analyze` [उम्मीदवारों को रनटाइम निर्भरता के क्रम में रखता है](how-it-works.md#reading-a-recommendation) और कोई मॉडल इस्तेमाल किए या आपका कोड बदले बिना जोखिमों को चिह्नित करता है।
 
 [npm, Homebrew, Scoop, Debian और Nix](install.md) · [अपना कोडिंग एजेंट जोड़ें](install.md#agents) · [डॉक्यूमेंटेशन](https://rustanything.ai/) · [एजेंटों के लिए रेफ़रेंस](https://rustanything.ai/llms.txt)

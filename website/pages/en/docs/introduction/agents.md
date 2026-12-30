@@ -23,6 +23,8 @@ rust-anything setup
 | AtomCode | MCP server in `~/.atomcode/mcp.json`, skill in `~/.atomcode/skills/` |
 | Any other MCP client | add `rust-anything mcp` as a stdio server by hand (below) |
 
+Claude Code can also install it as a plugin. Use the plugin or `setup`, not both. [Claude Code skill for porting code to Rust](/docs/agents/claude-code) has the install lines and a test with and without it.
+
 **Community integrations** (not maintained by Rust Anything): [dsh-rust-anything](https://github.com/lonyness/dsh-rust-anything) by [@lonyness](https://github.com/lonyness) runs Rust Anything inside DeepSeek Harness. It ships its own pinned copy of the engine (currently 3.3.0).
 
 Before changing a file that exists, `setup` saves a copy beside it (`<file>.rust-anything.bak`). `setup --remove` takes out only rust-anything's entries; the copies it saved stay until you delete them.

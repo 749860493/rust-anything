@@ -85,6 +85,7 @@ export const en = {
       '/docs/introduction/quick-start': 'Quick start',
       '/docs/introduction/install': 'Install',
       '/docs/introduction/agents': 'Set up your agent',
+      '/docs/agents/claude-code': 'Claude Code',
       '/docs/introduction/doctor': 'Doctor',
       '/docs/guides/rustify': 'Rustify for Mac',
       '/docs/migrate/rewrite-in-rust': 'Rewrite in Rust',

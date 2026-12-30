@@ -55,6 +55,8 @@ rust-anything doctor
 rust-anything analyze .
 ```
 
+**Claude Code plugin:** `claude plugin install rust-anything --marketplace erkamyaman/rust-anything`
+
 Sinusuri ng `doctor` ang mga tool mo. Kung ang iniuulat lang nito ay kulang na agent setup, puwede mo pa ring patakbuhin ang `analyze` at subukan ang halimbawa sa ibaba. [Inaayos ng `analyze` ang mga kandidato ayon sa runtime dependency](how-it-works.md#reading-a-recommendation) at minamarkahan ang mga panganib nang hindi gumagamit ng model o binabago ang code mo.
 
 [npm, Homebrew, Scoop, Debian at Nix](install.md) · [Ikonekta ang coding agent mo](install.md#agents) · [Dokumentasyon](https://rustanything.ai/) · [Reference para sa agents](https://rustanything.ai/llms.txt)

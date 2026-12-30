@@ -41,7 +41,7 @@ None of these compares an old program with its replacement by itself. Each one i
 | [Hypothesis](https://hypothesis.readthedocs.io), [proptest](https://docs.rs/proptest), [fast-check](https://fast-check.dev) | Property-based testing in Python, Rust and TypeScript | They check rules you state. Rust Anything's rule is "same answer as the original" |
 | [cargo-fuzz](https://rust-fuzz.github.io/book/cargo-fuzz.html) | Coverage-guided fuzzing of Rust code with libFuzzer | Finds crashes in Rust; `rust-anything fuzz` sends fresh inputs to both versions and compares them |
 | [C2Rust](https://c2rust.com) | Translates C code into unsafe Rust automatically | C only, and the output still needs checking. Rust Anything translates nothing; it checks the port |
-| Coding agents such as Claude Code, Codex or Cursor | Write and change the Rust | The agent writes it; the recorded answers of the original decide if it is right |
+| Coding agents such as Claude Code, Codex or Cursor | Write and change the Rust | The agent writes it; the recorded answers of the original decide if it is right. [Skills for Claude Code, compared](/docs/agents/claude-code#which-skill-for-which-job) |
 
 ## What Rust Anything is not
 
