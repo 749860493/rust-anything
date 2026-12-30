@@ -6765,14 +6765,17 @@ const captureStdout = () => {
   let text = ''
   let decoder
   stream.write = function (chunk, encoding, callback) {
+    // setDefaultEncoding can change between writes. Node has no public getter.
+    const explicit = typeof encoding === 'string' ? encoding : ''
     // Node validates the encoding even for byte chunks. Let Buffer raise
     // ERR_UNKNOWN_ENCODING before any rejected bytes reach the decoder.
-    if (typeof encoding === 'string' && encoding !== 'buffer' && !Buffer.isEncoding(encoding)) {
-      Buffer.from('', encoding)
+    if (explicit && explicit !== 'buffer' && !Buffer.isEncoding(explicit)) {
+      Buffer.from('', explicit)
     }
     // One character can span writes. Keep a leading BOM as part of the output.
     decoder ??= new TextDecoder('utf-8', { ignoreBOM: true })
-    const bytes = ArrayBuffer.isView(chunk) ? chunk : Buffer.from(chunk, typeof encoding === 'string' ? encoding : 'utf8')
+    const bytes = ArrayBuffer.isView(chunk) ? chunk
+      : Buffer.from(chunk, explicit || stream._writableState?.defaultEncoding || 'utf8')
     text += decoder.decode(bytes, { stream: true })
     const done = typeof encoding === 'function' ? encoding : callback
     if (typeof done === 'function') done()

@@ -230,6 +230,11 @@ fn ts_stdout_is_one_utf8_stream_per_call() {
         process.stdout.write(code)
         process.stdout.write('61', 'hex')
         process.stdout.write(new DataView(Uint8Array.of(0, 66, 0).buffer, 1, 1))
+        process.stdout.setDefaultEncoding('hex')
+        process.stdout.write('c3')
+        process.stdout.write(Uint8Array.of(0xa9))
+        process.stdout.write('!', 'utf8')
+        process.stdout.setDefaultEncoding('utf8')
         process.stdout.write(Buffer.from([0xe2]))"#,
     );
     let p = project(
@@ -240,7 +245,7 @@ fn ts_stdout_is_one_utf8_stream_per_call() {
         Lang::Ts,
     );
     let cases = record(&p, TS_INPUTS);
-    let expected = "\u{feff}€ERR_UNKNOWN_ENCODINGaB\u{fffd}";
+    let expected = "\u{feff}€ERR_UNKNOWN_ENCODINGaBé!\u{fffd}";
     let port = TS_FAITHFUL.replace("s + '\\n'", &format!("'{expected}'"));
     ts_stand_in(&p.crate_dir, &port);
     let (printed, report) = shadow_run(&p, "shadow");

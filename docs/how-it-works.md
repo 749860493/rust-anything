@@ -291,8 +291,9 @@ they also compare what it did besides returning:
   return their text) and `Console.Write*` and `Console.Out` in C#.
   PHP and C# kept this as `output` before and still do.
   In TS/JS, each call's writes form one UTF-8 stream. A character split across buffers compares
-  the same as one printed in a single write. Record again if your old cases split characters
-  across writes or passed a non-UTF-8 encoding to `process.stdout.write`.
+  the same as one printed in a single write. A string write uses the encoding passed to
+  `process.stdout.write` or the current default set by `process.stdout.setDefaultEncoding`.
+  Record again if your old cases split characters across writes or used a non-UTF-8 encoding.
   In PHP the text after `?>` and the value of `<?=` are output too.
   Standard error and `print(..., file=f)` are not captured, so a function that writes there stays
   in the original (`bridge` says why).

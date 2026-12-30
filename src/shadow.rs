@@ -609,13 +609,15 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
          \x20 let decoder: InstanceType<typeof globalThis.TextDecoder> | undefined\n\
          \x20 const printed = () => text + (decoder?.decode() ?? '')\n\
          \x20 stream.write = function (chunk: any, ...rest: any[]): boolean {{\n\
-         \x20   const encoding = typeof rest[0] === 'string' ? rest[0] as BufferEncoding : 'utf8'\n\
+         \x20   const explicit = typeof rest[0] === 'string' ? rest[0] : ''\n\
          \x20   // Validate before capture, including binary writes that Node would reject.\n\
-         \x20   if (typeof rest[0] === 'string' && rest[0] !== 'buffer' && !globalThis.Buffer.isEncoding(encoding)) {{\n\
-         \x20     globalThis.Buffer.from('', encoding)\n\
+         \x20   if (explicit && explicit !== 'buffer' && !globalThis.Buffer.isEncoding(explicit)) {{\n\
+         \x20     globalThis.Buffer.from('', explicit as BufferEncoding)\n\
          \x20   }}\n\
          \x20   decoder ??= new globalThis.TextDecoder('utf-8', {{ ignoreBOM: true }})\n\
-         \x20   const bytes = typeof chunk === 'string' ? globalThis.Buffer.from(chunk, encoding) : chunk\n\
+         \x20   // setDefaultEncoding can change between writes. Node has no public getter.\n\
+         \x20   const bytes = typeof chunk === 'string'\n\
+         \x20     ? globalThis.Buffer.from(chunk, explicit || (stream as any)._writableState?.defaultEncoding || 'utf8') : chunk\n\
          \x20   text += decoder.decode(bytes, {{ stream: true }})\n\
          \x20   return passThrough ? original.call(stream, chunk, ...rest) : true\n\
          \x20 }} as any\n\
