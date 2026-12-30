@@ -37,6 +37,7 @@ export const docsNav: NavGroup[] = [
       { title: 'From Python', path: '/docs/migrate/python-to-rust' },
       { title: 'From TypeScript', path: '/docs/migrate/typescript-to-rust' },
       { title: 'From Go', path: '/docs/migrate/go-to-rust' },
+      { title: 'From Java', path: '/docs/migrate/java-to-rust' },
       { title: 'What breaks', path: '/docs/migrate/what-breaks' },
       { title: 'Incremental rewrite', path: '/docs/migrate/incremental-rewrite' },
       { title: 'Check CLI parity', path: '/docs/migrate/cli-parity' },

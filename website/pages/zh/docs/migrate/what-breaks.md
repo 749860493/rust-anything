@@ -141,4 +141,4 @@ rust-anything diff rust/text-rs
 
 本页的所有内容都是免费的。有了 [Rust Anything Pro](/pro#lookup)，你的智能体还可以查询哪个 Rust crate 能替代你正在使用的库，以及它的行为有哪些不同。
 
-下一步：[从 Python 迁移](/docs/migrate/python-to-rust) · [从 TypeScript 迁移](/docs/migrate/typescript-to-rust) · [从 Go 迁移](/docs/migrate/go-to-rust) · [用 Rust 重写的程序](/docs/migrate/rewritten-in-rust)
+下一步：[从 Python 迁移](/docs/migrate/python-to-rust) · [从 TypeScript 迁移](/docs/migrate/typescript-to-rust) · [从 Go 迁移](/docs/migrate/go-to-rust) · [从 Java 迁移](/docs/migrate/java-to-rust) · [用 Rust 重写的程序](/docs/migrate/rewritten-in-rust)

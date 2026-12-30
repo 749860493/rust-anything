@@ -106,4 +106,4 @@ rust-anything bench rust/search-rs
 
 例如 Bun、fish shell、Vite 的打包器、Firefox 和 WhatsApp 的部分组件，以及 Cloudflare、Grab 和 PostHog 的一些服务。这里有 [21 个案例和它们的数据](/docs/migrate/rewritten-in-rust)。我们还移植了 [Prettier](/docs/real-world/prettier)、[json-server](/docs/real-world/json-server) 以及 [Fuse.js](/docs/real-world/fuse-js) 的搜索，用来测试我们自己的工具。[完整列表](/docs/real-world/overview)把慢的结果与快的结果并列展示。
 
-下一步：[从 Python 迁移](/docs/migrate/python-to-rust) · [从 TypeScript 迁移](/docs/migrate/typescript-to-rust) · [从 Go 迁移](/docs/migrate/go-to-rust) · [快速开始](/docs/introduction/quick-start)
+下一步：[从 Python 迁移](/docs/migrate/python-to-rust) · [从 TypeScript 迁移](/docs/migrate/typescript-to-rust) · [从 Go 迁移](/docs/migrate/go-to-rust) · [从 Java 迁移](/docs/migrate/java-to-rust) · [快速开始](/docs/introduction/quick-start)

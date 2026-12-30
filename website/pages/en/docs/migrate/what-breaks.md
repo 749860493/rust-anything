@@ -141,4 +141,4 @@ Only if a test has such an input and the expected answer came from the old progr
 
 Everything on this page is free. With [Rust Anything Pro](/pro#lookup) your agent can also look up which Rust crate replaces a library you use, and what that crate does differently.
 
-Next: [From Python](/docs/migrate/python-to-rust) · [From TypeScript](/docs/migrate/typescript-to-rust) · [From Go](/docs/migrate/go-to-rust) · [Programs rewritten in Rust](/docs/migrate/rewritten-in-rust)
+Next: [From Python](/docs/migrate/python-to-rust) · [From TypeScript](/docs/migrate/typescript-to-rust) · [From Go](/docs/migrate/go-to-rust) · [From Java](/docs/migrate/java-to-rust) · [Programs rewritten in Rust](/docs/migrate/rewritten-in-rust)
