@@ -507,16 +507,19 @@ fn read_settings(path: &Path) -> Result<(Value, bool)> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((json!({}), false)),
         Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     };
+    // As `doctor` reads the same file: a UTF-8 BOM is not settings, and a file holding only a
+    // BOM is an empty one, not a syntax error.
+    let text = crate::lang::without_bom(&text);
     if text.trim().is_empty() {
         return Ok((json!({}), false));
     }
-    let doc = parse_jsonc(&text).map_err(|e| {
+    let doc = parse_jsonc(text).map_err(|e| {
         anyhow::anyhow!(
             "can't read {}: {e}; fix it, or add the server by hand",
             path.display()
         )
     })?;
-    Ok((doc, has_comments(&text)))
+    Ok((doc, has_comments(text)))
 }
 
 /// The refusal for a settings file with comments that `setup` would have to rewrite: rewriting
@@ -1724,6 +1727,22 @@ mod tests {
         let text = std::fs::read_to_string(&target).unwrap();
         let doc: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(doc["mcpServers"][NAME]["command"], "/opt/bin/rust-anything");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn a_settings_file_holding_only_a_bom_is_read_as_empty() {
+        let home = temp_home("bom");
+        let gemini = home.join(".gemini/settings.json");
+        std::fs::create_dir_all(gemini.parent().unwrap()).unwrap();
+        // What an editor or `Set-Content -Encoding utf8BOM` leaves for an empty settings file.
+        std::fs::write(&gemini, "\u{feff}").unwrap();
+
+        let r = setup(&opts(&home, vec![Agent::Gemini])).unwrap();
+        assert!(r.failed.is_empty(), "{:?}", r.failed);
+        assert_eq!(r.changes[0].action, "added");
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(&gemini).unwrap()).unwrap();
+        assert_eq!(doc["mcpServers"][NAME]["args"], json!(["mcp"]));
         std::fs::remove_dir_all(&home).unwrap();
     }
 
