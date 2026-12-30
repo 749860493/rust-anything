@@ -558,3 +558,21 @@ fn interprets_int_markers_only_in_python_recordings() {
     assert_eq!(bad.functions[0].intervals[0].non_numeric, malformed.len());
     assert_eq!(shape(&json!({"$num":"-0"}), Lang::Python), "negative_zero");
 }
+
+#[test]
+fn a_class_call_to_a_method_outside_the_manifest_is_reported() {
+    let mut m = manifest();
+    m.classes = serde_json::from_value(json!([{
+        "name":"Box","file":"example","line":1,"constructor":[],
+        "methods":[function("read", &[])],
+    }]))
+    .unwrap();
+    let rows = [
+        json!({"class":"Box","ctor":[],"calls":[{"method":"read","args":[]}],"results":[{"ok":true},{"ok":1}]}),
+        json!({"class":"Box","ctor":[],"calls":[{"method":"extra","args":[]}],"results":[{"ok":true},{"ok":2}]}),
+    ];
+    let r = report(&m, &rows, &[]);
+    assert_eq!(r.classes[0].unrecognized_calls, 1);
+    assert!(has(&r, "unrecognized_calls"), "{r:?}");
+    assert!(render(&r).contains("unrecognized_calls"), "{}", render(&r));
+}
