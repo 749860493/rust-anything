@@ -110,7 +110,7 @@ fn framework_pattern(lang: Lang) -> Option<&'static str> {
         }
         Lang::Ruby => r#"(?m)^require\s+["']sinatra["']|Grape::API"#,
         Lang::Java | Lang::Kotlin => {
-            r"\b(?:Javalin\.create\(|Micronaut\.run\(|Quarkus\.(?:run\(\s*(?:\*?\w+\s*)?\)|waitForExit\()|Jooby\.runApp\(|\bextends Jooby\b|spark\.Spark\b|\bSpark\.(?:get|post|put|delete|port)\()"
+            r"\b(?:Javalin\.create\(|Micronaut\.run\(|Quarkus\.(?:run\(\s*(?:\*?\w+\s*)?\)|waitForExit\()|Jooby\.runApp\(|\bextends Jooby\b|spark\.Spark\b|\bSpark\.(?:get|post|put|delete|port)\()|WebServer\.builder\("
         }
         _ => return None,
     })
@@ -2314,6 +2314,26 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
     }
 
     #[test]
+    #[test]
+    fn a_helidon_app_is_a_server() {
+        for (start, shape) in [
+            (
+                "import io.helidon.webserver.WebServer;\npublic class App {\n  public static void main(String[] args) {\n    WebServer.builder().port(8080).build();\n  }\n}\n",
+                "server",
+            ),
+            (
+                "public class App {\n  public static void main(String[] args) {\n    System.out.println(\"ok\");\n  }\n}\n",
+                "cli",
+            ),
+        ] {
+            let dir = repo(&[("src/main/java/App.java", start)]);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Java).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{start}: {:?}", plan.entry_points);
+        }
+    }
+
     fn a_rack_app_is_a_server() {
         let shape = |files: &[(&str, &str)]| {
             let dir = repo(files);
