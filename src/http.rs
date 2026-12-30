@@ -2021,14 +2021,17 @@ fn add_curl_header(
     Some(())
 }
 
-/// `-sX POST` is `-s -X POST`: the part of a group of short flags that takes a value, behind flags
-/// that do not change the request.
-fn curl_flag_with_value(arg: &str) -> Option<String> {
+/// Split off the short flags that take no value. In `-sGdG=1` only the first
+/// `G` moves data into the query. The second belongs to the value of `-d`.
+fn curl_short_flags(arg: &str) -> Option<(&str, &str)> {
     let group = arg.strip_prefix('-')?;
-    let rest = group.trim_start_matches(|c| "sSivLfk".contains(c));
-    let takes_value = rest.starts_with(|c| "XHdFAbeowmu".contains(c));
-
-    (rest.len() < group.len() && takes_value).then(|| format!("-{rest}"))
+    if group.is_empty() || group.starts_with('-') {
+        return None;
+    }
+    let end = group
+        .find(|c| !"sSivLfkG".contains(c))
+        .unwrap_or(group.len());
+    Some(group.split_at(end))
 }
 
 fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
@@ -2036,12 +2039,10 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     if toks.iter().any(|t| t.op) {
         return None;
     }
-    let words: Vec<String> = toks.into_iter().map(|t| t.text).collect();
-    let (first, args) = words.split_first()?;
-    if first != "curl" {
+    let mut args = toks.into_iter().map(|t| t.text);
+    if args.next()? != "curl" {
         return None;
     }
-    let mut args = args.to_vec();
     let mut method: Option<String> = None;
     let mut headers = BTreeMap::new();
     let mut removed: Vec<String> = Vec::new();
@@ -2052,7 +2053,6 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     let mut url: Option<String> = None;
     let mut cookies: Vec<String> = Vec::new();
     let mut login: Option<String> = None;
-    let mut i = 0;
     let repo_canon = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
     let read_file_bytes = |name: &str| -> Option<Vec<u8>> {
         let p = Path::new(name);
@@ -2079,22 +2079,29 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
 
         Some(raw)
     };
-    while i < args.len() {
-        if let Some(flag) = curl_flag_with_value(&args[i]) {
-            args[i] = flag;
+    while let Some(mut arg) = args.next() {
+        let mut attached = None;
+        if let Some((flags, rest)) = curl_short_flags(&arg) {
+            as_query |= flags.contains('G');
+            if rest.is_empty() {
+                continue;
+            }
+            if !rest.starts_with(|c| "XHdFAbeowmu".contains(c)) {
+                return None;
+            }
+            // In `-sGAclient` the value ends the group and leaves the next word alone.
+            let (flag, value) = rest.split_at(1);
+            attached = (!value.is_empty()).then(|| value.to_string());
+            arg = format!("-{flag}");
         }
-        let arg = &args[i];
-        let mut next = || -> Option<String> {
-            i += 1;
-            args.get(i).cloned()
-        };
+        let mut next = || attached.take().or_else(|| args.next());
         match arg.as_str() {
             "-X" | "--request" => method = Some(next()?),
             "-H" | "--header" => {
                 add_curl_header(&next()?, &mut headers, &mut removed)?;
             }
             "-d" | "--data" | "--data-raw" | "--data-binary" | "--data-ascii" => {
-                data.push(data_bytes(arg, next()?)?);
+                data.push(data_bytes(&arg, next()?)?);
             }
             "--data-urlencode" => {
                 let value = next()?;
@@ -2140,7 +2147,7 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
                 let spec = next()?;
                 form_parts.push(parse_form_part(&spec, true, &read_file_bytes)?);
             }
-            "-G" | "--get" => as_query = true,
+            "--get" => as_query = true,
             "-A" | "--user-agent" => {
                 headers.insert("User-Agent".to_string(), next()?);
             }
@@ -2170,30 +2177,9 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
             | "--fail"
             | "--insecure"
             | "--no-progress-meter" => {}
-            other if other.starts_with("-X") && other.len() > 2 => {
-                method = Some(other[2..].to_string());
-            }
-            other if other.starts_with("-H") && other.len() > 2 => {
-                add_curl_header(&other[2..], &mut headers, &mut removed)?;
-            }
-            other if other.starts_with("-d") && other.len() > 2 => {
-                data.push(data_bytes("-d", other[2..].to_string())?);
-            }
-            other if other.starts_with("-u") && other.len() > 2 => {
-                login = Some(other[2..].to_string());
-            }
-            other if other.starts_with("-F") && other.len() > 2 => {
-                form_parts.push(parse_form_part(&other[2..], false, &read_file_bytes)?);
-            }
-            other
-                if other.starts_with('-')
-                    && other.len() > 1
-                    && !other.starts_with("--")
-                    && other[1..].chars().all(|c| "sSivLfk".contains(c)) => {}
             other if other.starts_with('-') => return None,
-            other => url = Some(other.to_string()),
+            _ => url = Some(arg),
         }
-        i += 1;
     }
     if !data.is_empty() && !form_parts.is_empty() {
         return None;
@@ -4314,7 +4300,32 @@ binary = true
             request("-so out.txt -d -sX"),
             ("POST".into(), Some("-sX".into()), None)
         );
+        for args in ["-sdG=1", "-s -d G=1"] {
+            assert_eq!(request(args), ("POST".into(), Some("G=1".into()), None));
+        }
+        assert_eq!(request("-d -sG"), ("POST".into(), Some("-sG".into()), None));
         assert!(parse_curl("curl -sT file http://localhost/x", here, here).is_none());
+        assert!(parse_curl("curl -sGT file http://localhost/x", here, here).is_none());
+    }
+
+    #[test]
+    fn curl_grouped_flags_keep_attached_values_in_their_own_argument() {
+        let here = Path::new(".");
+        let parse = |args: &str| parse_curl(&format!("curl {args} http://localhost/x"), here, here);
+        let req = parse("-sGm5 -sGAclient -bmode=G -ehttps://example.org -d q=1").unwrap();
+        assert_eq!(req.method, "GET");
+        assert_eq!(req.path, "/x?q=1");
+        assert_eq!(req.headers["User-Agent"], "client");
+        assert_eq!(req.headers["Cookie"], "mode=G");
+        assert_eq!(req.headers["Referer"], "https://example.org");
+
+        let req = parse("-sAGclient -oout.txt -w%{http_code} -d q=1").unwrap();
+        assert_eq!(req.headers["User-Agent"], "Gclient");
+        assert_eq!(req.method, "POST");
+        assert_eq!(req.body.as_deref(), Some("q=1"));
+        for args in ["-sGTfile", "-sG-get", "-sGbcookies.txt", "-sGm"] {
+            assert!(parse(args).is_none(), "{args}");
+        }
     }
 
     #[test]
@@ -4398,6 +4409,14 @@ binary = true
     fn curl_get_moves_the_data_into_the_query() {
         let here = Path::new(".");
         for (args, method, path) in [
+            (
+                "-sG --data-urlencode 'q=a b' http://localhost/x",
+                "GET",
+                "/x?q=a+b",
+            ),
+            ("-GsS -d a=1 http://localhost/x", "GET", "/x?a=1"),
+            ("-sGda=1 http://localhost/x?z=0", "GET", "/x?z=0&a=1"),
+            ("-GsX POST -d a=1 http://localhost/x", "POST", "/x?a=1"),
             ("-G -d a=1 -d b=2 http://localhost/x", "GET", "/x?a=1&b=2"),
             ("--get http://localhost/x?z=0 -d a=1", "GET", "/x?z=0&a=1"),
             ("-G -d a=1 'http://localhost/x?'", "GET", "/x?a=1"),
@@ -4409,7 +4428,8 @@ binary = true
             ("-G http://localhost/x", "GET", "/x"),
             ("-G -d '' -d a=1 http://localhost/x", "GET", "/x?a=1"),
         ] {
-            let req = parse_curl(&format!("curl {args}"), here, here).unwrap();
+            let req = parse_curl(&format!("curl {args}"), here, here)
+                .unwrap_or_else(|| panic!("skipped {args}"));
             assert_eq!((&req.method[..], &req.path[..]), (method, path), "{args}");
             assert!(req.body.is_none() && req.headers.is_empty(), "{args}");
         }

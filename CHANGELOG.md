@@ -6,6 +6,8 @@
 
 - On Windows, `app record` recognizes repository and temporary case paths printed with forward slashes. Those paths could make the original app fail replay in a new process or after moving the repository. On all platforms, a sibling such as `app.backup` keeps its own name when the repository is `app`.
 
+- `app record --http` no longer skips curl examples that group `-G` with other short flags, such as `curl -sG` or `curl -GsS`.
+
 - Go: `bridge` names the exported methods, declared on an exported type name, that stay in Go, and explains how to expose them through top-level functions.
 
 - On Windows, `js-compat` now reads fixed offsets such as `TZ=GMT+05:30` as Node does. Local dates and times used to come out in UTC.
