@@ -584,6 +584,13 @@ fn signature(case: &Value, language: crate::lang::Lang) -> Option<String> {
     ))
 }
 
+struct Protected {
+    named: std::collections::HashSet<String>,
+    // A `when` entry names no arguments: it covers a class of calls of its function, so no
+    // generated case of that function may be dropped as a repeat.
+    whenever: std::collections::HashSet<String>,
+}
+
 /// The lines of a recording to drop: exact duplicates of an earlier line (any source), and
 /// generated cases whose argument shapes and outcome a kept line already has. Cases from tests,
 /// inputs files, fuzz finds and journals stay, and so does any case a `known-diffs.jsonl` or
@@ -595,11 +602,18 @@ fn plan(
     language: crate::lang::Lang,
     listed: &[crate::known_failures::Entry],
 ) -> Result<(Vec<Dropped>, usize)> {
-    let named: std::collections::HashSet<String> = known
-        .iter()
-        .filter(|e| e.get("args").is_some())
-        .map(|e| crate::fuzz::key_for_language(&e["fn"], &e["args"], language))
-        .collect();
+    let protected = Protected {
+        named: known
+            .iter()
+            .filter(|e| e.get("args").is_some())
+            .map(|e| crate::fuzz::key_for_language(&e["fn"], &e["args"], language))
+            .collect(),
+        whenever: known
+            .iter()
+            .filter(|e| e.get("when").is_some())
+            .filter_map(|e| e["fn"].as_str().map(String::from))
+            .collect(),
+    };
     let lines = parse_plan_lines(text)?;
     let listed_ids = listed_case_ids(&lines, listed);
     let mut dropped = Vec::new();
@@ -608,7 +622,7 @@ fn plan(
         &lines,
         &stays,
         &listed_ids,
-        &named,
+        &protected,
         kept,
         language,
         &mut dropped,
@@ -721,7 +735,7 @@ fn drop_shape_duplicates(
     lines: &[(usize, Value)],
     stays: &[bool],
     listed_ids: &[Option<usize>],
-    named: &std::collections::HashSet<String>,
+    protected: &Protected,
     kept: bool,
     language: crate::lang::Lang,
     dropped: &mut Vec<Dropped>,
@@ -738,7 +752,7 @@ fn drop_shape_duplicates(
             shapes.insert(sig, *line);
             continue;
         };
-        if !is_protected_case(case, listed_ids[n], named, language) {
+        if !is_protected_case(case, listed_ids[n], protected, language) {
             dropped.push(Dropped {
                 line: *line,
                 function: case_display_name(case),
@@ -757,13 +771,16 @@ fn is_generated_case(case: &Value, kept: bool) -> bool {
 fn is_protected_case(
     case: &Value,
     listed_id: Option<usize>,
-    named: &std::collections::HashSet<String>,
+    protected: &Protected,
     language: crate::lang::Lang,
 ) -> bool {
     listed_id.is_some()
+        || case["fn"]
+            .as_str()
+            .is_some_and(|f| protected.whenever.contains(f))
         || crate::fuzz::case_keys_for_language(case, language)
             .iter()
-            .any(|k| named.contains(k))
+            .any(|k| protected.named.contains(k))
 }
 
 fn case_display_name(case: &Value) -> String {
@@ -1386,6 +1403,28 @@ mod tests {
         assert_eq!(
             dropped_lines(RECORDING, true, &known),
             vec![(1, "shape", 4), (5, "exact", 4), (9, "exact", 1)]
+        );
+    }
+
+    #[test]
+    fn a_case_a_when_entry_covers_is_not_dropped_as_a_shape_duplicate() {
+        // 2^60 and 2^63 both have the `huge` integer shape and the same outcome, but only
+        // the second is beyond i64: the `when` entry explains a mismatch only for that one.
+        let text = concat!(
+            r#"{"fn":"f","args":[1152921504606846976],"ok":true,"from":{"source":"tests"}}"#,
+            "\n",
+            r#"{"fn":"f","args":[9223372036854775808],"ok":true,"from":{"source":"generated"}}"#,
+            "\n",
+        );
+        let known = [serde_json::json!({
+            "fn": "f",
+            "when": "int-beyond-i64",
+            "reason": "i64 is enough"
+        })];
+        let dropped = dropped_lines(text, true, &known);
+        assert!(
+            dropped.is_empty(),
+            "the case the `when` entry explains was dropped: {dropped:?}"
         );
     }
 
