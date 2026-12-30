@@ -215,6 +215,41 @@ fn ts_record_keeps_the_arguments_after_the_call_and_what_it_printed() {
 }
 
 #[test]
+fn ts_stdout_is_one_utf8_stream_per_call() {
+    if !common::have("node") {
+        return;
+    }
+    let source = TS_SOURCE.replace(
+        "console.log(s)",
+        r#"process.stdout.write('\uFEFF')
+        process.stdout.write(Buffer.from([0xe2]))
+        process.stdout.write(Uint8Array.of(0x82, 0xac))
+        process.stdout.write('61', 'hex')
+        process.stdout.write(new DataView(Uint8Array.of(0, 66, 0).buffer, 1, 1))
+        process.stdout.write(Buffer.from([0xe2]))"#,
+    );
+    let p = project(
+        "ts-stdout-bytes",
+        "m.ts",
+        &source,
+        Some(Kind::Napi),
+        Lang::Ts,
+    );
+    let cases = record(&p, TS_INPUTS);
+    let expected = "\u{feff}€aB\u{fffd}";
+    let port = TS_FAITHFUL.replace("s + '\\n'", &format!("'{expected}'"));
+    ts_stand_in(&p.crate_dir, &port);
+    let (printed, report) = shadow_run(&p, "shadow");
+    assert_eq!(printed, expected);
+    assert_eq!(case_of(&cases, "shout", 0)["stdout"], expected);
+    assert_eq!(report["seen"], serde_json::json!([]), "{report}");
+    assert_eq!(diff(&p).failed, 0);
+
+    ts_stand_in(&p.crate_dir, &port.replace('€', "���"));
+    assert_eq!(failed_functions(&diff(&p)), ["shout"]);
+}
+
+#[test]
 fn ts_a_no_op_port_of_a_mutator_and_a_printer_fails_diff() {
     if !common::have("node") {
         return;

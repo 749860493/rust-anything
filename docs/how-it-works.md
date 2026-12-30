@@ -290,6 +290,9 @@ they also compare what it did besides returning:
   `phpinfo` and `debug_print_backtrace` in PHP (not `print_r` or `var_export` with `true`, which
   return their text) and `Console.Write*` and `Console.Out` in C#.
   PHP and C# kept this as `output` before and still do.
+  In TS/JS, each call's writes form one UTF-8 stream. A character split across buffers compares
+  the same as one printed in a single write. Record again if your old cases split characters
+  across writes or passed a non-UTF-8 encoding to `process.stdout.write`.
   In PHP the text after `?>` and the value of `<?=` are output too.
   Standard error and `print(..., file=f)` are not captured, so a function that writes there stays
   in the original (`bridge` says why).
