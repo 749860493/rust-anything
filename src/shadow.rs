@@ -1173,11 +1173,11 @@ fn shadow_python(
          \x20   except (KeyboardInterrupt, SystemExit):\n        raise\n    except BaseException as e:  # noqa: BLE001\n        raised = e\n\
          \x20   if printed.empty:\n        stats[\"uncompared_empty_writes\"] = stats.get(\"uncompared_empty_writes\", 0) + 1\n        if stats[\"uncompared_empty_writes\"] <= 10:\n            try:\n                print(\"[rust-anything] empty write not compared in\", name, file=sys.stderr)\n            except Exception:  # noqa: BLE001\n                pass\n\
          \x20   if theirs is not None:\n        stats[\"calls\"] += 1\n        want = {{\"error\": _shadow_error(raised)}} if raised is not None else {{\"ok\": _encoded(expected)}}\n\
-         \x20       want[\"args_after\"], want[\"stdout\"] = [_encoded(a) for a in args], printed.getvalue()\n\
-         \x20       before = ([_encoded(a, True) for a in theirs[0]], _snapshot(theirs[1])) if _JOURNAL else None\n        held = io.StringIO()\n        try:\n            with _printed(held, False):\n                got = {{\"ok\": enc(getattr(_native, name)(*theirs[0], **theirs[1]))}}\n\
+         \x20       want.update(_after_call(args, kwargs, printed))\n\
+         \x20       snapshot = _snapshot(theirs[1])\n        before = [_encoded(a, True) for a in theirs[0]] if _JOURNAL else None\n        held = io.StringIO()\n        try:\n            with _printed(held, False):\n                got = {{\"ok\": enc(getattr(_native, name)(*theirs[0], **theirs[1]))}}\n\
          \x20       except (KeyboardInterrupt, SystemExit):\n            raise\n        except BaseException as e:  # noqa: BLE001\n            got = {{\"error\": _shadow_error(e)}}\n\
-         \x20       got[\"args_after\"], got[\"stdout\"] = [_encoded(a) for a in theirs[0]], held.getvalue()\n\
-         \x20       if not _agrees(want, got):\n            stats[\"mismatches\"] += 1\n            if before is not None:\n                _journal(name, before[0], before[1], want, got)\n            _report(_entry(name, list(args), _snapshot(kwargs), want, got))\n\
+         \x20       got.update(_after_call(theirs[0], theirs[1], held))\n\
+         \x20       if not _agrees(want, got):\n            stats[\"mismatches\"] += 1\n            if before is not None:\n                _journal(name, before, snapshot, want, got)\n            _report(_entry(name, list(args), snapshot, want, got))\n\
          \x20   if raised is not None:\n        raise raised\n    return expected\n\n\n\
          def _call(module, name, args, kwargs):\n    legacy = getattr(_legacy[module], name)\n    if _native is None:\n        return legacy(*args, **kwargs)\n\
          \x20   if _MODE == \"new\":\n        return getattr(_native, name)(*args, **kwargs)\n    if _same_function(name, legacy) or not _compares(name):\n        return legacy(*args, **kwargs)\n    if name in _EFFECTFUL:\n        return _call_effectful(module, name, args, kwargs)\n    snapshot = _snapshot(kwargs)\n    try:\n        expected = legacy(*args, **kwargs)\n\
@@ -1361,6 +1361,13 @@ def _close(e, a):
     return canon(e, _SORT) == canon(a, _SORT)
 
 
+def _after_call(args, kwargs, output):
+    state = {"args_after": [_encoded(a) for a in args], "stdout": output.getvalue()}
+    if kwargs:
+        state["kwargs_after"] = {key: _encoded(value) for key, value in kwargs.items()}
+    return state
+
+
 def _agrees(want, got):
     """The original's result and the port's agree as `diff` would have them agree."""
     if "error" in want or "error" in got:
@@ -1534,6 +1541,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
         serde_json::from_str(stdout.lines().last().unwrap_or_default()).unwrap()
+    }
+
+    #[test]
+    fn python_shadow_compares_mutations_of_keyword_arguments() {
+        if python().is_none() {
+            return;
+        }
+        let source = "def sort_in_place(xs: list[int]) -> None:\n    xs.sort()\n";
+        let stand_in = "def sort_in_place(xs):\n    xs.reverse()\n";
+        let script = r#"
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import orig_shadow as s
+seen = []
+s.on_mismatch(seen.append)
+xs = [3, 1, 2]
+s.sort_in_place(xs=xs)
+s.sort_in_place(xs=[2, 1])  # Both leave this list sorted.
+print(json.dumps([xs, seen, s.stats]))
+"#;
+        let out = python_shadow("keyword-mutation", source, stand_in, script);
+        assert_eq!(out[0], serde_json::json!([1, 2, 3]));
+        assert_eq!(out[2]["calls"], 2, "{out}");
+        assert_eq!(out[2]["mismatches"], 1, "{out}");
+        let report = &out[1][0];
+        assert_eq!(report["kwargs"]["xs"], serde_json::json!([3, 1, 2]));
+        assert_eq!(
+            report["expected"]["kwargs_after"]["xs"],
+            serde_json::json!([1, 2, 3])
+        );
+        assert_eq!(
+            report["actual"]["kwargs_after"]["xs"],
+            serde_json::json!([2, 1, 3])
+        );
     }
 
     #[test]
