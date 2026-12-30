@@ -5498,6 +5498,11 @@ pub const CASE_MAX_BYTES_ENV: &str = "RUST_ANYTHING_CASE_MAX_BYTES";
 /// recording of it checks nothing a short one does not.
 const DEFAULT_CASE_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
+/// How many inputs in a row a record driver may end on with the same message, before it recorded
+/// anything, until the driver itself counts as broken. The first inputs of a working one can all
+/// be ones the original ends the process on.
+const DRIVER_FAILURES: usize = 5;
+
 /// `RUST_ANYTHING_CASE_MAX_BYTES`, 64 MiB by default.
 fn case_max_bytes() -> u64 {
     std::env::var(CASE_MAX_BYTES_ENV)
@@ -5538,6 +5543,7 @@ pub(crate) fn record_cases(
     let mut attempt: usize = 0;
     let mut replay: Vec<Value> = Vec::new();
     let mut last_failure: Option<(String, String)> = None;
+    let mut same_failures = 0;
     while start < cases.len() {
         if crate::mcp::cancelled() {
             bail!("{what} was stopped: the call was cancelled");
@@ -5674,12 +5680,16 @@ pub(crate) fn record_cases(
                 // stopped on can be one it marked.
                 let skipped = invalid.keys().filter(|k| **k <= i).count();
                 let failure = stderr_tail();
-                if i == 0
+                let again = last_failure
+                    .as_ref()
+                    .is_some_and(|(_, tail)| *tail == failure);
+                same_failures = if again { same_failures + 1 } else { 1 };
+                // A driver that recorded a case works: the original ends on these inputs.
+                if recorded.is_empty()
+                    && i == 0
                     && lines == 0
                     && !failure.trim().is_empty()
-                    && last_failure
-                        .as_ref()
-                        .is_some_and(|(_, tail)| *tail == failure)
+                    && same_failures >= DRIVER_FAILURES
                 {
                     bail!("{what} failed ({status}):\n{failure}");
                 }
@@ -7937,6 +7947,54 @@ done"#;
         assert_eq!(dropped.1.len(), 1, "{dropped:?}");
         assert_eq!(dropped.1[0].kind, super::ENDED);
         assert_eq!(dropped.1[0].input, super::dropped_case("", &cases[1]).input);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inputs_in_a_row_that_end_the_process_with_one_message_are_left_out() {
+        for inputs in [[1, -1, -1, 2], [-1, -1, 1, 2]] {
+            let work = crate::app::temp_dir("record-ended-twice").unwrap();
+            let out = work.join("cases.jsonl");
+            let cases: Vec<_> = inputs
+                .iter()
+                .map(|n| serde_json::json!({ "fn": "f", "args": [n] }))
+                .collect();
+            let result = super::record_cases(&cases, &work, &out, "sh", None, counting_driver);
+            let recorded = std::fs::read_to_string(&out);
+            let dropped = super::read_dropped(&work);
+            std::fs::remove_dir_all(&work).unwrap();
+            assert!(result.unwrap().is_empty());
+            assert_eq!(
+                recorded.unwrap(),
+                "{\"fn\":\"f\",\"args\":[1],\"ok\":1}\n\
+                 {\"fn\":\"f\",\"args\":[2],\"ok\":2}\n",
+                "{inputs:?}"
+            );
+            let dropped = dropped.unwrap().1;
+            assert_eq!(dropped.len(), 2, "{dropped:?}");
+            assert!(
+                dropped.iter().all(|d| d.kind == super::ENDED),
+                "{dropped:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_driver_that_records_nothing_and_repeats_its_error_is_not_run_for_every_input() {
+        let work = crate::app::temp_dir("record-broken-driver").unwrap();
+        let out = work.join("cases.jsonl");
+        let cases = vec![serde_json::json!({ "fn": "f", "args": [-1] }); 50];
+        let mut runs = 0;
+        let err = super::record_cases(&cases, &work, &out, "sh", None, |inputs, part| {
+            runs += 1;
+            counting_driver(inputs, part)
+        })
+        .unwrap_err()
+        .to_string();
+        std::fs::remove_dir_all(&work).unwrap();
+        assert!(err.contains("ended on -1"), "{err}");
+        assert_eq!(runs, super::DRIVER_FAILURES);
     }
 
     #[cfg(unix)]

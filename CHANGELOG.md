@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `record` no longer fails as a whole when the original ends the process with the same message on two inputs in a row, such as Python's `sys.exit("bad input")` or Ruby's `abort("bad input")`. It names each of those inputs, as it already did for an exit without a message, and `--allow-dropped` keeps the rest.
+
 - `app record` now reads `printf '%s\n' one two | mytool` from documented examples. It also records CRLF, escaped backslashes and `%%` correctly in `printf` formats. Record again to update the saved input.
 
 - `gate --sandbox` replays recorded behavior with the same network and file write limits as `record --sandbox` on supported host drivers, also as `sandbox` in the MCP tool `gate` (#2930). Builds and batch checks stay outside the sandbox. The first line of the verdict says so.
