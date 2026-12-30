@@ -1338,25 +1338,27 @@ pub fn cli_root_arg(root: &Path) -> String {
     }
 }
 
-/// The spellings of the case's folder that become `[CWD]`: resolved, as given, and each of those
-/// with its backslashes doubled.
+/// The spellings of the case's folder that become `[CWD]`, resolved and as given.
 fn cwd_forms(work: &Path) -> Vec<String> {
     let mut forms = vec![work.to_string_lossy().into_owned()];
     if let Ok(real) = work.canonical() {
         forms.insert(0, real.to_string_lossy().into_owned());
     }
-    with_escaped_backslashes(forms)
+    printed_path_forms(forms)
 }
 
-/// `forms`, then each one that holds a `\` with it doubled, the way a JSON string or a JS error's
-/// `path` prints a Windows path.
-fn with_escaped_backslashes(mut forms: Vec<String>) -> Vec<String> {
-    let escaped: Vec<String> = forms
-        .iter()
-        .filter(|f| f.contains('\\'))
-        .map(|f| f.replace('\\', r"\\"))
-        .collect();
-    forms.extend(escaped);
+/// JSON doubles backslashes. On Windows a program can also print separators
+/// as forward slashes. On Unix a backslash is part of the file name.
+fn printed_path_forms(mut forms: Vec<String>) -> Vec<String> {
+    forms.dedup();
+    let mut extra = Vec::new();
+    for path in forms.iter().filter(|p| p.contains('\\')) {
+        extra.push(path.replace('\\', r"\\"));
+        if cfg!(windows) {
+            extra.push(path.replace('\\', "/"));
+        }
+    }
+    forms.extend(extra);
     forms
 }
 
@@ -1367,9 +1369,7 @@ fn redact_cwd(mut text: String, forms: &[String]) -> String {
     text
 }
 
-/// The spellings of the repository's root that become `[REPO]`: resolved and as given (when it is
-/// absolute), and each of those with its backslashes doubled. A root of one component (`/`) has
-/// none: every absolute path would hold it.
+/// The spellings of the repository's root that become `[REPO]`, resolved and as given when absolute.
 pub(crate) fn repo_forms(repo: &Path) -> Vec<String> {
     let mut forms = Vec::new();
     if let Ok(real) = repo.canonical() {
@@ -1378,9 +1378,10 @@ pub(crate) fn repo_forms(repo: &Path) -> Vec<String> {
     if repo.is_absolute() {
         forms.push(repo.to_string_lossy().into_owned());
     }
-    forms.retain(|f| Path::new(f).components().count() > 1);
-    forms.dedup();
-    with_escaped_backslashes(forms)
+    // A filesystem root would match every path on it. A Windows drive root
+    // has two components (prefix and separator) but still has no parent.
+    forms.retain(|f| Path::new(f).parent().is_some());
+    printed_path_forms(forms)
 }
 
 /// `text` with each of `forms` that stands as a whole path (not part of a longer name, such as
@@ -6609,7 +6610,7 @@ mod tests {
     #[test]
     fn the_case_folder_is_redacted_where_a_program_escapes_its_backslashes() {
         let work = r"C:\Users\me\AppData\Local\Temp\rust-anything-app-run-4242-7\cwd";
-        let forms = with_escaped_backslashes(vec![work.to_string()]);
+        let forms = printed_path_forms(vec![work.to_string()]);
         // Node's ENOENT error: the message has the plain path, the `path` field the escaped one.
         let stderr = format!(
             "Error: ENOENT: no such file or directory, open '{work}\\notes.txt'\n  path: '{}\\\\notes.txt'\n",
@@ -6626,7 +6627,7 @@ mod tests {
         assert_eq!(redact_cwd(other.clone(), &forms), other);
 
         let posix = "/tmp/rust-anything-app-run-4242-7/cwd";
-        let forms = with_escaped_backslashes(vec![posix.to_string()]);
+        let forms = printed_path_forms(vec![posix.to_string()]);
         assert_eq!(forms, [posix]);
         assert_eq!(
             redact_cwd(format!("open '{posix}/notes.txt'"), &forms),
@@ -6647,6 +6648,15 @@ mod tests {
         let redacted = redact_cwd(format!("{shown}\n{{\"cwd\":\"{doubled}\"}}\n"), &forms);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(redacted, "[CWD]\n{\"cwd\":\"[CWD]\"}\n");
+        let forward = format!(r#"{{"cwd":"{}"}}"#, shown.replace('\\', "/"));
+        assert_eq!(
+            redact_cwd(forward.clone(), &forms),
+            if cfg!(windows) {
+                r#"{"cwd":"[CWD]"}"#
+            } else {
+                &forward
+            }
+        );
     }
 
     #[test]
@@ -8376,6 +8386,28 @@ mod tests {
     }
 
     #[test]
+    fn repository_redaction_distinguishes_windows_separators_from_literal_backslashes() {
+        let root = temp_dir("repo-forms").unwrap();
+        let repo = root.join(r"work\app");
+        std::fs::create_dir_all(&repo).unwrap();
+        let forms = repo_forms(&repo);
+        let shown = repo
+            .canonical()
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        std::fs::remove_dir_all(&root).unwrap();
+        let paths = format!("{shown}/cli.js {shown}-old/cli.js");
+        let expected = if cfg!(windows) {
+            format!("[REPO]/cli.js {shown}-old/cli.js")
+        } else {
+            // A literal backslash in a Unix directory name is not a separator.
+            paths.clone()
+        };
+        assert_eq!(redact_repo(&paths, &forms), expected);
+    }
+
+    #[test]
     fn the_repository_root_becomes_repo_only_as_a_whole_path() {
         let forms = vec!["/work/app".to_string()];
         assert_eq!(
@@ -8387,7 +8419,7 @@ mod tests {
             redact_repo("/work/app-old/x /srv/work/app/x", &forms),
             "/work/app-old/x /srv/work/app/x"
         );
-        let windows = with_escaped_backslashes(vec![r"C:\work\app".to_string()]);
+        let windows = printed_path_forms(vec![r"C:\work\app".to_string()]);
         assert_eq!(
             redact_repo(r#"{"path":"C:\\work\\app\\x"}"#, &windows),
             r#"{"path":"[REPO]\\x"}"#
