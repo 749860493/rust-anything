@@ -110,7 +110,7 @@ fn framework_pattern(lang: Lang) -> Option<&'static str> {
         }
         Lang::Ruby => r#"(?m)^require\s+["']sinatra["']|Grape::API"#,
         Lang::Java | Lang::Kotlin => {
-            r"\b(?:Javalin\.create\(|Micronaut\.run\(|Quarkus\.(?:run\(\s*(?:\*?\w+\s*)?\)|waitForExit\())"
+            r"\b(?:Javalin\.create\(|Micronaut\.run\(|Quarkus\.(?:run\(\s*(?:\*?\w+\s*)?\)|waitForExit\()|spark\.Spark\b|\bSpark\.(?:get|post|put|delete|port)\()"
         }
         _ => return None,
     })
@@ -2261,6 +2261,30 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
             let plan = whole_app(&dir, &report);
             std::fs::remove_dir_all(&dir).unwrap();
             assert_eq!(plan.shape, shape, "{text}: {:?}", plan.entry_points);
+        }
+    }
+
+    #[test]
+    fn a_spark_java_app_is_a_server() {
+        for (start, shape) in [
+            (
+                "import static spark.Spark.get;\npublic class App {\n  public static void main(String[] args) {\n    get(\"/hello\", (req, res) -> \"ok\");\n  }\n}\n",
+                "server",
+            ),
+            (
+                "import spark.Spark;\npublic class App {\n  public static void main(String[] args) {\n    Spark.port(8080);\n  }\n}\n",
+                "server",
+            ),
+            (
+                "public class App {\n  public static void main(String[] args) {\n    System.out.println(\"ok\");\n  }\n}\n",
+                "cli",
+            ),
+        ] {
+            let dir = repo(&[("src/main/java/App.java", start)]);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Java).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{start}: {:?}", plan.entry_points);
         }
     }
 
