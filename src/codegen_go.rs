@@ -3947,8 +3947,9 @@ import "errors"
 import "fmt"
 
 var (
-	ErrNotFound = errors.New("not found")
+	ErrLegacy   = ErrAlias
 	ErrAlias    error = ErrNotFound
+	ErrNotFound = errors.New("not found")
 	ErrMissing  = errors.New("not found")
 	ErrBadInput = errors.New("bad input")
 )
@@ -4012,6 +4013,7 @@ func Lookup(id int) (string, error) {
             "{w}"
         );
         assert!(w.contains("var ErrAlias = ErrNotFound"), "{w}");
+        assert!(w.contains("var ErrLegacy = ErrAlias"));
         assert!(
             w.contains("var ErrBadInput = errors.New(\"bad input\")"),
             "{w}"
@@ -4031,12 +4033,14 @@ func Lookup(id int) (string, error) {
 
         let d = driver(&manifest, "example.com/app/store");
         assert!(d.contains("errors.Is(err, pkg.ErrNotFound)"), "{d}");
+        assert!(d.contains("errors.Is(err, pkg.ErrLegacy)"));
         assert!(!d.contains("ErrOtherOS"), "{d}");
         assert!(d.contains("res[\"sentinel\"] = s"), "{d}");
         assert!(d.contains("delete(got, \"sentinel\")"), "{d}");
 
         let s = shadow(&manifest, "example.com/app/store");
         assert!(s.contains("var ErrNotFound = orig.ErrNotFound"), "{s}");
+        assert!(s.contains("var ErrLegacy = orig.ErrLegacy"));
         assert!(s.contains("func remapErr(err error) error"), "{s}");
         assert!(s.contains("remapErr(n1)"), "{s}");
         assert!(
@@ -4077,6 +4081,7 @@ import "fmt"
 var RustAnythingStdout any
 var ErrNotFound = errors.New("not found")
 var ErrAlias = ErrNotFound
+var ErrLegacy = ErrAlias
 var ErrMissing = errors.New("not found")
 var ErrBadInput = errors.New("bad input")
 
@@ -4100,6 +4105,9 @@ import "errors"
 import "testing"
 
 func TestLookup(t *testing.T) {
+	if ErrLegacy != ErrNotFound {
+		t.Fatal("legacy alias lost its identity")
+	}
 	for id, mismatch := range []bool{false, true, true, true, false} {
 		before := Mismatches.Load()
 		_, err := Lookup(id)

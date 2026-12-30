@@ -3856,7 +3856,7 @@ pub struct SentinelError {
 /// Exported sentinel error variables declared in the unit's Go source files.
 pub fn sentinel_errors(sources: &[String]) -> Vec<SentinelError> {
     let mut out: Vec<SentinelError> = Vec::new();
-    let mut pending_aliases: Vec<(String, String)> = Vec::new();
+    let mut pending_aliases = HashMap::new();
     for source in sources {
         let Some(tree) = syntax::parse(&language(), source) else {
             continue;
@@ -3886,18 +3886,26 @@ pub fn sentinel_errors(sources: &[String]) -> Vec<SentinelError> {
             }
         }
     }
-    // Resolve aliases whose target was declared later or in another file of the package.
-    for (name, target) in pending_aliases {
-        if out.iter().any(|s| s.name == name) {
-            continue;
+    // An alias can itself be the target of an earlier declaration. Walk the
+    // growing list from known errors so ordinary variable aliases stay out.
+    if pending_aliases.is_empty() {
+        return out;
+    }
+    let mut known: HashSet<_> = out.iter().map(|s| s.name.clone()).collect();
+    let mut i = 0;
+    while i < out.len() && !pending_aliases.is_empty() {
+        if let Some(aliases) = pending_aliases.remove(&out[i].name) {
+            for name in aliases {
+                if known.insert(name.clone()) {
+                    out.push(SentinelError {
+                        name,
+                        message: out[i].message.clone(),
+                        alias_of: Some(out[i].name.clone()),
+                    });
+                }
+            }
         }
-        if let Some(base) = out.iter().find(|s| s.name == target).cloned() {
-            out.push(SentinelError {
-                name,
-                message: base.message,
-                alias_of: Some(target),
-            });
-        }
+        i += 1;
     }
     out
 }
@@ -3945,7 +3953,7 @@ fn collect_var_spec(
     source: &str,
     imports: &HashMap<String, String>,
     out: &mut Vec<SentinelError>,
-    pending_aliases: &mut Vec<(String, String)>,
+    pending_aliases: &mut HashMap<String, Vec<String>>,
 ) {
     let mut cursor = spec.walk();
     let names: Vec<&str> = spec
@@ -3985,7 +3993,10 @@ fn collect_var_spec(
                         alias_of: Some(target.to_string()),
                     });
                 } else {
-                    pending_aliases.push((name.to_string(), target.to_string()));
+                    pending_aliases
+                        .entry(target.to_string())
+                        .or_default()
+                        .push(name.to_string());
                 }
                 continue;
             }
@@ -6092,6 +6103,29 @@ func Slice(v []*Inner) []*Inner { return v }
         );
         assert_eq!(cross[0].blocker, None, "{cross:?}");
         assert_eq!(cross[0].params[0].ts_type, "{ Inner: { N: int } }");
+    }
+
+    #[test]
+    fn sentinel_alias_chains_resolve_in_either_file_order() {
+        let aliases = "package store\nvar ErrLegacy = ErrOld\nvar ErrOld error = ErrMissing\n\
+                       var ErrGone = ErrOld\nvar DefaultLimit = Limit\n"
+            .to_owned();
+        let base = "package store\nimport \"errors\"\nvar ErrMissing = errors.New(\"missing\")\n\
+                    var Limit = 10\n"
+            .to_owned();
+        for sources in [[aliases.clone(), base.clone()], [base, aliases]] {
+            let errors = sentinel_errors(&sources);
+            assert_eq!(errors.len(), 4, "{errors:?}");
+            for (name, target) in [
+                ("ErrOld", "ErrMissing"),
+                ("ErrLegacy", "ErrOld"),
+                ("ErrGone", "ErrOld"),
+            ] {
+                let alias = errors.iter().find(|e| e.name == name).unwrap();
+                assert_eq!(alias.alias_of.as_deref(), Some(target));
+                assert_eq!(alias.message.as_deref(), Some("missing"));
+            }
+        }
     }
 
     #[test]
