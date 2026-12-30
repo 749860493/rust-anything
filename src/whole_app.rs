@@ -213,7 +213,7 @@ const ASTRO_ADAPTERS: [&str; 5] = [
 /// The script that starts an app whose framework brings the server, like `next start`.
 fn framework_command(pkg: &Value) -> Option<String> {
     let starts = Regex::new(
-        r"(?:^|[\s;&/])(?:((?:next|nuxt|astro)\s+(?:start|dev|preview))(?:\s*(?:$|[;&|])|\s+-)|((?:remix|react-router)-serve)(?:$|[\s;&]))",
+        r"(?:^|[\s;&/])(?:((?:next|nuxt|astro)\s+(?:start|dev|preview))(?:\s*(?:$|[;&|])|\s+-)|((?:remix|react-router)-serve|(?:node\s+)?ace\s+serve)(?:$|[\s;&]))",
     )
     .expect("valid regex");
     let astro_serves = ["dependencies", "devDependencies"].iter().any(|group| {
@@ -2125,6 +2125,31 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(plan.shape, "server", "{:?}", plan.entry_points);
         assert_eq!(plan.entry_points[0].kind, "server");
+    }
+
+    #[test]
+    fn an_adonis_app_is_a_server() {
+        for (scripts, shape) in [
+            (r#"{"dev": "node ace serve --watch"}"#, "server"),
+            (r#"{"start": "ace serve"}"#, "server"),
+            (r#"{"test": "node ace test"}"#, "library"),
+            (r#"{"docs": "cd docs && node ace serve"}"#, "library"),
+        ] {
+            let dir = repo(&[
+                (
+                    "package.json",
+                    &format!(r#"{{"name": "shop", "scripts": {scripts}}}"#),
+                ),
+                (
+                    "start/routes.ts",
+                    "export const total = (a: number) => a;\n",
+                ),
+            ]);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Ts).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{scripts}: {:?}", plan.entry_points);
+        }
     }
 
     #[test]
