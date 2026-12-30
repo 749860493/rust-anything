@@ -715,6 +715,10 @@ fn sort_json_text(text: &str) -> String {
     if let Some(sorted) = sorted_json(text.trim(), true) {
         return sorted + "\n";
     }
+    sort_json_lines(text)
+}
+
+fn sort_json_lines(text: &str) -> String {
     text.split('\n')
         .map(|line| sorted_json(line.trim(), false).unwrap_or_else(|| line.to_string()))
         .collect::<Vec<_>>()
@@ -4682,7 +4686,14 @@ pub(crate) fn compare(
 
 // Patterns ran before the recorder added JSON indentation. Running them on
 // the template can turn stable fields into wildcards or erase line breaks.
-fn expected_text(norm: &Normalizers, text: &str, wild: bool, unordered: bool) -> String {
+fn comparison_texts(
+    norm: &Normalizers,
+    text: &str,
+    actual: &str,
+    wild: bool,
+    unordered: bool,
+) -> (String, String) {
+    let actual = norm.apply(actual);
     if norm.key_order
         && wild
         && !unordered
@@ -4690,16 +4701,25 @@ fn expected_text(norm: &Normalizers, text: &str, wild: bool, unordered: bool) ->
         && (text.starts_with("{\n") && text.ends_with("}\n")
             || text.starts_with("[\n") && text.ends_with("]\n"))
     {
-        // Older recordings kept the original key order and indentation.
-        // A quoted wildcard still parses. An unquoted one needs the saved
-        // layout, since the JSON Lines fallback can strip indentation.
+        let (template, output) = if let Some(sorted) = sorted_json(actual.trim(), true) {
+            // Older templates with quoted wildcards may need sorting. An
+            // unquoted wildcard in a pretty document needs its saved layout.
+            (
+                sorted_json(text.trim(), true).map(|s| s + "\n"),
+                sorted + "\n",
+            )
+        } else {
+            // A pattern can mask a number before either run is sorted. In
+            // that case replay sorts individual JSON lines on both sides.
+            (Some(sort_json_lines(text)), sort_json_lines(&actual))
+        };
         // Older recorders also allowed escaped literal markers.
-        sorted_json(text.trim(), true)
+        let expected = template
             .filter(|sorted| !reveals_wildcard(text, sorted))
-            .map(|sorted| sorted + "\n")
-            .unwrap_or_else(|| text.to_owned())
+            .unwrap_or_else(|| text.to_owned());
+        (expected, output)
     } else {
-        norm.canonical(&norm.apply(text))
+        (norm.canonical(&norm.apply(text)), norm.canonical(&actual))
     }
 }
 
@@ -4715,8 +4735,7 @@ pub(crate) fn compare_with(
 ) -> Option<String> {
     if !binary && let (Ok(e), Ok(a)) = (std::str::from_utf8(expected), std::str::from_utf8(actual))
     {
-        let a = norm.canonical(&norm.apply(a));
-        let e = expected_text(norm, e, wild, unordered);
+        let (e, a) = comparison_texts(norm, e, a, wild, unordered);
         let (e, a) = if wild {
             (e, a)
         } else {
@@ -4840,8 +4859,7 @@ fn locate_in_text(
             ..At::new("binary")
         };
     };
-    let e = expected_text(norm, e, wild, unordered);
-    let a = norm.canonical(&norm.apply(a));
+    let (e, a) = comparison_texts(norm, e, a, wild, unordered);
     if !unordered && same_json(&e, &a) {
         return At {
             expected_len: Some(e.chars().count()),
@@ -7615,6 +7633,21 @@ mod tests {
             assert_eq!(replay(br#"{"id":1,"nonce":"cc"}"#), None, "{pattern}");
             assert!(replay(br#"{"id":2,"nonce":"cc"}"#).is_some(), "{pattern}");
         }
+    }
+
+    #[test]
+    fn key_order_keeps_the_json_lines_fallback_after_a_pattern_masks_a_number() {
+        let mut norm = norm_with_tolerance(None);
+        norm.key_order = true;
+        norm.patterns.push(Regex::new("[0-9]{10}").unwrap());
+        let first = b"[\n  {\"time\":1700000001,\"noise\":\"foo\"},\n  {\"z\":1,\"a\":2}\n]\n";
+        let second = b"[\n  {\"time\":1700000002,\"noise\":\"bar\"},\n  {\"z\":1,\"a\":2}\n]\n";
+        let (recorded, _, _) = settle_text(&norm, first, second);
+        let replay = |s: &[u8]| compare(&norm, &recorded, s, false, false);
+        assert_eq!(replay(first), None);
+        assert_eq!(replay(second), None);
+        let changed = b"[\n  {\"time\":1700000003,\"noise\":\"baz\"},\n  {\"a\":2,\"z\":3}\n]\n";
+        assert!(replay(changed).is_some());
     }
 
     #[test]
