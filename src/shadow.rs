@@ -239,7 +239,15 @@ function copyArgs(args: unknown[]): unknown[] {
     if (value === null || typeof value !== 'object' || seen.has(value) || types.isProxy(value)) return
     seen.add(value)
     if (ArrayBuffer.isView(value)) {
-      if (globalThis.Buffer.isBuffer(value)) buffers.push(value)
+      // Buffer.isBuffer can trigger getPrototypeOf on an inherited proxy.
+      let proto = Object.getPrototypeOf(value)
+      while (proto && !types.isProxy(proto)) {
+        if (proto === globalThis.Buffer.prototype) {
+          buffers.push(value as Uint8Array)
+          break
+        }
+        proto = Object.getPrototypeOf(proto)
+      }
     } else if (types.isMap(value)) {
       // Like structuredClone, read the entries without calling user iterators.
       Map.prototype.forEach.call(value, (item, key) => { visit(key); visit(item) })
@@ -1835,7 +1843,18 @@ const tags = new Set([1])
 tags[Symbol.iterator] = function () { data[1]++; return this.values() }
 s.bump({ bytes: data, tags, proxy })
 assert.equal(data[1], 2)
-assert.equal(s.shadowStats.calls, 2)"#,
+assert.equal(s.shadowStats.calls, 2)
+// A real view may inherit from a proxy. Only count traps before bump runs.
+const viewBytes = Uint8Array.of(0, 1)
+Object.setPrototypeOf(viewBytes, new Proxy(Uint8Array.prototype, {
+  getPrototypeOf(target) {
+    if (viewBytes[1] === 1) viewBytes[1]++
+    return Reflect.getPrototypeOf(target)
+  }
+}))
+s.bump({ bytes: viewBytes })
+assert.equal(viewBytes[1], 2)
+assert.equal(s.shadowStats.calls, 3)"#,
             )
             .arg(&shadow.path)
             .current_dir(&root)
