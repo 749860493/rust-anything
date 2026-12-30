@@ -1233,6 +1233,36 @@ fn has_attribute(function: Node, source: &str, name: &str) -> bool {
         })
 }
 
+/// Whether the declaration is unavailable on every platform (`@available(*, unavailable)`): no
+/// caller, including the generated driver, can compile a call to it. A platform-specific or
+/// `deprecated` attribute still leaves a call the driver can make.
+fn universally_unavailable(function: Node, source: &str) -> bool {
+    named_children(function)
+        .into_iter()
+        .filter(|n| n.kind() == "modifiers")
+        .flat_map(named_children)
+        .filter(|n| n.kind() == "attribute")
+        .any(|attr| {
+            let Some(name) = named_children(attr)
+                .into_iter()
+                .find(|n| n.kind() == "user_type")
+            else {
+                return false;
+            };
+            if text(name, source).split_whitespace().collect::<String>() != "available" {
+                return false;
+            }
+            let mut cursor = attr.walk();
+            let all_platforms = attr
+                .children(&mut cursor)
+                .any(|n| !n.is_named() && n.kind() == "*");
+            all_platforms
+                && named_children(attr)
+                    .iter()
+                    .any(|n| n.kind() == "simple_identifier" && text(*n, source) == "unavailable")
+        })
+}
+
 /// The functions a declaration's body calls, by the name written at the call.
 fn calls(function: Node, source: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -1486,6 +1516,11 @@ fn function_export(
     }
     if has_attribute(function, source, "@objc") {
         blocker.get_or_insert_with(|| "is `@objc`: Objective-C callers bind it by selector".into());
+    }
+    if universally_unavailable(function, source) {
+        blocker.get_or_insert_with(|| {
+            "is `@available(*, unavailable)`: the generated driver cannot call it".into()
+        });
     }
     // The driver that records a unit calls every function from a plain `fileprivate func`, which is
     // nonisolated and synchronous: `swiftc` refuses to call a main-actor function from there, and the
@@ -2854,5 +2889,40 @@ public func namedObjc(_ x: Int) -> Int { x }
         })
         .collect();
         assert!(missed.is_empty(), "{missed:?}");
+    }
+
+    #[test]
+    fn universally_unavailable_functions_stay_in_swift() {
+        let src = r#"
+@available(*, unavailable)
+public func removed(_ x: Int) -> Int { x }
+
+@available(*, unavailable, renamed: "replacement")
+public func renamed(_ x: Int) -> Int { x }
+
+@available(*, deprecated, message: "unavailable in the next release")
+public func deprecated(_ x: Int) -> Int { x }
+
+@available(iOS, unavailable)
+public func iosOnly(_ x: Int) -> Int { x }
+"#;
+        let out = exports("Sources/App/Unavailable.swift", src);
+        let find = |name: &str| {
+            out.iter()
+                .find(|f| f.name == name)
+                .unwrap_or_else(|| panic!("{name} not in {out:?}"))
+        };
+        for name in ["removed", "renamed"] {
+            assert!(
+                find(name)
+                    .blocker
+                    .as_deref()
+                    .is_some_and(|b| b.contains("@available(*, unavailable)")),
+                "{name}: {:?}",
+                find(name)
+            );
+        }
+        assert_eq!(find("deprecated").blocker, None);
+        assert_eq!(find("iosOnly").blocker, None);
     }
 }
