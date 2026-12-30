@@ -270,10 +270,9 @@ fn owner_options_for(check: &Check, crate_dir: &Path) -> Option<String> {
 }
 
 /// Bindings `bridge` writes into `src/`; everything else there is the port.
-const GENERATED: [&str; 8] = [
+const GENERATED: [&str; 7] = [
     "lib.rs",
     "js.rs",
-    "pinned.rs",
     "pyconv.rs",
     "pynum.rs",
     "rbconv.rs",
@@ -10902,6 +10901,54 @@ mod tests {
         let port = "// SPAWNS: the original runs git here\nfn f() { Command::new(\"git\"); }\n";
         assert!(unexcused_spawns(port, true).is_empty());
         assert_eq!(unexcused_spawns(port, false), [(2, "Command::new")]);
+    }
+
+    #[test]
+    fn a_hand_written_src_pinned_module_is_checked_like_any_other_port_file() {
+        let dir = crate::app::temp_dir("gate-src-pinned").unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("lib.ts"),
+            "export const greet = (n: string) => `hello there, ${n}`\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(CASES),
+            "{\"fn\":\"greet\",\"args\":[\"a\"],\"ok\":\"recorded answer one\"}\n\
+             {\"fn\":\"greet\",\"args\":[\"b\"],\"ok\":\"recorded answer two\"}\n\
+             {\"fn\":\"greet\",\"args\":[\"c\"],\"ok\":\"recorded answer three\"}\n",
+        )
+        .unwrap();
+        let manifest: crate::bridge::Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": dir,
+            "unit": "lib.ts",
+            "crate_name": "demo",
+            "kind": "napi",
+            "exports": [],
+        }))
+        .unwrap();
+        std::fs::write(
+            dir.join("src/port.rs"),
+            "pub fn greet(n: &str) -> String { format!(\"hello there, {n}\") }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/pinned.rs"),
+            "pub fn table() -> [&'static str; 3] {\n    [\"recorded answer one\", \"recorded answer two\", \"recorded answer three\"]\n}\n",
+        )
+        .unwrap();
+        let check = super::literals_check(&dir, &manifest).unwrap();
+        let files = super::port_files(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            files.iter().any(|p| p.ends_with("src/pinned.rs")),
+            "{files:?}"
+        );
+        assert!(
+            !check.passed && check.detail.starts_with("3 recorded values"),
+            "{check:?}"
+        );
     }
 }
 
