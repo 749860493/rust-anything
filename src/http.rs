@@ -2034,6 +2034,37 @@ fn curl_short_flags(arg: &str) -> Option<(&str, &str)> {
     Some(group.split_at(end))
 }
 
+// curl resolves whole dot segments before sending a request. A captured
+// request target has already been sent, so leave split_authority alone.
+fn curl_resolve_dots(target: &str) -> String {
+    fn strip_dot(s: &str) -> Option<&str> {
+        s.strip_prefix('.')
+            .or_else(|| s.strip_prefix("%2e"))
+            .or_else(|| s.strip_prefix("%2E"))
+    }
+
+    let (path, query) = target.split_at(target.find('?').unwrap_or(target.len()));
+    let mut out = String::with_capacity(target.len());
+    let mut parts = path[1..].split('/').peekable();
+    while let Some(part) = parts.next() {
+        match strip_dot(part) {
+            Some("") => {}
+            Some(rest) if strip_dot(rest) == Some("") => out.truncate(out.rfind('/').unwrap_or(0)),
+            _ => {
+                // An empty segment between two slashes counts too.
+                out.push('/');
+                out.push_str(part);
+                continue;
+            }
+        }
+        if parts.peek().is_none() {
+            out.push('/');
+        }
+    }
+    out.push_str(query);
+    out
+}
+
 fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     let toks = app::shell_tokens(line)?;
     if toks.iter().any(|t| t.op) {
@@ -2052,6 +2083,7 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     let mut form_parts: Vec<FormPart> = Vec::new();
     let mut json = false;
     let mut as_query = false;
+    let mut path_as_is = false;
     let mut url: Option<String> = None;
     let mut cookies: Vec<String> = Vec::new();
     let mut login: Option<String> = None;
@@ -2150,6 +2182,8 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
                 form_parts.push(parse_form_part(&spec, true, &read_file_bytes)?);
             }
             "--get" => as_query = true,
+            "--path-as-is" => path_as_is = true,
+            "--no-path-as-is" => path_as_is = false,
             "-A" | "--user-agent" => {
                 user_agent = Some(next()?);
             }
@@ -2242,6 +2276,9 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
         joined
     };
     let (host, mut path) = split_authority(rest);
+    if !path_as_is && (path.contains("/.") || path.contains("/%2")) {
+        path = curl_resolve_dots(&path);
+    }
     // `-G` sends the data as the query of a GET.
     if as_query && !data.is_empty() {
         let query = String::from_utf8(join(&data)).ok()?;
@@ -4280,6 +4317,45 @@ binary = true
     }
 
     #[test]
+    fn curl_resolves_dot_segments_only_in_the_path() {
+        let here = Path::new(".");
+        for (target, expected) in [
+            ("/api/../version?next=/a/../b#top", "/version?next=/a/../b"),
+            ("/a/./b/..", "/a/"),
+            ("/../../root/.", "/root/"),
+            ("/a//b/../c", "/a//c"),
+            ("/a//../c", "/a/c"),
+            ("/x/%2e/.%2E/y", "/y"),
+            ("/x/%2E%2e/y", "/y"),
+            ("/.well-known/.../a%2Eb", "/.well-known/.../a%2Eb"),
+        ] {
+            let line = format!("curl 'http://localhost:8080{target}'");
+            assert_eq!(
+                parse_curl(&line, here, here).unwrap().path,
+                expected,
+                "{line}"
+            );
+        }
+        let line = "curl -G -d next=../x 'http://[::1]/a/../b?from=./c'";
+        assert_eq!(
+            parse_curl(line, here, here).unwrap().path,
+            "/b?from=./c&next=../x"
+        );
+    }
+
+    #[test]
+    fn curl_path_as_is_preserves_the_original_segments() {
+        let here = Path::new(".");
+        let path = |flags: &str| {
+            let line = format!("curl {flags} http://localhost/a/./b/../c");
+            parse_curl(&line, here, here).unwrap().path
+        };
+        assert_eq!(path("--path-as-is"), "/a/./b/../c");
+        assert_eq!(path("--path-as-is --no-path-as-is"), "/a/c");
+        assert_eq!(path("--no-path-as-is --path-as-is"), "/a/./b/../c");
+    }
+
+    #[test]
     fn curl_json_pieces_are_joined_without_a_separator() {
         let here = Path::new(".");
         let body = |args: &str| {
@@ -4792,6 +4868,8 @@ binary = true
         let req = read_request(&mut c).unwrap().req;
         assert_eq!(req.path, "/?x=1");
         assert_eq!(req.headers["Cookie"], "a=1; b=2");
+        let mut c = client(b"GET http://example.test/a/../b HTTP/1.1\r\n\r\n");
+        assert_eq!(read_request(&mut c).unwrap().req.path, "/a/../b");
         assert!(
             read_request(&mut client(b"GET / HTTP/1.1\r\nHost: a\r\nhost: b\r\n\r\n")).is_err()
         );

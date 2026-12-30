@@ -15,6 +15,8 @@
 
 - `app record --http` no longer skips curl examples that group `-G` with other short flags, such as `curl -sG` or `curl -GsS`.
 
+- `app record --http` resolves `.` and `..` in curl example paths unless the command uses `--path-as-is`. An example like `curl http://localhost/api/../version` could record a different route from the one curl requested.
+
 - TS/JS: when a port replaces a nested `Uint8Array` with a `Buffer` of the same length or vice versa, `index.cjs` now gives the caller the new type. It used to overwrite the old array's bytes and keep its type.
 
 - Python: `diff`, custom batch checks and `shadow` now catch a changed or missing `OSError` filename, second filename or Windows error code without `--messages`. Python keeps those fields outside `args`.
