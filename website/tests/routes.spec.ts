@@ -91,6 +91,12 @@ test('English-only pages redirect from every language', async ({ request }) => {
   }
 })
 
+test('the address people guess for prices leads to the plans', async ({ request }) => {
+  const response = await request.get('/pricing', { maxRedirects: 0 })
+  expect(response.status()).toBe(301)
+  expect(response.headers().location).toBe('/pro#pricing')
+})
+
 test('the sitemap dates its pages and the heading font is preloaded', async ({ request }) => {
   const sitemap = await (await request.get('/sitemap.xml')).text()
   expect(sitemap).toMatch(/\/docs\/introduction\/install<\/loc><lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/)
