@@ -2085,6 +2085,11 @@ fn curl_resolve_dots(target: &str) -> String {
 }
 
 fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
+    curl_example(line, repo, doc_dir).map(|(req, _)| req)
+}
+
+// Keep the original target for the recording check, outside the serialized request.
+fn curl_example(line: &str, repo: &Path, doc_dir: &Path) -> Option<(Req, String)> {
     let toks = app::shell_tokens(line)?;
     if toks.iter().any(|t| t.op) {
         return None;
@@ -2301,18 +2306,10 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     if (!path_as_is || append_query) && (path.contains("/.") || path.contains("/%2")) {
         path = curl_resolve_dots(&path);
     }
-    // Even with --path-as-is, curl escapes non-ASCII path bytes but keeps
-    // ASCII separators and existing escapes, including encoded slashes.
-    let end = path.find('?').unwrap_or(path.len());
-    curl_uppercase_escapes(&mut path[..end]);
-    if !path[..end].is_ascii() {
-        let encoded = percent_encode_except(&path.as_bytes()[..end], |b| b.is_ascii());
-        path.replace_range(..end, &encoded);
-    }
     // `-G` sends the data as the query of a GET.
+    let mut appended = None;
     if append_query {
-        let mut query = String::from_utf8(join(&data)).ok()?;
-        curl_uppercase_escapes(&mut query);
+        let query = String::from_utf8(join(&data)).ok()?;
         // curl refuses a URL with a space or a line break in it
         if query.contains(|c: char| c.is_ascii_whitespace() || c.is_ascii_control()) {
             return None;
@@ -2326,8 +2323,21 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
             Some((_, old)) if !old.is_empty() && !old.ends_with('&') => path.push('&'),
             _ => {}
         }
+        appended = Some(path.len());
         path.push_str(&query);
         data.clear();
+    }
+    let original_target = path.clone();
+    if let Some(start) = appended {
+        curl_uppercase_escapes(&mut path[start..]);
+    }
+    // Even with --path-as-is, curl escapes non-ASCII path bytes but keeps
+    // ASCII separators and existing escapes, including encoded slashes.
+    let end = path.find('?').unwrap_or(path.len());
+    curl_uppercase_escapes(&mut path[..end]);
+    if !path[..end].is_ascii() {
+        let encoded = percent_encode_except(&path.as_bytes()[..end], |b| b.is_ascii());
+        path.replace_range(..end, &encoded);
     }
     if host.contains('@') {
         return None;
@@ -2387,14 +2397,15 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     };
     let has_body = body.is_some() || body_base64.is_some();
     let method = method.unwrap_or_else(|| if has_body { "POST" } else { "GET" }.to_string());
-    Some(Req {
+    let req = Req {
         method,
         path,
         headers,
         body,
         body_base64,
         body_file: None,
-    })
+    };
+    Some((req, original_target))
 }
 
 type InputRequest = (Option<String>, Req, Option<Flow>);
@@ -2722,7 +2733,7 @@ pub(crate) fn record(
 ) -> Result<RecordOutcome> {
     let skipped_lines = std::cell::RefCell::new(Vec::new());
     let examples = app::scan_examples(repo, |line, doc_dir| {
-        let req = parse_curl(line, repo, doc_dir);
+        let req = curl_example(line, repo, doc_dir);
         if req.is_none() && line.trim_start().starts_with("curl ") {
             skipped_lines.borrow_mut().push(line.trim().to_string());
         }
@@ -2763,7 +2774,16 @@ pub(crate) fn record(
         planned.push((name, req, flow));
         true
     };
-    for req in examples {
+    // Different spellings can produce the same request. Keep all of them
+    // before deduplication, since decoding cannot recover literal escapes.
+    let mut original_targets = BTreeMap::<String, Vec<_>>::new();
+    for (req, original) in examples {
+        if original != req.path {
+            original_targets
+                .entry(req.path.clone())
+                .or_default()
+                .push(original.into_bytes());
+        }
         if push(0, None, req.clone(), None) {
             bases.push(req);
         }
@@ -2939,6 +2959,9 @@ pub(crate) fn record(
             req.path.clone().into_bytes(),
             req.body_bytes().ok().flatten().unwrap_or_default(),
         ];
+        if let Some(originals) = original_targets.remove(&req.path) {
+            texts.extend(originals);
+        }
         if flow.is_some() {
             texts.push(recorded_path.as_bytes().to_vec());
             texts.push(percent_decode(&recorded_path).into_bytes());

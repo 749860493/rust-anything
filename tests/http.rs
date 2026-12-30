@@ -2775,6 +2775,36 @@ fn a_record_that_fails_on_a_later_case_keeps_the_last_recording_and_snapshot() {
 }
 
 #[test]
+fn curl_target_encoding_keeps_the_recording_secret_check() {
+    let Some((repo, python)) = data_server_repo("curl-target") else {
+        return;
+    };
+    // The server never echoes the request target.
+    std::fs::write(repo.join("server.py"), HEADER_SERVER).unwrap();
+    let examples = "```sh\ncurl http://localhost:8080/fixture-café\n\
+                    curl http://localhost:8080/fixture%2Fpath\n\
+                    curl http://localhost:8080/fixture%2fpath\n\
+                    curl -G -d q=fixture%3aquery http://localhost:8080/lookup\n```\n";
+    std::fs::write(repo.join("README.md"), examples).unwrap();
+    let args = ["--http", "--no-traps", "--", python, "server.py"];
+    for secret in ["fixture-café", "fixture%2fpath", "fixture%3aquery"] {
+        let refused = ra(&repo, Some(secret), &args);
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(!refused.status.success(), "{stderr}");
+        assert!(stderr.contains("MY_RA_TEST_TOKEN"), "{stderr}");
+        assert!(!stderr.contains(secret), "{stderr}");
+        assert!(!repo.join("rust/app-cases/http").exists());
+    }
+    let recorded = ra(&repo, None, &args);
+    let _ = std::fs::remove_dir_all(&repo);
+    assert!(
+        recorded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&recorded.stderr)
+    );
+}
+
+#[test]
 fn a_secret_in_the_login_of_a_curl_example_is_refused() {
     let Some((repo, python)) = data_server_repo("login") else {
         return;
