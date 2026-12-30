@@ -729,6 +729,7 @@ pub fn compiled_by(decorator: &str) -> Option<&'static str> {
 
 /// The Python functions a decorator compiles: name, line of the `def`, compiler.
 pub fn python_compiled(source: &str) -> Vec<(String, u32, &'static str)> {
+    let source = crate::lang::without_bom(source);
     let mut out = Vec::new();
     let (mut pending, mut depth) = (None, 0i32);
     for (i, line) in source.lines().enumerate() {
@@ -1015,6 +1016,12 @@ mod tests {
                 ("energy".to_string(), 15, "numba")
             ]
         );
+    }
+
+    #[test]
+    fn a_byte_order_mark_before_a_decorator_still_marks_the_function_compiled() {
+        let source = "\u{feff}@njit\ndef step(x, dt):\n    return x + dt\n";
+        assert_eq!(python_compiled(source), [("step".to_string(), 2, "numba")]);
     }
 
     #[test]
