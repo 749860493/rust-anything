@@ -143,7 +143,9 @@ rust-anything app replay . --build "target/release/mytool"
   only a numeric timestamp changes, replay still checks the other fields. If a key appears
   or disappears, an array changes length or a value becomes an object or array, the recorder
   uses the usual text comparison. Record again if an older case with a changing number fails
-  against the original app.
+  against the original app. When the sorted template no longer matches the original text,
+  `app lift` skips that case in the generated trycmd test. Keep `app replay` in CI to check
+  those cases. Re-recording updates the skip list.
   A normalizer applies to the names of written files
   too: a file the app names by a time or an id (`run-20261128T101500Z.log`) is the same
   file in every run when a normalizer matches that part of its name. The `cargo test` that

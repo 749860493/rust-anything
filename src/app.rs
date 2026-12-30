@@ -309,6 +309,9 @@ pub(crate) struct CaseEntry {
     /// `effects`, `file <path>`.
     #[serde(default)]
     pub wild: Vec<String>,
+    /// Sorting noisy JSON changed the layout that trycmd compares as plain text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub json_layout: bool,
 }
 
 impl CaseMeta {
@@ -630,9 +633,16 @@ impl Normalizers {
 
     pub(crate) fn has_literal_wildcard(&self, bytes: &[u8]) -> bool {
         let text = String::from_utf8_lossy(bytes);
-        // Sorting JSON can decode a literal "\u005b..\u005d" into wildcard syntax.
-        has_wildcard_text(&text)
-            || (self.key_order && text.contains("\\u") && has_wildcard_text(&self.canonical(&text)))
+        if has_wildcard_text(&text) {
+            return true;
+        }
+        if !self.key_order || !text.contains("\\u") {
+            return false;
+        }
+        // Only count markers revealed by JSON decoding. Pattern replacements
+        // can insert markers themselves or leave text that is no longer JSON.
+        let applied = self.apply(&text);
+        self.canonical(&applied).matches("[..]").count() > applied.matches("[..]").count()
     }
 }
 
@@ -2673,6 +2683,7 @@ struct Recorded {
     noise: Vec<(String, NoiseKind)>,
     /// The outputs in which a normalizer replaced a match that holds a line break.
     across: Vec<String>,
+    json_layout: bool,
     unstable: bool,
 }
 
@@ -2747,6 +2758,15 @@ pub(crate) fn settle_text(
     a: &[u8],
     b: &[u8],
 ) -> (Vec<u8>, Option<NoiseKind>, bool) {
+    settle_text_tracked(norm, a, b, &mut false)
+}
+
+fn settle_text_tracked(
+    norm: &Normalizers,
+    a: &[u8],
+    b: &[u8],
+    json_layout: &mut bool,
+) -> (Vec<u8>, Option<NoiseKind>, bool) {
     match (std::str::from_utf8(a), std::str::from_utf8(b)) {
         (Ok(a), Ok(b)) => {
             let (a, b) = (norm.apply(a), norm.apply(b));
@@ -2762,11 +2782,14 @@ pub(crate) fn settle_text(
                 (a.into_bytes(), None, false)
             } else if same_lines_any_order(&a, &b) {
                 (a.into_bytes(), Some(NoiseKind::Order), false)
+            } else if let Some((x, y)) = sorted
+                && let Some(merged) = merge_sorted_json(&x, &y)
+            {
+                *json_layout |=
+                    !text_matches(&merged, &a, None) || !text_matches(&merged, &b, None);
+                (merged.into_bytes(), Some(NoiseKind::Values), false)
             } else {
-                let merged = sorted
-                    .as_ref()
-                    .and_then(|(x, y)| merge_sorted_json(x, y))
-                    .unwrap_or_else(|| merge_noise(&a, &b));
+                let merged = merge_noise(&a, &b);
                 let kind = if merged.split('\n').any(|l| l == "...") {
                     NoiseKind::Lines
                 } else {
@@ -2803,11 +2826,12 @@ fn settle(norm: &Normalizers, case: &Case, one: &Run, two: &Run) -> Recorded {
     let binary = [&one.stdout, &one.stderr, &two.stdout, &two.stderr]
         .iter()
         .any(|bytes| std::str::from_utf8(bytes).is_err());
-    let settle_stream = |a: &[u8], b: &[u8]| {
+    let mut json_layout = false;
+    let mut settle_stream = |a: &[u8], b: &[u8]| {
         if binary {
             (a.to_vec(), (a != b).then_some(NoiseKind::Values))
         } else {
-            let (bytes, noise, _) = settle_text(norm, a, b);
+            let (bytes, noise, _) = settle_text_tracked(norm, a, b, &mut json_layout);
             (bytes, noise)
         }
     };
@@ -2849,7 +2873,7 @@ fn settle(norm: &Normalizers, case: &Case, one: &Run, two: &Run) -> Recorded {
         let (bytes, file_noise, file_bin) = if norm.dumped(path) {
             (a.clone(), None, true)
         } else {
-            settle_text(norm, a, b)
+            settle_text_tracked(norm, a, b, &mut json_layout)
         };
         if !file_bin && norm.crosses_lines(a, b) {
             across.push(format!("file {}", path.display()));
@@ -2870,6 +2894,7 @@ fn settle(norm: &Normalizers, case: &Case, one: &Run, two: &Run) -> Recorded {
         binary,
         noise,
         across,
+        json_layout,
         unstable,
     }
 }
@@ -3894,6 +3919,7 @@ fn record_locked(opts: &RecordOptions, repo: &Path) -> Result<RecordOutcome> {
             name.clone(),
             CaseEntry {
                 digest: case_digest(&dir, name),
+                json_layout: rec.json_layout,
                 wild: rec
                     .noise
                     .iter()
@@ -4650,6 +4676,22 @@ pub(crate) fn compare(
     compare_with(norm, expected, actual, binary, unordered, true)
 }
 
+// Patterns ran before the recorder added JSON indentation. Running them on
+// the template can turn stable fields into wildcards or erase line breaks.
+fn expected_text(norm: &Normalizers, text: &str, wild: bool, unordered: bool) -> String {
+    if norm.key_order
+        && wild
+        && !unordered
+        && has_wildcard_text(text)
+        && (text.starts_with("{\n") && text.ends_with("}\n")
+            || text.starts_with("[\n") && text.ends_with("]\n"))
+    {
+        text.to_owned()
+    } else {
+        norm.canonical(&norm.apply(text))
+    }
+}
+
 /// `compare`, where `wild` says whether `[..]` and `...` lines in `expected` are wildcards (the
 /// recording's own noise) or text the original printed.
 pub(crate) fn compare_with(
@@ -4663,18 +4705,7 @@ pub(crate) fn compare_with(
     if !binary && let (Ok(e), Ok(a)) = (std::str::from_utf8(expected), std::str::from_utf8(actual))
     {
         let a = norm.canonical(&norm.apply(a));
-        let e = norm.apply(e);
-        // A noisy JSON template already has the sorted layout. Parsing it as
-        // JSON Lines can strip indentation from a nested empty array or object.
-        if norm.key_order
-            && wild
-            && !unordered
-            && has_wildcard_text(&e)
-            && text_matches(&e, &a, norm.float_tolerance)
-        {
-            return None;
-        }
-        let e = norm.canonical(&e);
+        let e = expected_text(norm, e, wild, unordered);
         let (e, a) = if wild {
             (e, a)
         } else {
@@ -4798,7 +4829,7 @@ fn locate_in_text(
             ..At::new("binary")
         };
     };
-    let e = norm.canonical(&norm.apply(e));
+    let e = expected_text(norm, e, wild, unordered);
     let a = norm.canonical(&norm.apply(a));
     if !unordered && same_json(&e, &a) {
         return At {
@@ -6059,6 +6090,7 @@ mod tests {
             binary: false,
             noise: Vec::new(),
             across: Vec::new(),
+            json_layout: false,
             unstable: false,
         };
 
@@ -7537,6 +7569,34 @@ mod tests {
             None
         );
         assert!(compare(&norm, &recorded, br#"[{"n":3},{}]"#, false, false).is_some());
+    }
+
+    #[test]
+    fn key_order_does_not_apply_patterns_to_inserted_formatting() {
+        let mut norm = norm_with_tolerance(None);
+        norm.key_order = true;
+        for pattern in [r"\s+", ": 1,"] {
+            norm.patterns = vec![Regex::new(pattern).unwrap()];
+            let (template, _, _) = settle_text(
+                &norm,
+                br#"{"id":1,"nonce":"aa"}"#,
+                br#"{"id":1,"nonce":"bb"}"#,
+            );
+            let replay = |s: &[u8]| compare(&norm, &template, s, false, false);
+            assert_eq!(replay(br#"{"id":1,"nonce":"cc"}"#), None, "{pattern}");
+            assert!(replay(br#"{"id":2,"nonce":"cc"}"#).is_some(), "{pattern}");
+        }
+    }
+
+    #[test]
+    fn key_order_checks_escaped_markers_after_patterns() {
+        let mut norm = norm_with_tolerance(None);
+        norm.key_order = true;
+        norm.patterns.push(Regex::new("[0-9]{10}").unwrap());
+        // An unquoted placeholder stops JSON decoding. A quoted one does not.
+        assert!(!norm.has_literal_wildcard(br#"{"label":"\u005b..\u005d","n":1700000001}"#));
+        assert!(norm.has_literal_wildcard(br#"{"label":"\u005b..\u005d","n":"1700000001"}"#));
+        assert!(!norm.has_literal_wildcard(br#"{"label":"\u0041","n":"1700000001"}"#));
     }
 
     #[test]
