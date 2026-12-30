@@ -1739,9 +1739,15 @@ pub(crate) fn percent_decode(text: &str) -> String {
 }
 
 fn percent_encode(bytes: impl AsRef<[u8]>) -> String {
-    let mut out = String::new();
-    for &b in bytes.as_ref() {
-        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+    percent_encode_except(bytes.as_ref(), |b| {
+        b.is_ascii_alphanumeric() || b"-._~".contains(&b)
+    })
+}
+
+fn percent_encode_except(bytes: &[u8], keep: impl Fn(u8) -> bool) -> String {
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        if keep(b) {
             out.push(char::from(b));
         } else {
             out += &format!("%{b:02X}");
@@ -2056,6 +2062,19 @@ fn curl_short_flags(arg: &str) -> Option<(&str, &str)> {
     Some(group.split_at(end))
 }
 
+// Curl uppercases valid escapes in the path and in data appended by -G,
+// leaving escapes already in the URL's query as written.
+fn curl_uppercase_escapes(mut rest: &mut str) {
+    while let Some(i) = rest.find('%') {
+        rest = &mut rest[i + 1..];
+        if let Some(hex) = rest.get_mut(..2)
+            && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            hex.make_ascii_uppercase();
+        }
+    }
+}
+
 // curl resolves whole dot segments before sending a request. A captured
 // request target has already been sent, so leave split_authority alone.
 fn curl_resolve_dots(target: &str) -> String {
@@ -2088,6 +2107,11 @@ fn curl_resolve_dots(target: &str) -> String {
 }
 
 fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
+    curl_example(line, repo, doc_dir).map(|(req, _)| req)
+}
+
+// Keep the original target for the recording check, outside the serialized request.
+fn curl_example(line: &str, repo: &Path, doc_dir: &Path) -> Option<(Req, String)> {
     let toks = app::shell_tokens(line)?;
     if toks.iter().any(|t| t.op) {
         return None;
@@ -2298,11 +2322,15 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
         joined
     };
     let (host, mut path) = split_authority(rest);
-    if !path_as_is && (path.contains("/.") || path.contains("/%2")) {
+    // When -G appends data, curl rebuilds the URL and resolves dot
+    // segments before --path-as-is takes effect.
+    let append_query = as_query && !data.is_empty();
+    if (!path_as_is || append_query) && (path.contains("/.") || path.contains("/%2")) {
         path = curl_resolve_dots(&path);
     }
     // `-G` sends the data as the query of a GET.
-    if as_query && !data.is_empty() {
+    let mut appended = None;
+    if append_query {
         let query = String::from_utf8(join(&data)).ok()?;
         // curl refuses a URL with a space or a line break in it
         if query.contains(|c: char| c.is_ascii_whitespace() || c.is_ascii_control()) {
@@ -2317,8 +2345,21 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
             Some((_, old)) if !old.is_empty() && !old.ends_with('&') => path.push('&'),
             _ => {}
         }
+        appended = Some(path.len());
         path.push_str(&query);
         data.clear();
+    }
+    let original_target = path.clone();
+    if let Some(start) = appended {
+        curl_uppercase_escapes(&mut path[start..]);
+    }
+    // Even with --path-as-is, curl escapes non-ASCII path bytes but keeps
+    // ASCII separators and existing escapes, including encoded slashes.
+    let end = path.find('?').unwrap_or(path.len());
+    curl_uppercase_escapes(&mut path[..end]);
+    if !path[..end].is_ascii() {
+        let encoded = percent_encode_except(&path.as_bytes()[..end], |b| b.is_ascii());
+        path.replace_range(..end, &encoded);
     }
     if host.contains('@') {
         return None;
@@ -2378,14 +2419,15 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     };
     let has_body = body.is_some() || body_base64.is_some();
     let method = method.unwrap_or_else(|| if has_body { "POST" } else { "GET" }.to_string());
-    Some(Req {
+    let req = Req {
         method,
         path,
         headers,
         body,
         body_base64,
         body_file: None,
-    })
+    };
+    Some((req, original_target))
 }
 
 type InputRequest = (Option<String>, Req, Option<Flow>);
@@ -2713,7 +2755,7 @@ pub(crate) fn record(
 ) -> Result<RecordOutcome> {
     let skipped_lines = std::cell::RefCell::new(Vec::new());
     let examples = app::scan_examples(repo, |line, doc_dir| {
-        let req = parse_curl(line, repo, doc_dir);
+        let req = curl_example(line, repo, doc_dir);
         if req.is_none() && line.trim_start().starts_with("curl ") {
             skipped_lines.borrow_mut().push(line.trim().to_string());
         }
@@ -2754,7 +2796,13 @@ pub(crate) fn record(
         planned.push((name, req, flow));
         true
     };
-    for req in examples {
+    // Different spellings can produce the same request. Keep all of them
+    // before deduplication, since decoding cannot recover literal escapes.
+    let mut original_targets = Vec::new();
+    for (req, original) in examples {
+        if original != req.path {
+            original_targets.push(original.into_bytes());
+        }
         if push(0, None, req.clone(), None) {
             bases.push(req);
         }
@@ -2854,6 +2902,15 @@ pub(crate) fn record(
     let mut literal = Vec::new();
     let mut unrelated = Vec::new();
     let mut leaked = Vec::new();
+    // A trap can keep part of the encoded target even if the example itself
+    // never gets a response. Check its original spelling independently.
+    if !original_targets.is_empty() {
+        leaked.extend(
+            app::leaked_values(&original_targets, std::iter::empty())
+                .into_iter()
+                .map(|var| format!("curl example (${var})")),
+        );
+    }
     for (((name, req, flow), (a, _, fx_a, recorded_path)), (b, _, fx_b, _)) in
         planned.iter().zip(one).zip(two)
     {
@@ -4336,6 +4393,54 @@ binary = true
         assert!(parse_curl("curl ftp://localhost/file", here, here).is_none());
         assert!(parse_curl("curl --unknown x http://localhost/", here, here).is_none());
         assert!(parse_curl("curl http://localhost/ | jq .", here, here).is_none());
+    }
+
+    #[test]
+    fn curl_encodes_utf8_paths_and_normalizes_percent_escapes() {
+        let here = Path::new(".");
+        // Request targets sent by curl 8 for UTF-8 examples.
+        for (flags, target, expected) in [
+            ("", "/café/中?who=🐈", "/caf%C3%A9/%E4%B8%AD?who=🐈"),
+            ("", "/%7e/%2f%aa?next=%2f", "/%7E/%2F%AA?next=%2f"),
+            ("", "/a/../🦀/%c3%a9#top", "/%F0%9F%A6%80/%C3%A9"),
+            ("--path-as-is", "/é/%2e/../:-+;@", "/%C3%A9/%2E/../:-+;@"),
+            ("", "/%bG/%a%bc/%é/%9", "/%bG/%a%BC/%%C3%A9/%9"),
+        ] {
+            let line = format!("curl {flags} 'http://localhost:8080{target}'");
+            assert_eq!(
+                parse_curl(&line, here, here).unwrap().path,
+                expected,
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn curl_get_rebuilds_the_path_only_when_appending_data() {
+        let here = Path::new(".");
+        for (flags, expected) in [
+            ("", "/a/../x/%2E/y?old=%7e"),
+            ("-d ''", "/x/y?old=%7e&"),
+            ("-d q=%2f", "/x/y?old=%7e&q=%2F"),
+        ] {
+            let line =
+                format!("curl --path-as-is -G {flags} 'http://localhost/a/../x/%2E/y?old=%7e'");
+            assert_eq!(
+                parse_curl(&line, here, here).unwrap().path,
+                expected,
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn curl_get_normalizes_escapes_only_in_the_appended_query() {
+        let here = Path::new(".");
+        let line = "curl -G -d 'q=é%2f' 'http://localhost/x?name=東京%2f'";
+        assert_eq!(
+            parse_curl(line, here, here).unwrap().path,
+            "/x?name=東京%2f&q=é%2F"
+        );
     }
 
     #[test]
