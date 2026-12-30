@@ -4410,6 +4410,16 @@ mod tests {
         assert!(matches(&ordered, &reversed, true));
         assert!(matches(&payload, wanted, false));
         assert!(matches("TypeError: other", r#""TypeError: bad""#, false));
+        let missing = json!({"$error": {"type": "FileNotFoundError", "args": [2, "missing"],
+            "filename": "src", "filename2": "dst", "winerror": 2}});
+        let want = missing.to_string();
+        assert!(matches(&want, &want, false));
+        for key in ["filename", "filename2", "winerror"] {
+            let mut dropped = missing.clone();
+            dropped["$error"].as_object_mut().unwrap().remove(key);
+            assert!(!matches(&dropped.to_string(), &want, false), "{key}");
+            assert!(!matches(&want, &dropped.to_string(), true), "{key}");
+        }
         let approved: Value = serde_json::from_str(&ordered).unwrap();
         assert_eq!(
             listed_error(&json!({"error":approved}), Lang::Python),

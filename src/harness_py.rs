@@ -1022,8 +1022,8 @@ def load(path):
 
 def error_text(e):
     """The recorded error: a string for an exception raised with just its message (the usual
-    case), an object when the message holds a lone surrogate or the constructor got more than
-    the message. The object keeps the class's `args`, so a port can raise the same
+    case), an object for a lone surrogate, extra arguments or separate OSError fields.
+    The object keeps the class's `args`, so a port can raise the same
     `ValueError("negative", -2)` and `diff` can see a dropped argument."""
     message = str(e)
     encoded = enc_str(message)
@@ -1046,15 +1046,19 @@ def error_text(e):
         extra = bool(args) and (len(args) > 1 or not implied(args[0]))
     except TypeError:  # noqa: BLE001
         extra = False
-    if extra:
-        details = {"type": kind, "message": encoded, "args": enc(list(args))}
-        if isinstance(e, OSError):
-            # OSError strips the paths from args, but renders them in str(e).
-            for key in ("filename", "filename2", "winerror"):
+    fields = {}
+    if isinstance(e, OSError):
+        # HTTPError keeps its URL in filename even when args is empty.
+        for key in ("filename", "filename2", "winerror"):
+            try:
                 value = getattr(e, key, None)
-                if value is not None:
-                    details[key] = enc(value)
-        return {"$error": details}
+            except Exception:  # noqa: BLE001
+                # HTTPError can delegate a missing field to an absent response stream.
+                continue
+            if value is not None:
+                fields[key] = enc(value)
+    if extra or fields:
+        return {"$error": {"type": kind, "message": encoded, "args": enc(list(args)), **fields}}
     if isinstance(encoded, dict):
         return {"$error": {"type": kind, "message": encoded}}
     return f"{kind}: {message}"
@@ -1467,11 +1471,9 @@ def error_type(error):
 
 
 def error_args(error):
-    """The constructor arguments recorded with an error, when the original kept any but the
-    message; None for an error recorded as plain text."""
-    if isinstance(error, dict) and set(error) == {"$error"}:
-        return error["$error"].get("args")
-    return None
+    """Include the paths and Windows error code that OSError keeps outside e.args."""
+    details = error["$error"] if isinstance(error, dict) and set(error) == {"$error"} else {}
+    return [details.get(key) for key in ("args", "filename", "filename2", "winerror")]
 
 
 def same(expected, actual, sort, messages=False):
@@ -1899,6 +1901,38 @@ for args in [("bad",), ("bad", 1)]:
 out["bool_args_differ_from_int"] = not m.same(failure(True), failure(1), False)
 out["dropped_args_rejected"] = not m.same(failure(True), {"error": "ValueError: bad"}, False)
 out["kept_args_accepted"] = m.same(failure(2), failure(2), False)
+def missing(path, dest=None, code=None):
+    e = FileNotFoundError(2, "missing", path, None, dest)
+    if code is not None:
+        e.winerror = code
+    return {"error": m.error_text(e)}
+want = missing(b"src", "dst", 2)
+assert m.same(want, missing(b"src", "dst", 2), False)
+for got in [missing(b"other", "dst", 2), missing(b"src", "other", 2),
+            missing(b"src", "dst", 3), missing(b"src")]:
+    assert not m.same(want, got, False)
+    assert not m.same(got, want, True)
+assert not m.same(missing(""), {"error": m.error_text(FileNotFoundError(2, "missing"))}, False)
+from urllib.error import HTTPError
+def not_found(url):
+    return {"error": m.error_text(HTTPError(url, 404, "Not Found", None, None))}
+a, b = not_found("https://example.org/a"), not_found("https://example.org/b")
+assert not m.same(a, b, False)
+assert not m.same(a, b, False, True)
+assert a["error"]["$error"]["args"] == []
+assert m.same(a, not_found("https://example.org/a"), False)
+class MissingCode(OSError):
+    @property
+    def winerror(self):
+        raise KeyError("file")
+partial = MissingCode()
+partial.filename = "input.txt"
+details = m.error_text(partial)["$error"]
+assert details["filename"] == "input.txt" and "winerror" not in details
+code_only = OSError("missing")
+code_only.winerror = 2
+assert m.error_text(code_only)["$error"]["winerror"] == 2
+assert m.error_text(OSError("missing")) == "OSError: missing"
 for kind in [ValueError, TypeError, RuntimeError]:
     number = m.error_text(kind(2))
     string = m.error_text(kind("2"))

@@ -32,7 +32,9 @@ fn python_error_matches(
     }
     kind(got).is_some()
         && kind(got) == kind(&want)
-        && same(&got["$error"]["args"], &want["$error"]["args"])
+        && ["args", "filename", "filename2", "winerror"]
+            .iter()
+            .all(|&key| same(&got["$error"][key], &want["$error"][key]))
 }
 
 /// Keep one interpreter per test thread. A stale binding must fail setup

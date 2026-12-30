@@ -1107,8 +1107,8 @@ fn shadow_python(
          \x20   try:\n        line = json.dumps(entry, ensure_ascii=False)\n        with _journal_lock, open(_JOURNAL, \"a\", encoding=\"utf-8\") as f:\n            f.write(line + \"\\n\")\n\
          \x20   except Exception:  # noqa: BLE001\n        pass\n\n\n\
          def _check(name, args, snapshot, expected, run, raised=None):\n    stats[\"calls\"] += 1\n    try:\n        actual = {{\"ok\": enc(run())}}\n\
-         \x20   except (KeyboardInterrupt, SystemExit):\n        raise\n    except BaseException as e:  # noqa: BLE001\n        actual = {{\"error\": error_text(e)}}\n\
-         \x20   want = {{\"error\": error_text(raised)}} if raised is not None else {{\"ok\": _encoded(expected)}}\n    if not _agrees(want, actual):\n\
+         \x20   except (KeyboardInterrupt, SystemExit):\n        raise\n    except BaseException as e:  # noqa: BLE001\n        actual = {{\"error\": _shadow_error(e)}}\n\
+         \x20   want = {{\"error\": _shadow_error(raised)}} if raised is not None else {{\"ok\": _encoded(expected)}}\n    if not _agrees(want, actual):\n\
          \x20       stats[\"mismatches\"] += 1\n        if _JOURNAL:\n            _journal(name, [_encoded(a, True) for a in args], snapshot, want, actual)\n        _report(_entry(name, args, snapshot, want, actual))\n\n\n\
          _EFFECTFUL = {effectful}\n\n\n\
          _local = threading.local()\n_lock = threading.Lock()\n_stdout = {{\"proxy\": None, \"users\": 0}}\n\n\n\
@@ -1125,10 +1125,10 @@ fn shadow_python(
          \x20   printed, raised, expected = _Capture(), None, None\n    try:\n        with _printed(printed, True):\n            expected = legacy(*args, **kwargs)\n\
          \x20   except (KeyboardInterrupt, SystemExit):\n        raise\n    except BaseException as e:  # noqa: BLE001\n        raised = e\n\
          \x20   if printed.empty:\n        stats[\"uncompared_empty_writes\"] = stats.get(\"uncompared_empty_writes\", 0) + 1\n        if stats[\"uncompared_empty_writes\"] <= 10:\n            try:\n                print(\"[rust-anything] empty write not compared in\", name, file=sys.stderr)\n            except Exception:  # noqa: BLE001\n                pass\n\
-         \x20   if theirs is not None:\n        stats[\"calls\"] += 1\n        want = {{\"error\": error_text(raised)}} if raised is not None else {{\"ok\": _encoded(expected)}}\n\
+         \x20   if theirs is not None:\n        stats[\"calls\"] += 1\n        want = {{\"error\": _shadow_error(raised)}} if raised is not None else {{\"ok\": _encoded(expected)}}\n\
          \x20       want[\"args_after\"], want[\"stdout\"] = [_encoded(a) for a in args], printed.getvalue()\n\
          \x20       before = ([_encoded(a, True) for a in theirs[0]], _snapshot(theirs[1])) if _JOURNAL else None\n        held = io.StringIO()\n        try:\n            with _printed(held, False):\n                got = {{\"ok\": enc(getattr(_native, name)(*theirs[0], **theirs[1]))}}\n\
-         \x20       except (KeyboardInterrupt, SystemExit):\n            raise\n        except BaseException as e:  # noqa: BLE001\n            got = {{\"error\": error_text(e)}}\n\
+         \x20       except (KeyboardInterrupt, SystemExit):\n            raise\n        except BaseException as e:  # noqa: BLE001\n            got = {{\"error\": _shadow_error(e)}}\n\
          \x20       got[\"args_after\"], got[\"stdout\"] = [_encoded(a) for a in theirs[0]], held.getvalue()\n\
          \x20       if not _agrees(want, got):\n            stats[\"mismatches\"] += 1\n            if before is not None:\n                _journal(name, before[0], before[1], want, got)\n            _report(_entry(name, list(args), _snapshot(kwargs), want, got))\n\
          \x20   if raised is not None:\n        raise raised\n    return expected\n\n\n\
@@ -1196,7 +1196,7 @@ fn shadow_python(
              \x20       if _MODE == \"new\" and _native is not None:\n            self._native = _native.{name}(*args, **kwargs)\n            return\n\
              \x20       snapshot = _snapshot(kwargs)\n        self._legacy = getattr(_legacy[{m}], {name:?})(*args, **kwargs)\n        if _native is None or _MODE == \"old\" or not _compares({name:?}):\n            return\n\
              \x20       try:\n            self._native = _native.{name}(*args, **kwargs)\n        except (KeyboardInterrupt, SystemExit):\n            raise\n        except BaseException as e:  # noqa: BLE001\n\
-             \x20           stats[\"mismatches\"] += 1\n            _report(_entry(\"{name} constructor\", list(args), snapshot, {{\"ok\": True}}, {{\"error\": error_text(e)}}))\n\n\
+             \x20           stats[\"mismatches\"] += 1\n            _report(_entry(\"{name} constructor\", list(args), snapshot, {{\"ok\": True}}, {{\"error\": _shadow_error(e)}}))\n\n\
              \x20   def _call(self, method, args, kwargs):\n        if self._legacy is None:\n            return getattr(self._native, method)(*args, **kwargs)\n\
              \x20       if self._native is None or not _live():\n            return getattr(self._legacy, method)(*args, **kwargs)\n\
              \x20       snapshot = _snapshot(kwargs)\n        try:\n            expected = getattr(self._legacy, method)(*args, **kwargs)\n\
@@ -1239,18 +1239,23 @@ fn py_helpers() -> String {
         .expect("harness_py::DRIVER_PY must define dec after standard_value");
     let driver_enc = &driver[..end];
     let start = driver
+        .find("def error_text(")
+        .expect("harness_py::DRIVER_PY must define error_text");
+    let end = driver[start..]
+        .find("\ndef required_count(")
+        .expect("harness_py::DRIVER_PY must define required_count after error_text");
+    let driver_error = &driver[start..start + end];
+    let start = driver
         .find("def error_type(")
         .expect("harness_py::DRIVER_PY must define error_type");
     let end = driver[start..]
         .find("\ndef same_effects(")
         .expect("harness_py::DRIVER_PY must define same_effects after same");
     let driver_same = driver[start..start + end].trim_end();
-    format!("\n{driver_enc}{PY_HELPERS}\n\n{driver_same}\n")
+    format!("\n{driver_enc}{PY_HELPERS}\n\n{driver_error}\n{driver_same}\n")
 }
 
-/// `canon`, `error_text`, `_close`, `_agrees` and `load` helpers for the Python shadow module;
-/// `BIG`, `enc`, `enc_str`, `standard_value`, `error_type` and `same` are sliced directly from
-/// `harness_py::DRIVER_PY`.
+/// Shadow uses the driver's encoders and comparison rules.
 const PY_HELPERS: &str = r#"
 
 
@@ -1258,7 +1263,14 @@ def canon(v, sort):
     return json.dumps(v, sort_keys=sort, ensure_ascii=False)
 
 
-def error_text(e):
+def _shadow_error(e):
+    if isinstance(e, OSError):
+        try:
+            return error_text(e)
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except BaseException:  # An unencodable path must not replace the caller's exception.
+            pass
     return f"{type(e).__name__}: {e}"
 
 
@@ -1620,7 +1632,11 @@ mod tests {
                      print(sorted(missing))\n";
         let dir = crate::app::temp_dir("sliced-py").unwrap();
         for (label, text, roots) in [
-            ("shadow", super::py_helpers(), &["enc", "same"][..]),
+            (
+                "shadow",
+                super::py_helpers(),
+                &["enc", "_shadow_error", "same"][..],
+            ),
             (
                 "from-tests hook",
                 crate::from_tests::python_hook(),
@@ -2313,10 +2329,12 @@ mod tests {
             return;
         };
         let source = "def parse(s):\n    if s:\n        raise ValueError('unexpected ' + s)\n    return 0\n\n\n\
+                      def missing(s):\n    if s:\n        raise FileNotFoundError(2, 'missing', s)\n    return 0\n\n\n\
                       def check(s):\n    if s:\n        raise KeyError(s)\n    return 0\n\n\n\
                       def num(s):\n    return 0.1 + 0.2\n\n\n\
                       def pair(s):\n    return {'a': 1, 'b': 2}\n";
         let stand_in = "def parse(s):\n    raise ValueError('other words')\n\n\n\
+                        def missing(s):\n    raise FileNotFoundError(2, 'missing', 'other')\n\n\n\
                         def check(s):\n    raise IndexError(s)\n\n\n\
                         def num(s):\n    return 0.3\n\n\n\
                         def pair(s):\n    return {'b': 2, 'a': 1}\n";
@@ -2329,7 +2347,7 @@ mod tests {
                       import orig_shadow as s\n\
                       names = []\n\
                       s.on_mismatch(lambda m: names.append(m['fn']))\n\
-                      for f in ('parse', 'check', 'num', 'pair'):\n    \
+                      for f in ('parse', 'missing', 'check', 'num', 'pair'):\n    \
                           try:\n        getattr(s, f)('x')\n    except Exception:\n        pass\n\
                       print(json.dumps(names))\n";
         let run = || {
@@ -2353,9 +2371,12 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(stdout.lines().last().unwrap_or_default())
                 .unwrap()
         };
-        assert_eq!(run(), serde_json::json!(["check", "num", "pair"]));
+        assert_eq!(
+            run(),
+            serde_json::json!(["missing", "check", "num", "pair"])
+        );
         save_settings(&crate_dir, Some(1e-9), true, true);
-        assert_eq!(run(), serde_json::json!(["parse", "check"]));
+        assert_eq!(run(), serde_json::json!(["parse", "missing", "check"]));
         let _ = std::fs::remove_dir_all(root);
     }
 }
