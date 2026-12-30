@@ -148,7 +148,6 @@ fn saved_snapshot(m: &Manifest, saved: &Value) -> Option<Snapshot> {
     snapshot_with(m, &files)
 }
 
-/// The files of `list` that still exist, by their real paths.
 fn local_files(list: &Value, m: &Manifest) -> Vec<std::path::PathBuf> {
     let root = m.root.canonical().unwrap_or_else(|_| m.root.clone());
     list.as_array()
@@ -439,6 +438,12 @@ fn unit_files(m: &Manifest) -> Option<Vec<std::path::PathBuf>> {
     if unit.is_file() {
         Some(vec![unit])
     } else if unit.is_dir() {
+        let written_by_us = [
+            crate::audit::FILE,
+            crate::port_map::MAP_FILE,
+            crate::rules::FILE,
+        ]
+        .map(|file| m.root.join(file));
         Some(
             crate::walk::filtered(&unit, |e| {
                 !matches!(
@@ -450,6 +455,7 @@ fn unit_files(m: &Manifest) -> Option<Vec<std::path::PathBuf>> {
             .flatten()
             .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
             .map(|e| e.into_path())
+            .filter(|file| !written_by_us.contains(file))
             .collect(),
         )
     } else {
@@ -4576,6 +4582,40 @@ mod verify_tests {
             "{reason}"
         );
         assert_eq!(stale.as_deref(), Some(reason.as_str()));
+    }
+
+    #[test]
+    fn the_log_gate_writes_leaves_the_recording_of_a_whole_repository_current() {
+        let (dir, mut m) = recorded_folder("digests-own-files");
+        let krate = dir.join("rust/demo");
+        std::fs::create_dir_all(&krate).unwrap();
+        std::fs::write(krate.join(crate::bridge::MANIFEST), "{}").unwrap();
+        std::fs::rename(
+            dir.join(crate::harness::CASES),
+            krate.join(crate::harness::CASES),
+        )
+        .unwrap();
+        std::fs::remove_file(dir.join(RECORDED_FROM)).unwrap();
+        m.unit = ".".into();
+        save_fingerprint(&krate, &m, None).unwrap();
+        for file in [
+            crate::audit::FILE,
+            crate::port_map::MAP_FILE,
+            crate::rules::FILE,
+        ] {
+            std::fs::write(dir.join(file), "one line\n").unwrap();
+        }
+        let after_gate = stale(&krate, &m);
+        std::fs::write(dir.join("rust/helper.ts"), "export const h = 1;\n").unwrap();
+        let after_edit = stale(&krate, &m);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(after_gate, None);
+        assert!(
+            after_edit
+                .as_deref()
+                .is_some_and(|w| w.contains("added: rust/helper.ts")),
+            "{after_edit:?}"
+        );
     }
 
     #[test]
