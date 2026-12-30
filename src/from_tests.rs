@@ -1345,9 +1345,13 @@ atexit.register(_close)
 
 
 def _path_key(path):
-    # On Windows realpath keeps an extended prefix if the caller supplied one.
-    # Resolve first so long paths still work, then compare drive and UNC names alike.
-    path = _realpath(path)
+    # Resolve first so long paths still work.
+    return _without_prefix(_realpath(path))
+
+
+def _without_prefix(path):
+    # Windows realpath can keep an extended prefix, and relpath treats
+    # prefixed and ordinary spellings of a drive as different mounts.
     if sys.platform == "win32" and isinstance(path, str) and path.startswith("\\\\?\\"):
         if path[4:8].upper() == "UNC\\":
             return "\\\\" + path[8:]
@@ -1366,15 +1370,16 @@ def _from():
         current = os.environ.get("PYTEST_CURRENT_TEST")
         if current:
             frm["test"] = current.rsplit(" (", 1)[0]
-        cwd = os.getcwd()
+        cwd = _without_prefix(os.getcwd())
         fallback = None
         f = sys._getframe(1)
         while f is not None:
-            path = f.f_code.co_filename
+            filename = f.f_code.co_filename
+            path = _without_prefix(filename)
             if (
                 path.startswith("<")
                 or "site-packages" in path
-                or _path_key(path) in _SELF
+                or _path_key(filename) in _SELF
             ):
                 f = f.f_back
                 continue
@@ -1616,15 +1621,16 @@ mod tests {
             "import hook, sys\nsys.path.insert(0, sys.argv[1])\nimport test_unit\ntest_unit.run()\n",
         )
         .unwrap();
-        // On Windows the import directory has the extended path prefix from
-        // canonicalize(), while capture uses canonical() for the unit.
+        // On Windows both the test script and the import directory have the
+        // extended prefix, while capture uses canonical() for the unit.
         let unit = unit.canonical().unwrap();
+        let import_dir = dir.canonicalize().unwrap();
         let want = serde_json::json!({ unit.to_string_lossy(): ["bump"] });
         let capture = dir.join("capture.jsonl");
         let output = Command::new(python)
             .current_dir(&dir)
-            .arg("test_run.py")
-            .arg(dir.canonicalize().unwrap())
+            .arg(import_dir.join("test_run.py"))
+            .arg(import_dir)
             .env("RUST_ANYTHING_CAPTURE", &capture)
             .env("RUST_ANYTHING_CAPTURE_FUNCS", want.to_string())
             .env_remove(MAX_BYTES_ENV)
