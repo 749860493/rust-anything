@@ -882,16 +882,16 @@ pub fn scan(source: &str) -> FileFacts {
                     add(&mut facts, Risk::OrderedCollections, node)
                 }
                 "new"
-                    if node.child_by_field_name("receiver").is_some_and(|r| {
-                        matches!(text(r, source), "Thread" | "Mutex" | "Queue" | "Ractor")
-                    }) =>
+                    if node
+                        .child_by_field_name("receiver")
+                        .is_some_and(|r| is_concurrency_receiver(r, source)) =>
                 {
                     add(&mut facts, Risk::Concurrency, node)
                 }
-                "new"
+                "new" | "compile"
                     if node
                         .child_by_field_name("receiver")
-                        .is_some_and(|r| text(r, source) == "Regexp") =>
+                        .is_some_and(|r| top_level_constant(r, source) == Some("Regexp")) =>
                 {
                     add(&mut facts, Risk::DynamicRegex, node)
                 }
@@ -912,11 +912,7 @@ pub fn scan(source: &str) -> FileFacts {
                 add(&mut facts, Risk::ClassInheritance, node);
             }
             // Reopening a core class changes it for every caller.
-            let name = node
-                .child_by_field_name("name")
-                .map_or("", |n| text(n, source));
-            if CORE_CLASSES.contains(&name) && node.parent().is_some_and(|p| p.kind() == "program")
-            {
+            if is_reopened_core_class(node, source) {
                 add(&mut facts, Risk::Monkeypatching, node);
             }
         }
@@ -961,19 +957,63 @@ pub fn scan(source: &str) -> FileFacts {
     facts
 }
 
-fn is_json_receiver(mut receiver: Node<'_>, source: &str) -> bool {
+fn top_level_constant<'a>(mut node: Node<'_>, source: &'a str) -> Option<&'a str> {
+    while node.kind() == "parenthesized_statements" {
+        node = single_expression(node)?;
+    }
+    match node.kind() {
+        "constant" => Some(text(node, source)),
+        "scope_resolution" if node.child_by_field_name("scope").is_none() => node
+            .child_by_field_name("name")
+            .filter(|n| n.kind() == "constant")
+            .map(|n| text(n, source)),
+        _ => None,
+    }
+}
+
+fn is_json_receiver(receiver: Node<'_>, source: &str) -> bool {
+    top_level_constant(receiver, source) == Some("JSON")
+}
+
+fn is_concurrency_receiver(mut receiver: Node<'_>, source: &str) -> bool {
     while receiver.kind() == "parenthesized_statements" {
         let Some(inner) = single_expression(receiver) else {
             return false;
         };
         receiver = inner;
     }
-    (receiver.kind() == "constant" && text(receiver, source) == "JSON")
-        || (receiver.kind() == "scope_resolution"
-            && receiver.child_by_field_name("scope").is_none()
-            && receiver
-                .child_by_field_name("name")
-                .is_some_and(|n| n.kind() == "constant" && text(n, source) == "JSON"))
+    if matches!(
+        top_level_constant(receiver, source),
+        Some("Thread" | "Mutex" | "Queue" | "Ractor")
+    ) {
+        return true;
+    }
+    receiver.kind() == "scope_resolution"
+        && receiver
+            .child_by_field_name("scope")
+            .is_some_and(|s| top_level_constant(s, source) == Some("Thread"))
+        && receiver.child_by_field_name("name").is_some_and(|n| {
+            n.kind() == "constant" && matches!(text(n, source), "Mutex" | "Queue" | "SizedQueue")
+        })
+}
+
+fn is_reopened_core_class(node: Node<'_>, source: &str) -> bool {
+    let Some(name) = node.child_by_field_name("name") else {
+        return false;
+    };
+    match name.kind() {
+        "constant" => {
+            CORE_CLASSES.contains(&text(name, source))
+                && node.parent().is_some_and(|p| p.kind() == "program")
+        }
+        "scope_resolution" => {
+            name.child_by_field_name("scope").is_none()
+                && name.child_by_field_name("name").is_some_and(|n| {
+                    n.kind() == "constant" && CORE_CLASSES.contains(&text(n, source))
+                })
+        }
+        _ => false,
+    }
 }
 
 /// Whether the file holds a regex literal, wherever it sits: a `case` pattern (`when /…/`), a
@@ -3393,5 +3433,62 @@ end
         assert_eq!(lookbehind.parse_errors, 0);
         assert!(lookbehind.risks.contains_key(&Risk::RegexSyntax));
         assert!(!lookbehind.risks.contains_key(&Risk::DynamicRegex));
+    }
+
+    #[test]
+    fn ast_constant_receivers_cover_concurrency_regexp_and_core_classes() {
+        for src in [
+            "::Thread.new { 1 }",
+            "(::Mutex).new",
+            "Thread::Mutex.new",
+            "::Thread::Queue.new",
+            "Thread::SizedQueue.new(4)",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(facts.risks.contains_key(&Risk::Concurrency), "{src}");
+        }
+
+        for src in [
+            "MyApp::Thread.new",
+            "Foo::Mutex.new",
+            "Foo::Thread::Mutex.new",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(!facts.risks.contains_key(&Risk::Concurrency), "{src}");
+        }
+
+        for src in [
+            "::Regexp.new(pat)",
+            "Regexp.compile(pat)",
+            "(::Regexp).compile(pat)",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(facts.risks.contains_key(&Risk::DynamicRegex), "{src}");
+        }
+
+        let scoped_regexp = scan("MyApp::Regexp.compile(pat)");
+        assert_eq!(scoped_regexp.parse_errors, 0);
+        assert!(!scoped_regexp.risks.contains_key(&Risk::DynamicRegex));
+
+        for src in [
+            "class ::String; end",
+            "module MyGem; class ::String; end; end",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(facts.risks.contains_key(&Risk::Monkeypatching), "{src}");
+        }
+
+        for src in [
+            "module MyGem; class String; end; end",
+            "class MyGem::String; end",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(!facts.risks.contains_key(&Risk::Monkeypatching), "{src}");
+        }
     }
 }
