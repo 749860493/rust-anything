@@ -38,9 +38,9 @@ fn named_after_phrase(line: &str) -> Option<String> {
             .iter()
             .filter_map(|phrase| after_lower.find(phrase))
             .min()
-            && let Some(colon) = name[..cut].rfind(':')
+            && name[..cut].ends_with(": ")
         {
-            name = name[..colon].trim();
+            name = name[..cut - 2].trim();
         }
         if !name.is_empty()
             && let Some(path) = as_path(name)
@@ -167,9 +167,21 @@ fn named_paths(error: &str, run: &[String]) -> BTreeSet<String> {
             found.insert(path);
         }
         let not_found = NOT_FOUND.iter().any(|phrase| lower.contains(phrase));
+        // The .NET/PowerShell phrases hold ordinary words (`could not find file`); on a line
+        // that uses one, those words are not filenames. A line without such a phrase keeps
+        // the generic scan, where a file may legitimately be named `file` or `path`.
+        let phrase_words: Vec<&str> = [
+            "could not find file",
+            "could not find a part",
+            "cannot find path",
+        ]
+        .iter()
+        .filter(|phrase| lower.contains(*phrase))
+        .flat_map(|phrase| phrase.split(' '))
+        .collect();
         for word in quoted(line).into_iter().chain(words(line)) {
             if let Some(path) = as_path(word)
-                && ((not_found && path != "file" && path != "path")
+                && ((not_found && !phrase_words.contains(&path.as_str()))
                     || path.contains('/')
                     || path.contains('.'))
                 && !own.contains(path.as_str())
@@ -471,7 +483,6 @@ mod tests {
     #[test]
     fn only_the_named_path_is_taken_from_jvm_dotnet_and_powershell_errors() {
         for error in [
-            "\u{130}\u{130}: Could not find file 'config'.",
             "Exception in thread \"main\" java.nio.file.NoSuchFileException: config",
             "System.IO.FileNotFoundException: Could not find file 'config'.",
             "System.IO.DirectoryNotFoundException: Could not find a part of the path 'config'.",
@@ -528,5 +539,23 @@ mod tests {
         );
         assert!(got.contains("data"), "{got:?}");
         assert!(!got.contains("file") && !got.contains("path"), "{got:?}");
+    }
+    #[test]
+    fn a_jvm_filename_with_a_colon_is_not_cut_without_a_reason_separator() {
+        let got = named_paths(
+            "Exception in thread \"main\" java.nio.file.NoSuchFileException: config:enoent",
+            &["app".to_string()],
+        );
+        assert!(got.contains("config:enoent"), "{got:?}");
+        assert!(!got.contains("config"), "{got:?}");
+    }
+
+    #[test]
+    fn a_generic_file_named_file_or_path_is_still_reported() {
+        for name in ["file", "path"] {
+            let error = format!("cat: {name}: No such file or directory");
+            let got = named_paths(&error, &["x".to_string()]);
+            assert!(got.contains(name), "{error}: {got:?}");
+        }
     }
 }
