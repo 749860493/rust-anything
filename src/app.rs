@@ -592,10 +592,6 @@ impl Normalizers {
             let mut pos = 0;
             let mut through = |end: usize, in_key: bool| {
                 while let Some(m) = matches.next_if(|m| m.start() < end) {
-                    // A match crossing a key boundary cannot be assigned to that key.
-                    if m.end() > end {
-                        return None;
-                    }
                     // Masking just the digits of \u0627 would break the key.
                     // Keep other matches in that same key.
                     if in_key && (splits_escape(m.start()) || splits_escape(m.end())) {
@@ -605,19 +601,23 @@ impl Normalizers {
                     masked.push_str("[..]");
                     pos = m.end();
                 }
-                masked.push_str(&text[pos..end]);
-                pos = end;
-                Some(masked.len())
+                // A match may already have consumed the end of this key
+                // and part of its value. Never copy that text a second time.
+                if pos < end {
+                    masked.push_str(&text[pos..end]);
+                    pos = end;
+                }
+                masked.len()
             };
             for (_, key) in &mut keys {
-                *key = through(key.start, false)?..through(key.end, true)?;
+                *key = through(key.start, false)..through(key.end, true);
             }
-            through(text.len(), false)?;
+            through(text.len(), false);
             text = masked;
         }
 
-        // Copy only valid, changed keys back. Even a complete escape could
-        // be one half of a UTF-16 surrogate pair.
+        // Only copy complete JSON strings back. A match spanning a key
+        // boundary removed a quote, so that key keeps its raw spelling.
         let mut retry = String::new();
         let mut pos = 0;
         for (key, masked) in keys {
@@ -7864,6 +7864,24 @@ mod tests {
             assert!(replay(&expanded).is_some());
             assert!(replay(&first.replace('\n', "\n{}\n")).is_some());
             assert!(replay(&format!("{first}\n")).is_some());
+        }
+    }
+
+    #[test]
+    fn key_order_retries_when_a_pattern_spans_a_key_and_its_value() {
+        let mut norm = norm_with_tolerance(None);
+        norm.key_order = true;
+        norm.patterns
+            .push(Regex::new(r#""n":[0-9]{10}|time[0-9]+"#).unwrap());
+        for suffix in ["", "\n{}\n"] {
+            for key in ["id", "time1"] {
+                let output =
+                    |id, n| format!(r#"{{"id":{id},"n":{n},"{key}x":3}}{suffix}"#).into_bytes();
+                let (recorded, _, _) = settle_text(&norm, &output(7, 1), &output(7, 2));
+                let replay = |id| compare(&norm, &recorded, &output(id, 1700000001), false, false);
+                assert_eq!(replay(7), None);
+                assert!(replay(8).is_some());
+            }
         }
     }
 
