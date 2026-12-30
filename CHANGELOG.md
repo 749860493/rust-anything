@@ -20,6 +20,8 @@
 
 - TypeScript and JavaScript ports that change an argument in place now update nested regular expressions in the caller's objects, arrays and map values. The wrapper used to keep the old pattern even when the source or flags changed.
 
+- Go ports using `Vec<Vec<u8>>` now round-trip named string slices such as `type Words []string` byte for byte. The JSON bridge used to reject even plain text in these slices.
+
 - Go: the JSON wrapper sends `[]byte` and `[]uint8` arguments as lists of numbers. A port that changed the slice in place or took a `uint64` alongside it used to receive a base64 string that Rust could not decode as `Vec<i64>`. The wrapper rejects overlapping byte slice arguments before calling Rust if the port can write to either one.
 
 - On Windows, `record` and `gate` now follow absolute TypeScript and JavaScript imports with a drive letter. Changing a helper loaded by `require` could leave a recording looking current if none of the recorded cases ran the helper.

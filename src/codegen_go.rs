@@ -735,7 +735,6 @@ func rustAnythingEncodeWithNilMaps(v any, emptyNilMaps bool) any {
 pub fn wrapper(m: &Manifest, api: &crate::codegen::PortApi) -> String {
     let lib = m.lib_name();
     let sources = unit_sources(m);
-    let defined_strings = crate::lang::go::defined_string_keys(&sources);
     let mut used_types = used_types(m);
     let functions: Vec<String> = m.exports.iter().map(|export| export.name.clone()).collect();
     used_types.extend(crate::lang::go::used_exported_aliases(&sources, &functions));
@@ -759,10 +758,10 @@ pub fn wrapper(m: &Manifest, api: &crate::codegen::PortApi) -> String {
         let Some(port) = api.functions.iter().find(|p| p.js_name == f.name) else {
             return false;
         };
-        f.params.iter().zip(port.visible()).any(|(p, (_, ty, _))| {
-            let go_ty = p.native_type.as_deref().unwrap_or("").trim();
-            port_takes_bytes_json(go_ty, ty, &defined_strings)
-        })
+        f.params
+            .iter()
+            .zip(port.visible())
+            .any(|(p, (_, ty, _))| port_takes_bytes_json(&p.ts_type, ty))
     });
     let extra_imports = match (sentinels.is_empty(), any_effects) {
         (true, false) => "\t\"strings\"\n",
@@ -881,9 +880,8 @@ func rustAnythingMust(err error) {
         let args: Vec<String> = (0..f.params.len())
             .map(|i| {
                 let arg = wrapper_arg(i);
-                let go_ty = f.params[i].native_type.as_deref().unwrap_or("").trim();
                 let port_ty = port_visible.get(i).copied().unwrap_or("");
-                if port_takes_bytes_json(go_ty, port_ty, &defined_strings) {
+                if port_takes_bytes_json(&f.params[i].ts_type, port_ty) {
                     format!("rustAnythingEncodeBytes({arg})")
                 } else {
                     arg
@@ -1046,31 +1044,22 @@ pub(crate) enum GoStringShape {
     Seq,
 }
 
-/// Whether a Go type is a string (including defined string types in the unit) or a slice/fixed
-/// array of strings, so byte-exact `Vec<u8>` conversion only activates for Go strings and never
-/// for byte arrays (`[N]byte`, `[]byte`) or integer slices.
-pub(crate) fn go_string_shape(go_ty: &str, defined_strings: &HashSet<String>) -> GoStringShape {
-    let is_str = |t: &str| t == "string" || defined_strings.contains(t);
-    let go_ty = go_ty.trim();
-    if is_str(go_ty) {
-        return GoStringShape::Scalar;
+/// Use the resolved signature type. A defined slice like `type Words []string`
+/// keeps its native name in Go but has the same `string[]` shape as `[]string`.
+pub(crate) fn go_string_shape(ts_type: &str) -> GoStringShape {
+    match ts_type {
+        "string" => GoStringShape::Scalar,
+        "string[]" => GoStringShape::Seq,
+        _ => GoStringShape::None,
     }
-    if let Some(item) = go_ty
-        .strip_prefix("[]")
-        .or_else(|| fixed_array(go_ty).map(|(_, item)| item))
-        && is_str(item.trim())
-    {
-        return GoStringShape::Seq;
-    }
-    GoStringShape::None
 }
 
-fn port_takes_bytes_json(go_ty: &str, port_ty: &str, defined_strings: &HashSet<String>) -> bool {
+fn port_takes_bytes_json(ts_type: &str, port_ty: &str) -> bool {
     let base = port_ty
         .trim()
         .strip_prefix("&mut ")
         .unwrap_or(port_ty.trim());
-    match go_string_shape(go_ty, defined_strings) {
+    match go_string_shape(ts_type) {
         GoStringShape::Scalar => matches!(base, "Vec<u8>" | "Option<Vec<u8>>"),
         GoStringShape::Seq => matches!(base, "Vec<Vec<u8>>" | "Option<Vec<Vec<u8>>>"),
         GoStringShape::None => false,

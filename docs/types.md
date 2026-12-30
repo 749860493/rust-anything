@@ -190,7 +190,8 @@ field: the wrapper writes only the visible fields, so the port would never see i
 Go strings can hold arbitrary non-UTF-8 bytes. A port that keeps `String` receives one U+FFFD per
 invalid byte (matching Go's `range` and `utf8.DecodeRune`); a port that needs byte-exact string
 round-trips can declare a Go `string` parameter or result as `Vec<u8>` (or `Vec<Vec<u8>>` for
-`[]string` / `[N]string`) in `src/port.rs` and run `rust-anything refresh`. A string inside a struct,
+`[]string` / `[N]string`) in `src/port.rs` and run `rust-anything refresh`. The same `Vec<Vec<u8>>`
+works for a named slice such as `type Words []string` and its aliases. A string inside a struct,
 a map or another `serde_json::Value` argument arrives as text, with one U+FFFD per invalid byte; a
 `serde_json::Value` result can hold bytes as `{"$bytes": [...]}`. Batch item and result types still
 use `String`, while fixed Go batch `string` parameters accept `Vec<u8>`.
