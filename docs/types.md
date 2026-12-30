@@ -192,6 +192,10 @@ Each direct `[]byte` or `[]uint8` argument gets its own Rust vector. If the port
 In shadow mode, the same overlap counts as a mismatch and the caller gets the original Go
 result and writes. Disjoint slices of the same array and overlapping read-only arguments are allowed.
 
+The Go shadow treats two NaNs as a match and distinguishes positive and negative zero.
+This applies to `float32` and `float64` in return values and in arguments changed by
+the call, including floats inside structs, maps, slices and arrays.
+
 A trailing `error` result is dropped from the port type: the Rust function returns `Err` where the
 Go one returns an error. Two or more other results cross as one `serde_json::Value` array. An
 `error` parameter, a generic function and a variadic one are refused.
