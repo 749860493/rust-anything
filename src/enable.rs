@@ -858,6 +858,7 @@ fn bindings(manifest: &Manifest, file: &str, text: &str, names: &[&str]) -> Bind
 
 /// A function the block can rebind: a top-level `def` (Python) or a `function` declaration.
 fn declared(text: &str, name: &str, lang: Lang) -> bool {
+    let text = crate::lang::without_bom(text);
     let name = regex::escape(name);
     let pattern = if lang == Lang::Python {
         format!(r"(?m)^(async\s+)?def\s+{name}\s*\(")
@@ -870,6 +871,7 @@ fn declared(text: &str, name: &str, lang: Lang) -> bool {
 }
 
 fn esm(file: &str, text: &str) -> bool {
+    let text = crate::lang::without_bom(text);
     if file.ends_with(".cjs") || file.ends_with(".cts") {
         return false;
     }
@@ -1419,6 +1421,40 @@ mod tests {
             "{on}"
         );
         assert_eq!(remove(&on, "fuzzy-rs").unwrap(), text);
+    }
+
+    #[test]
+    fn a_utf8_bom_does_not_hide_the_first_export_from_enable() {
+        if Command::new("node").arg("--version").output().is_err() {
+            return;
+        }
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("enable-bom").unwrap());
+        let dir = scratch.path().canonical().unwrap();
+        let exports = vec![crate::ts::exports::ExportedFn {
+            file: "a.ts".into(),
+            name: "f".into(),
+            line: 1,
+            ..Default::default()
+        }];
+        let manifest = serde_json::json!({
+            "schema": crate::bridge::SCHEMA, "root": "source", "unit": "a.ts",
+            "language": Lang::Ts, "kind": Kind::Napi, "crate_name": "a-rs",
+            "exports": exports
+        });
+        std::fs::write(dir.join(crate::bridge::MANIFEST), manifest.to_string()).unwrap();
+        std::fs::create_dir_all(dir.join("source")).unwrap();
+        let file = dir.join("source/a.ts");
+        let source = "\u{feff}export function f(a) { return a }\n";
+        std::fs::write(&file, source).unwrap();
+        std::fs::write(dir.join("index.cjs"), "module.exports = { f: (a) => a }\n").unwrap();
+
+        let on = enable_only(&dir, None, &[]).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        disable(&dir).unwrap();
+        assert_eq!(on.functions, ["f"]);
+        assert!(text.contains("import.meta.dirname"), "{text}");
+        assert_eq!(std::fs::read(&file).unwrap(), source.as_bytes());
+        assert!(declared("\u{feff}def f():\n    pass\n", "f", Lang::Python));
     }
 
     #[test]
