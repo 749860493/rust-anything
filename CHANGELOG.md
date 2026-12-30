@@ -26,6 +26,8 @@
 
 - HTTP cases from curl examples: `app record` now reads `--data-urlencode` with a non-UTF-8 file or an `@` in the field name before `=`. It used to skip these requests. An empty file contributes no bytes, and `-G` no longer adds a `?` for empty data.
 
+- Python: `diff` and `shadow` could accept a changed string in a dict such as `{"$float": "1.0"}` when float tolerance was enabled. These strings now have to match exactly.
+
 - Python: `gate` recognizes values from local modules the unit imports, including through another module. It used to flag those values as recorded answers in Rust literals and included data files (#2934, reported by @jags111).
 
 - Go: `bridge` keeps fixed arrays with byte slices in map values, such as `[2]map[string][]byte`, in Go. The bridge expected lists of numbers where Go sent base64 strings.

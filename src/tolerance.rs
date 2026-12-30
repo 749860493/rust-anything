@@ -8,6 +8,8 @@
 use anyhow::{Result, ensure};
 use serde_json::Value;
 
+use crate::mismatch::escaped_fields;
+
 pub fn check(tolerance: f64) -> Result<f64> {
     ensure!(
         tolerance.is_finite() && (0.0..1.0).contains(&tolerance),
@@ -91,6 +93,13 @@ pub(crate) fn values_close_with_order(
                 })
         }
         (Value::Object(e), Value::Object(a)) => {
+            let (e, a) = if python
+                && let (Some(x), Some(y)) = (escaped_fields(expected), escaped_fields(actual))
+            {
+                (x, y)
+            } else {
+                (e, a)
+            };
             e.len() == a.len()
                 && (ignore_key_order || e.keys().eq(a.keys()))
                 && e.iter().all(|(k, x)| {
@@ -371,6 +380,26 @@ mod tests {
             &json!(1_000_000_000_001_i64),
             t
         ));
+    }
+
+    #[test]
+    fn python_tolerance_keeps_escaped_float_strings_exact() {
+        let t = 1e-9;
+        let literal = |s: &str| json!({"$object": {"$float": s}});
+        assert!(!values_close(&literal("1.0"), &literal("1.00"), t));
+        assert!(!values_close(
+            &json!({"ok": [literal("1000000000000.0")]}),
+            &json!({"ok": [literal("1000000000001.0")]}),
+            t
+        ));
+        // The escaped key is literal, but its value can still be a real float.
+        for key in ["$float", "$object"] {
+            assert!(values_close(
+                &json!({"$object": {key: {"$float": "1.0"}}}),
+                &json!({"$object": {key: 0.9999999999999999}}),
+                t
+            ));
+        }
     }
 
     #[test]

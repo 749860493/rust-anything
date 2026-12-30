@@ -1311,6 +1311,10 @@ def _close(e, a):
     if isinstance(e, list) and isinstance(a, list):
         return len(e) == len(a) and all(_close(x, y) for x, y in zip(e, a))
     if isinstance(e, dict) and isinstance(a, dict):
+        # Compare the escaped dict's fields directly. Its values still use the codec.
+        if (len(e) == len(a) == 1 and isinstance(e.get("$object"), dict)
+                and isinstance(a.get("$object"), dict)):
+            e, a = e["$object"], a["$object"]
         return (
             len(e) == len(a)
             and (_SORT or list(e) == list(a))
@@ -1670,6 +1674,30 @@ mod tests {
             assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "[]", "{label}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn python_shadow_keeps_escaped_float_strings_exact() {
+        if python().is_none() {
+            return;
+        }
+        let source = "def label(x):\n    return {'$float': '1.0'}\n\n\
+                      def nested(x):\n    return {'$object': 1.0}\n";
+        let stand_in = "def label(x):\n    return {'$float': '1.00'}\n\n\
+                        def nested(x):\n    return {'$object': 1.0000000001}\n";
+        let script = "import json, sys\n\
+                      sys.path.insert(0, sys.argv[1])\n\
+                      import orig_shadow as s\n\
+                      s._TOLERANCE = 1e-9\n\
+                      names = []\n\
+                      s.on_mismatch(lambda m: names.append(m['fn']))\n\
+                      s.label(1)\n\
+                      s.nested(1)\n\
+                      print(json.dumps(names))\n";
+        assert_eq!(
+            python_shadow("escaped-floats", source, stand_in, script),
+            serde_json::json!(["label"])
+        );
     }
 
     #[test]
