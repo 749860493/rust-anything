@@ -1912,7 +1912,7 @@ impl Journal {
         let path = repo.join(JOURNAL);
         match std::fs::read_to_string(&path) {
             Ok(text) => {
-                let journal: Self = serde_json::from_str(&text)
+                let journal: Self = serde_json::from_str(crate::lang::without_bom(&text))
                     .with_context(|| format!("parsing {}", path.display()))?;
                 journal.check_paths(repo)?;
                 Ok(Some(journal))
@@ -4520,6 +4520,20 @@ mod tests {
         };
         journal.save(&repo).unwrap();
         (repo, unit, journal)
+    }
+
+    #[test]
+    fn a_commit_journal_with_a_utf8_bom_still_resumes_a_lift() {
+        let (repo, _unit, journal) = journal_fixture("lift-commit-bom");
+        let path = repo.join(JOURNAL);
+        let saved = std::fs::read(&path).unwrap();
+        std::fs::write(
+            &path,
+            [b"\xef\xbb\xbf".as_slice(), saved.as_slice()].concat(),
+        )
+        .unwrap();
+        assert_eq!(Journal::load(&repo).unwrap().unwrap().stage, journal.stage);
+        std::fs::remove_dir_all(&repo).unwrap();
     }
 
     #[test]
