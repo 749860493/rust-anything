@@ -229,6 +229,41 @@ fn end_of_day(date: &str) -> Result<i64> {
     Ok((era * 146_097 + doe - 719_468 + 1) * 86_400)
 }
 
+const COPY_ARGS_TS: &str = r#"const types: typeof import('node:util').types = native && createRequire(import.meta.url)('node:util').types
+// structuredClone turns Node Buffers into plain Uint8Arrays. Clone references to
+// the Buffers along with the arguments so restoring them keeps shared views intact.
+function copyArgs(args: unknown[]): unknown[] {
+  const buffers: Uint8Array[] = []
+  const seen = new Set<object>()
+  function visit(value: unknown): void {
+    if (value === null || typeof value !== 'object' || seen.has(value) || types.isProxy(value)) return
+    seen.add(value)
+    if (ArrayBuffer.isView(value)) {
+      // Buffer.isBuffer can trigger getPrototypeOf on an inherited proxy.
+      let proto = Object.getPrototypeOf(value)
+      while (proto && !types.isProxy(proto)) {
+        if (proto === globalThis.Buffer.prototype) {
+          buffers.push(value as Uint8Array)
+          break
+        }
+        proto = Object.getPrototypeOf(proto)
+      }
+    } else if (types.isMap(value)) {
+      // Like structuredClone, read the entries without calling user iterators.
+      Map.prototype.forEach.call(value, (item, key) => { visit(key); visit(item) })
+    } else if (types.isSet(value)) {
+      Set.prototype.forEach.call(value, visit)
+    } else {
+      // Leave getters to structuredClone so they run only once.
+      for (const key of Object.keys(value)) visit(Object.getOwnPropertyDescriptor(value, key)?.value)
+    }
+  }
+  visit(args)
+  const copy = structuredClone({ args, buffers })
+  for (const view of copy.buffers) Object.setPrototypeOf(view, globalThis.Buffer.prototype)
+  return copy.args
+}"#;
+
 pub fn shadow(crate_dir: &Path, out: Option<&Path>) -> Result<ShadowOutcome> {
     shadow_with(crate_dir, out, &Mirror::default())
 }
@@ -631,12 +666,13 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
          \x20   stream.write = original\n\
          \x20 }}\n\
          }}\n\
+         {COPY_ARGS_TS}\n\
          // The original runs on the caller's arguments and prints as usual; Rust runs on copies taken\n\
          // before, with its output held back, and both are compared on result, arguments after the\n\
          // call and what was printed.\n\
          function callEffectful(name: string, legacy: any, args: unknown[]): any {{\n\
          \x20 let theirs: unknown[] | null = null\n\
-         \x20 try {{ theirs = structuredClone(args) }} catch {{ theirs = null }}\n\
+         \x20 try {{ theirs = copyArgs(args) }} catch {{ theirs = null }}\n\
          \x20 const first = ran(() => legacy(...args), true)\n\
          \x20 if (theirs && !(first.value && typeof (first.value as any).then === 'function')) {{\n\
          \x20   shadowStats.calls++\n\
@@ -1765,6 +1801,73 @@ mod tests {
             serde_json::json!({ "calls": 2, "mismatches": 2 })
         );
         assert_eq!(out["seen"], 2, "{out}");
+    }
+
+    #[test]
+    fn typescript_shadow_keeps_buffer_views_when_copying_arguments() {
+        if !crate::harness::test_support::runs("node") {
+            return;
+        }
+        let (root, crate_dir) = bridged(
+            "buffer-ts",
+            "bytes.ts",
+            "export function bump(o: any): void { o.bytes[1] += 1 }\n",
+        );
+        std::fs::write(
+            crate_dir.join("index.cjs"),
+            "exports.bump = o => { o.bytes[1] += 1; if (o.replace) o.bytes = Uint8Array.from(o.bytes) }\n",
+        )
+        .unwrap();
+        let shadow = super::shadow(&crate_dir, None).unwrap();
+        let out = std::process::Command::new("node")
+            .args(["--no-warnings", "--input-type=module", "-e"])
+            .arg(
+                r#"import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const s = await import(pathToFileURL(process.argv[1]).href)
+s.onMismatch(() => {})
+const bytes = Buffer.from([0, 1])
+const view = new Uint8Array(bytes.buffer, bytes.byteOffset + 1, 1)
+const map = new Map([[bytes, new Set([Buffer.from([2])])]])
+s.bump({ bytes, view, map })
+assert.equal(bytes[1], 2)
+assert.equal(s.shadowStats.calls, 1)
+assert.equal(s.shadowStats.mismatches, 0)
+s.bump({ bytes, replace: true })
+assert.equal(s.shadowStats.mismatches, 1)
+// structuredClone rejects a proxy without inspecting its properties. The
+// original must still see the caller's bytes, untouched by the copy attempt.
+const data = Buffer.from([0, 1])
+const proxy = new Proxy({}, { ownKeys() { data[1]++; return [] } })
+const tags = new Set([1])
+tags[Symbol.iterator] = function () { data[1]++; return this.values() }
+s.bump({ bytes: data, tags, proxy })
+assert.equal(data[1], 2)
+assert.equal(s.shadowStats.calls, 2)
+// A real view may inherit from a proxy. Only count traps before bump runs.
+const viewBytes = Uint8Array.of(0, 1)
+Object.setPrototypeOf(viewBytes, new Proxy(Uint8Array.prototype, {
+  getPrototypeOf(target) {
+    if (viewBytes[1] === 1) viewBytes[1]++
+    return Reflect.getPrototypeOf(target)
+  }
+}))
+s.bump({ bytes: viewBytes })
+assert.equal(viewBytes[1], 2)
+assert.equal(s.shadowStats.calls, 3)"#,
+            )
+            .arg(&shadow.path)
+            .current_dir(&root)
+            .env_remove("RUST_ANYTHING_MODE")
+            .env_remove(super::JOURNAL_ENV)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

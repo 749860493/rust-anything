@@ -42,6 +42,8 @@
 
 - `js-compat` now expands `$&` to the match passed to `jsre::get_substitution`. It used to copy text from the input even when a custom `exec` returned a different match.
 
+- TypeScript and JavaScript `shadow` now keeps Node.js Buffers in the argument copies it sends to a port. Turning a Buffer into a plain Uint8Array could report a mismatch even when both implementations made the same changes.
+
 - TypeScript and JavaScript ports that change an argument in place now update nested regular expressions in the caller's objects, arrays and map values. The wrapper used to keep the old pattern even when the source or flags changed.
 
 - Go ports using `Vec<Vec<u8>>` now round-trip named string slices such as `type Words []string` byte for byte. The JSON bridge used to reject even plain text in these slices.
