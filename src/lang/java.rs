@@ -2272,6 +2272,19 @@ fn terminal_type_name<'t>(mut node: Node<'t>, source: &'t str) -> Option<&'t str
     }
 }
 
+fn unwrap_supplier_expr(mut node: Node<'_>) -> Node<'_> {
+    loop {
+        node = unwrap_parens(node);
+        if node.kind() == "cast_expression"
+            && let Some(value) = node.child_by_field_name("value")
+        {
+            node = value;
+            continue;
+        }
+        return node;
+    }
+}
+
 fn ordered_map_supplier(node: Node, source: &str, name: &str) -> bool {
     let args: Vec<_> = node
         .child_by_field_name("arguments")
@@ -2284,7 +2297,7 @@ fn ordered_map_supplier(node: Node, source: &str, name: &str) -> bool {
     if args.len() != count {
         return false;
     }
-    let supplier = unwrap_parens(args[at]);
+    let supplier = unwrap_supplier_expr(args[at]);
     match supplier.kind() {
         "method_reference" => {
             let mut cursor = supplier.walk();
@@ -2307,7 +2320,7 @@ fn ordered_map_supplier(node: Node, source: &str, name: &str) -> bool {
             let Some(mut body) = supplier.child_by_field_name("body") else {
                 return false;
             };
-            body = unwrap_parens(body);
+            body = unwrap_supplier_expr(body);
             if body.kind() == "block" {
                 let stmts: Vec<_> = named_children(body)
                     .into_iter()
@@ -2322,7 +2335,7 @@ fn ordered_map_supplier(node: Node, source: &str, name: &str) -> bool {
                 else {
                     return false;
                 };
-                body = unwrap_parens(expr);
+                body = unwrap_supplier_expr(expr);
             }
             if body.kind() != "object_creation_expression" {
                 return false;
@@ -4405,6 +4418,9 @@ class Reader { static String home() { return getenv("HOME"); } }"#;
         for src in [
             "import java.util.*; import java.util.stream.*; class T { void f(Stream<String> s) { s.collect(Collectors.toMap(k -> k, v -> v, (a, b) -> a, /* ordered */ LinkedHashMap::new)); } }",
             "import java.util.*; import java.util.stream.*; class T { void f(Stream<String> s) { s.collect(Collectors.toMap(k -> k, v -> v, (a, b) -> a, () -> { return new TreeMap<>(); })); } }",
+            "import java.util.*; import java.util.function.*; import java.util.stream.*; class T { void f(Stream<String> s) { s.collect(Collectors.toMap(k -> k, v -> v, (a, b) -> a, (Supplier<Map<String, String>>) LinkedHashMap<String, String>::new)); } }",
+            "import java.util.*; import java.util.function.*; import java.util.stream.*; class T { void f(Stream<String> s) { s.collect(Collectors.toMap(k -> k, v -> v, (a, b) -> a, ((Supplier<Map<String, String>>) (() -> new TreeMap<>())))); } }",
+            "import java.util.*; import java.util.function.*; import java.util.stream.*; class T { void f(Stream<String> s) { s.collect(Collectors.groupingBy(k -> k, (Supplier<Map<String, List<String>>>) TreeMap::new, Collectors.toList())); } }",
         ] {
             let facts = scan(src);
             assert_eq!(facts.parse_errors, 0, "{src}");
@@ -4414,14 +4430,31 @@ class Reader { static String home() { return getenv("HOME"); } }"#;
             );
         }
 
-        for src in [
-            "import java.util.*; import java.util.stream.*; class T { void f(Stream<String> s) { s.collect(Collectors.toMap(k -> k, v -> v, (a, b) -> a, () -> new HashMap<>() /* not TreeMap */)); } }",
-            "import java.util.*; import java.util.stream.*; class T { void f(Stream<String> s) { s.collect(Collectors.toMap(k -> k, v -> v, (a, b) -> a, () -> new HashMap<String, TreeMap<String, Integer>>())); } }",
-            "class T { Object f() { return java.util./* c */Map.of(\"a\", 1); } }",
+        for (src, expected_lines) in [
+            (
+                "import java.util.*;\nimport java.util.stream.*;\nclass T { void f(Stream<String> s) {\n    s.collect(Collectors.toMap(k -> k, v -> v, (a, b) -> a,\n        () -> new HashMap<>() /* not TreeMap */));\n} }",
+                vec![4, 5],
+            ),
+            (
+                "import java.util.*;\nimport java.util.stream.*;\nclass T { void f(Stream<String> s) {\n    s.collect(Collectors.toMap(k -> k, v -> v, (a, b) -> a,\n        () -> new HashMap<String, TreeMap<String, Integer>>()));\n} }",
+                vec![4, 5],
+            ),
+            (
+                "import java.util.*;\nimport java.util.stream.*;\nclass T { void f(Stream<String> s) {\n    s.collect(Collectors.toMap(k -> k, v -> v, (a, b) -> a,\n        HashMap::new /* not TreeMap */));\n} }",
+                vec![4],
+            ),
+            (
+                "class T { Object f() { return java.util./* c */Map.of(\"a\", 1); } }",
+                vec![1],
+            ),
         ] {
             let facts = scan(src);
             assert_eq!(facts.parse_errors, 0, "{src}");
-            assert!(facts.risks.contains_key(&Risk::UnorderedIteration), "{src}");
+            assert_eq!(
+                facts.risks.get(&Risk::UnorderedIteration),
+                Some(&expected_lines),
+                "{src}"
+            );
         }
     }
 }
