@@ -281,12 +281,15 @@ fn component_code(path: &str, text: &str) -> String {
 fn original_calls(files: &[PathBuf], root: &Path, lang: Lang) -> Vec<Option<(String, String)>> {
     let mut found: Vec<Option<(String, String)>> = vec![None; ROUTINES.len()];
     for file in files {
-        let Ok(text) = std::fs::read_to_string(file) else {
+        // The reader `analyze` uses: a UTF-16 original (PowerShell's `Out-File`) or a UTF-8 one
+        // with a byte-order mark is text it read, so its calls must be found here too.
+        let Some((text, _)) = crate::analyze::read_source(file) else {
             continue;
         };
+        let text = crate::lang::without_bom(&text);
         let path_string = file.to_string_lossy();
-        let script = (lang == Lang::Ts).then(|| component_code(path_string.as_ref(), &text));
-        let raw = script.as_deref().unwrap_or(&text);
+        let script = (lang == Lang::Ts).then(|| component_code(path_string.as_ref(), text));
+        let raw = script.as_deref().unwrap_or(text);
         let imported_names = imported_stdlib_names(raw);
         let code = original_code(lang, raw);
         for (n, ((raw_line, line), original_line)) in
@@ -1036,5 +1039,48 @@ mod tests {
         assert!(notes.is_empty());
         assert!(blocked.detail.contains("\"..png\""), "{}", blocked.detail);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_original_saved_with_a_byte_order_mark_still_names_its_stdlib_call() {
+        let source = "from os.path import splitext\nstem, ext = splitext(name)\n";
+        let utf16: Vec<u8> = [
+            b"\xff\xfe".as_slice(),
+            &source
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()[..],
+        ]
+        .concat();
+        let encodings: [(&str, Vec<u8>); 2] = [
+            (
+                "utf8",
+                [b"\xef\xbb\xbf".as_slice(), source.as_bytes()].concat(),
+            ),
+            ("utf16", utf16),
+        ];
+        for (name, bytes) in encodings {
+            let dir = std::env::temp_dir().join(format!(
+                "rust-anything-stdlib-copies-{name}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("src")).unwrap();
+            std::fs::write(dir.join("orig.py"), bytes).unwrap();
+            std::fs::write(dir.join("src/port.rs"), "let dot = name.rfind(\".\");\n").unwrap();
+            let found = find(
+                &dir,
+                &[dir.join("src/port.rs")],
+                &dir,
+                &[dir.join("orig.py")],
+                Lang::Python,
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+            assert_eq!(
+                found.iter().map(|f| f.what).collect::<Vec<_>>(),
+                ["file extension split"],
+                "{name}"
+            );
+        }
     }
 }
