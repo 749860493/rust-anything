@@ -458,14 +458,15 @@ pub fn scan(source: &str) -> FileFacts {
         .into_iter()
         .filter(|n| n.kind() == "import_declaration")
         .any(|n| {
-            matches!(
-                text(n, source)
-                    .split_whitespace()
-                    .collect::<String>()
-                    .as_str(),
-                "importstaticjava.util.regex.Pattern.compile;"
-                    | "importstaticjava.util.regex.Pattern.*;"
-            )
+            let is_static = {
+                let mut cursor = n.walk();
+                n.children(&mut cursor).any(|c| c.kind() == "static")
+            };
+            is_static
+                && matches!(
+                    import_spec(n, source).as_str(),
+                    "java.util.regex.Pattern.compile" | "java.util.regex.Pattern.*"
+                )
         });
     facts.parse_errors = usize::from(root.has_error());
     let add = |facts: &mut FileFacts, risk: Risk, node: Node| {
@@ -541,20 +542,22 @@ pub fn scan(source: &str) -> FileFacts {
                 "compile"
                     if !node
                         .child_by_field_name("object")
-                        .map_or(static_compile, |n| {
-                            matches!(text(n, source), "Pattern" | "java.util.regex.Pattern")
-                        }) => {}
+                        .map_or(static_compile, |n| is_pattern_receiver(n, source)) => {}
                 "matches" | "replaceAll" | "replaceFirst" | "split" | "compile" => {
                     // Java regex is close to the `regex` crate; lookaround and backreferences are not.
-                    let args = node
+                    let args: Vec<_> = node
                         .child_by_field_name("arguments")
                         .map(named_children)
-                        .unwrap_or_default();
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|c| !is_java_comment(*c))
+                        .collect();
                     let takes_pattern = match name {
                         "replaceAll" | "replaceFirst" => args.len() == 2,
                         _ => !args.is_empty(),
                     };
                     if let Some(&first) = args.first().filter(|_| takes_pattern) {
+                        let first = unwrap_parens(first);
                         // `"[" + chars + "]"` starts with a quote, but it is not a literal.
                         if first.kind() == "string_literal" {
                             let unescaped =
@@ -1027,6 +1030,70 @@ fn imports_own_class(imports: &[(String, bool)], name: &str) -> bool {
             class == name && package != "java.math" && (!*is_static || !has_single_type_import)
         })
     })
+}
+
+fn is_java_comment(node: Node<'_>) -> bool {
+    node.is_extra() || matches!(node.kind(), "line_comment" | "block_comment")
+}
+
+fn unwrap_parens(mut node: Node<'_>) -> Node<'_> {
+    while node.kind() == "parenthesized_expression" {
+        let mut inner = named_children(node)
+            .into_iter()
+            .filter(|c| !is_java_comment(*c));
+        let Some(first) = inner.next() else {
+            break;
+        };
+        if inner.next().is_some() {
+            break;
+        }
+        node = first;
+    }
+    node
+}
+
+fn is_pattern_receiver(mut node: Node<'_>, source: &str) -> bool {
+    let mut parts = Vec::new();
+    loop {
+        match node.kind() {
+            "identifier" => {
+                parts.push(text(node, source));
+                break;
+            }
+            "field_access" => {
+                let Some(field) = node.child_by_field_name("field") else {
+                    return false;
+                };
+                if field.kind() != "identifier" {
+                    return false;
+                }
+                parts.push(text(field, source));
+                let Some(obj) = node.child_by_field_name("object") else {
+                    return false;
+                };
+                node = obj;
+            }
+            "scoped_identifier" => {
+                let Some(name) = node.child_by_field_name("name") else {
+                    return false;
+                };
+                if name.kind() != "identifier" {
+                    return false;
+                }
+                parts.push(text(name, source));
+                let Some(scope) = node.child_by_field_name("scope") else {
+                    return false;
+                };
+                node = scope;
+            }
+            _ => return false,
+        }
+    }
+    parts.reverse();
+    matches!(
+        parts.as_slice(),
+        ["Pattern"] | ["java", "util", "regex", "Pattern"]
+    )
 }
 
 /// The imported name, built from the identifier tokens so whitespace and comments between
@@ -4205,6 +4272,42 @@ class Reader { static String home() { return getenv("HOME"); } }"#;
             "class T { boolean f(String s, String pat) { return s.matches(pat); } }",
             "class T { String f(String s, String pat, String repl) { return s.replaceAll(pat, repl); } }",
             "class T { String f(String s, String pat, String repl) { return s.replaceFirst(pat, repl); } }",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(facts.risks.contains_key(&Risk::DynamicRegex), "{src}");
+        }
+    }
+
+    #[test]
+    fn regex_scan_skips_comments_and_unwraps_parens() {
+        for src in [
+            "class T { boolean f(Matcher m) { return m.matches(/* none */); } }",
+            "class T { String f(Matcher m, String r) { return m.replaceAll(/* replacement */ r); } }",
+            r#"class T { boolean f(String s) { return s.matches(/* plain */ "[a-z]+"); } }"#,
+            r#"class T { boolean f(String s) { return s.matches(("[a-z]+")); } }"#,
+            "class T { void f(String pat) { getPattern().compile(pat); } }",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(!facts.risks.contains_key(&Risk::DynamicRegex), "{src}");
+            assert!(!facts.risks.contains_key(&Risk::RegexSyntax), "{src}");
+        }
+
+        for src in [
+            r#"class T { boolean f(String s) { return s.matches(/* digits */ "\\d+"); } }"#,
+            r#"class T { boolean f(String s) { return s.matches(("\\d+")); } }"#,
+            r#"class T { void f() { Pattern.compile(("(?=a)")); } }"#,
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(facts.risks.contains_key(&Risk::RegexSyntax), "{src}");
+            assert!(!facts.risks.contains_key(&Risk::DynamicRegex), "{src}");
+        }
+
+        for src in [
+            "import static /* re */ java.util.regex.Pattern.compile;\nclass T { void f(String pat) { compile(pat); } }",
+            "class T { void f(String pat) { java.util.regex.\n/* re */Pattern.compile(pat); } }",
         ] {
             let facts = scan(src);
             assert_eq!(facts.parse_errors, 0, "{src}");
