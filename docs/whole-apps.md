@@ -159,6 +159,12 @@ rust-anything app replay . --build "target/release/mytool"
   file in every run when a normalizer matches that part of its name. The `cargo test` that
   `app lift` writes compares written files by their exact names (trycmd), so it skips such
   a case: keep `app replay` in CI for it.
+- In a documented example such as `printf '%s\r\n' one two | mytool`, `app record` supplies
+  two lines ending in CRLF on standard input. It reads the format without running `printf`.
+  It supports `%s`, `%%`, `\\`, `\n`, `\r`, `\t` and `\0` (NUL). The format repeats for extra
+  arguments. A `%s` argument keeps its backslashes and percent signs. Use literal arguments,
+  since the scanner does not expand shell variables or globs. For other formats or
+  more than 1 MiB of input, the scanner skips the example. Supply it with `--inputs` instead.
 - Cases are [trycmd](https://docs.rs/trycmd) files in `rust/app-cases/`: `<case>.toml` (argv, env,
   exit code), `.stdin`, `.stdout`, `.stderr`, `.in/` (files in), `.out/` (files written), `.removed`
   (paths the case deleted, one per line) and `.effects` (what reached the `--effects` sinks). Read
