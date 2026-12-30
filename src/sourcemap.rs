@@ -78,6 +78,7 @@ impl SourceMap {
 
     /// Reads a map whose relative sources are relative to `base`, the folder the map is in.
     pub fn parse(text: &str, base: &Path) -> Result<SourceMap, String> {
+        let text = crate::lang::without_bom(text);
         // A map may start with `)]}'` on a line of its own, against cross-site script inclusion.
         let text = match text.strip_prefix(")]}") {
             Some(rest) => rest.split_once('\n').map_or("", |(_, json)| json),
@@ -589,6 +590,20 @@ mod tests {
     fn the_cross_site_prefix_is_skipped() {
         let m = map(")]}'\n{\"version\":3,\"sources\":[\"a.ts\"],\"mappings\":\"AAAA\"}");
         assert!(m.original(0, 0).is_some());
+    }
+
+    #[test]
+    fn a_map_saved_with_a_utf8_bom_is_read() {
+        let dir = crate::app::temp_dir("sourcemap-bom").unwrap();
+        std::fs::write(dir.join("app.js"), "//# sourceMappingURL=app.js.map\n").unwrap();
+        std::fs::write(
+            dir.join("app.js.map"),
+            "\u{feff}{\"version\":3,\"sources\":[\"a.ts\"],\"mappings\":\"AAAA\"}",
+        )
+        .unwrap();
+        let map = SourceMap::for_script(&dir.join("app.js")).unwrap().unwrap();
+        assert!(map.original(0, 0).is_some());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
