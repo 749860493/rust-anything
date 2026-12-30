@@ -159,6 +159,8 @@ rust-anything app replay . --build "target/release/mytool"
   file in every run when a normalizer matches that part of its name. The `cargo test` that
   `app lift` writes compares written files by their exact names (trycmd), so it skips such
   a case: keep `app replay` in CI for it.
+- In a documented example such as `echo -e 'a\nb' | mytool`, `app record` supplies the input
+  bash's `echo` writes. It reads `-n`, `-e` and `-E` and, after `-e`, the escapes.
 - In a documented example such as `printf '%s\r\n' one two | mytool`, `app record` supplies
   two lines ending in CRLF on standard input. It reads the format without running `printf`.
   It supports `%s`, `%%`, `\\`, `\n`, `\r`, `\t` and `\0` (NUL). The format repeats for extra

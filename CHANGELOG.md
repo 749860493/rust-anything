@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `app record` now reads `echo -e 'a\nb' | mytool` from documented examples as bash does, with its escapes and options. Record again to update the saved input.
+
 - `app record` now reads `printf '%s\n' one two | mytool` from documented examples. It also records CRLF, escaped backslashes and `%%` correctly in `printf` formats. Record again to update the saved input.
 
 - `gate --sandbox` replays recorded behavior with the same network and file write limits as `record --sandbox` on supported host drivers, also as `sandbox` in the MCP tool `gate` (#2930). Builds, batch checks and held-out inputs stay outside the sandbox. The first line of the verdict says so, and the result is not the default replay receipt.

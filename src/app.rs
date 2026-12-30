@@ -2093,6 +2093,67 @@ fn read_input_file(candidates: &[PathBuf]) -> Option<Vec<u8>> {
         .and_then(|p| std::fs::read(p).ok())
 }
 
+// What bash's echo writes, without running a command from the docs.
+fn echo_stdin(args: &[String]) -> Option<Vec<u8>> {
+    let is_option = |w: &&String| {
+        w.len() > 1 && w.starts_with('-') && w[1..].chars().all(|c| "neE".contains(c))
+    };
+    let options: String = args.iter().take_while(is_option).map(|w| &w[1..]).collect();
+    let text = args[args.iter().take_while(is_option).count()..].join(" ");
+    let escapes = options.rfind('e') > options.rfind('E');
+    let mut out = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let next = match c {
+            '\\' if escapes => chars.next(),
+            _ => None,
+        };
+        let Some(kind) = next else {
+            out.extend(c.to_string().bytes());
+            continue;
+        };
+        let (radix, most) = match kind {
+            '0' => (8, 3),
+            'x' => (16, 2),
+            'u' => (16, 4),
+            'U' => (16, 8),
+            _ => (0, 0),
+        };
+        let mut digits = String::new();
+        while digits.len() < most {
+            let Some(d) = chars.next_if(|d| d.is_digit(radix)) else {
+                break;
+            };
+            digits.push(d);
+        }
+        match kind {
+            'c' => return Some(out),
+            'a' => out.push(7),
+            'b' => out.push(8),
+            'e' | 'E' => out.push(27),
+            'f' => out.push(12),
+            'n' => out.push(b'\n'),
+            'r' => out.push(b'\r'),
+            't' => out.push(b'\t'),
+            'v' => out.push(11),
+            '\\' => out.push(b'\\'),
+            '0' if digits.is_empty() => out.push(0),
+            _ if digits.is_empty() => out.extend(format!("\\{kind}").bytes()),
+            _ => {
+                let value = u32::from_str_radix(&digits, radix).ok()?;
+                match kind {
+                    'u' | 'U' => out.extend(char::from_u32(value)?.to_string().bytes()),
+                    _ => out.push(value as u8),
+                }
+            }
+        }
+    }
+    if !options.contains('n') {
+        out.push(b'\n');
+    }
+    Some(out)
+}
+
 // Interpret a small subset of printf without running a command from the docs.
 // Only the format interprets escapes. A %s argument supplies literal bytes.
 fn printf_stdin(args: &[String]) -> Option<Vec<u8>> {
@@ -2162,19 +2223,7 @@ fn parse_example(
         [i] if toks[*i].text == "|" => {
             let feed = words(&toks[..*i]);
             let stdin = match feed.first().map(String::as_str) {
-                Some("echo") => {
-                    let newline = feed.get(1).map(String::as_str) != Some("-n");
-                    let text: Vec<&str> = feed[1..]
-                        .iter()
-                        .map(String::as_str)
-                        .filter(|w| !matches!(*w, "-n" | "-e"))
-                        .collect();
-                    let mut text = text.join(" ");
-                    if newline {
-                        text.push('\n');
-                    }
-                    text.into_bytes()
-                }
+                Some("echo") => echo_stdin(&feed[1..])?,
                 Some("printf") => printf_stdin(&feed[1..])?,
                 Some("cat") if feed.len() == 2 => lookup(&feed[1])?,
                 _ => return None,
@@ -8531,6 +8580,39 @@ mod tests {
         let mut plain = Config::new("app");
         keep_across_lines(&mut plain, None, &outcome, found());
         assert_eq!(plain.across_lines, None);
+    }
+
+    #[test]
+    fn echo_pipes_supply_the_documented_stdin() {
+        let here = Path::new(".");
+        let cases: &[(&str, &[u8])] = &[
+            (r"echo 'a\nb' | tool", b"a\\nb\n"),
+            (r"echo -e 'a\nb' | tool", b"a\nb\n"),
+            (r"echo -n 'x' | tool", b"x"),
+            (r"echo -ne 'a\nb' | tool", b"a\nb"),
+            (r"echo -n -e 'a\nb' | tool", b"a\nb"),
+            (r"echo -e -E 'a\nb' | tool", b"a\\nb\n"),
+            (r"echo -e hi -n | tool", b"hi -n\n"),
+            (r"echo -- hi | tool", b"-- hi\n"),
+            (
+                r"echo -e '\a\b\e\E\f\v' | tool",
+                b"\x07\x08\x1b\x1b\x0c\x0b\n",
+            ),
+            (r"echo -e '\x41\x4z\xZ' | tool", b"A\x04z\\xZ\n"),
+            (r"echo -e '\0123\018\0377' | tool", b"S\x018\xff\n"),
+            (r"echo -e '\0400\0256' | tool", b"\x00\xae\n"),
+            (r"echo -e '\u0041\u00e9\u20ac' | tool", "Aé€\n".as_bytes()),
+            (r"echo -e '\U0001f600' | tool", "😀\n".as_bytes()),
+            (r"echo -e '\uZ\UZ' | tool", b"\\uZ\\UZ\n"),
+            (r"echo -e 'a\qb\' | tool", b"a\\qb\\\n"),
+            (r"echo -e 'a\cb' ignored | tool", b"a"),
+            (r"echo -e 'ab\c' ignored | tool", b"ab"),
+            (r"echo -e 'a' '\cb' | tool", b"a "),
+        ];
+        for (line, expected) in cases {
+            let case = parse_example(line, &["tool".into()], None, here, here).unwrap();
+            assert_eq!(case.stdin.as_deref(), Some(*expected), "{line}");
+        }
     }
 
     #[test]
