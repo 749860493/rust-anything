@@ -103,7 +103,7 @@ fn framework_pattern(lang: Lang) -> Option<&'static str> {
             r"\bNestFactory\.create(?:Microservice)?(?:<[^(]*>)?\(|(?:=>?|\breturn|\bdefault)\s*(?:await\s+)?[Ff]astify(?:<[^(]*>)?\(|\bHapi\.server\("
         }
         Lang::Go => {
-            r"\b(?:gin\.(?:Default|New)|echo\.New|fiber\.New|iris\.(?:Default|New)|grpc\.NewServer|chi\.New(?:Router|Mux)|mux\.NewRouter|rest\.MustNewServer|buffalo\.New)\("
+            r"\b(?:gin\.(?:Default|New)|echo\.New|fiber\.New|iris\.(?:Default|New)|grpc\.NewServer|chi\.New(?:Router|Mux)|mux\.NewRouter|rest\.MustNewServer|buffalo\.New|httprouter\.New)\("
         }
         Lang::Python => {
             r"\b(?:Starlette|Litestar|Quart|Sanic|falcon\.(?:asgi\.)?App|falcon\.API)\(|\bBottle\(\)|\bNinjaAPI\(|\bweb\.Application\("
@@ -2347,6 +2347,21 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
             let plan = whole_app(&dir, &report);
             std::fs::remove_dir_all(&dir).unwrap();
             assert_eq!(plan.shape, shape, "{text}: {:?}", plan.entry_points);
+        }
+    }
+
+    #[test]
+    fn an_httprouter_is_a_server() {
+        for (call, shape) in [
+            ("httprouter.New()", "server"),
+            ("httprouter.CleanPath(p)", "cli"),
+        ] {
+            let main = format!("package main\n\nfunc main() {{\n\tr := {call}\n\t_ = r\n}}\n");
+            let dir = repo(&[("main.go", &main)]);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Go).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{call}: {:?}", plan.entry_points);
         }
     }
 
