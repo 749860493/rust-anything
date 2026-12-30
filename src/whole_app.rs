@@ -114,7 +114,7 @@ fn framework_pattern(lang: Lang) -> Option<&'static str> {
         Lang::Java | Lang::Kotlin => {
             r"\b(?:Javalin\.create\(|Micronaut\.run\(|Quarkus\.(?:run\(\s*(?:\*?\w+\s*)?\)|waitForExit\()|Jooby\.runApp\(|\bextends Jooby\b|spark\.Spark\b|\bSpark\.(?:get|post|put|delete|port)\(|RatpackServer\.(?:start|of)\(|WebServer\.builder\(|Vertx\.vertx\(|Undertow\.builder\()"
         }
-        Lang::Php => r"Swoole\\Http\\Server|AppFactory::create",
+        Lang::Php => r"Swoole\\Http\\Server|\bAppFactory::create(?:FromContainer)?\(",
         _ => return None,
     })
 }
@@ -2632,6 +2632,11 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
                 "<?php\n$app = Slim\\Factory\\AppFactory::create();\n$app->run();\n",
                 "server",
             ),
+            (
+                "<?php\nuse Slim\\Factory\\AppFactory;\n$app = AppFactory::createFromContainer($c);\n",
+                "server",
+            ),
+            ("<?php\n$app = OrderAppFactory::create();\n", "library"),
             ("<?php\necho \"ok\";\n", "library"),
         ] {
             let dir = repo(&[("src/app.php", text)]);
