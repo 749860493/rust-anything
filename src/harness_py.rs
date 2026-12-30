@@ -1050,7 +1050,11 @@ def error_text(e):
     if isinstance(e, OSError):
         # HTTPError keeps its URL in filename even when args is empty.
         for key in ("filename", "filename2", "winerror"):
-            value = getattr(e, key, None)
+            try:
+                value = getattr(e, key, None)
+            except Exception:  # noqa: BLE001
+                # HTTPError can delegate a missing field to an absent response stream.
+                continue
             if value is not None:
                 fields[key] = enc(value)
     if extra or fields:
@@ -1917,6 +1921,14 @@ assert not m.same(a, b, False)
 assert not m.same(a, b, False, True)
 assert a["error"]["$error"]["args"] == []
 assert m.same(a, not_found("https://example.org/a"), False)
+class MissingCode(OSError):
+    @property
+    def winerror(self):
+        raise KeyError("file")
+partial = MissingCode()
+partial.filename = "input.txt"
+details = m.error_text(partial)["$error"]
+assert details["filename"] == "input.txt" and "winerror" not in details
 code_only = OSError("missing")
 code_only.winerror = 2
 assert m.error_text(code_only)["$error"]["winerror"] == 2

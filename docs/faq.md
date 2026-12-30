@@ -59,8 +59,9 @@ Python also checks separately recorded constructor arguments. For an `OSError`, 
 `filename`, `filename2` and `winerror`, even without `--messages`. For example, a port that
 raises `FileNotFoundError(2, "missing", "other.txt")` for a missing `input.txt` fails replay
 even though both exceptions have the same `args`. The fields also count when `args` is empty.
-For example, `urllib.error.HTTPError` stores the URL in `filename`. Re-record old cases that
-lack those fields.
+For example, `urllib.error.HTTPError` stores the URL in `filename`. If reading one of these
+fields raises an exception, the recorder skips that field and keeps the others. Re-record
+old cases that lack those fields.
 
 Python has one exception, in the scalar comparison only: a differing error whose
 message starts `TypeError: argument '` is accepted when the original raised any error (a prefix
