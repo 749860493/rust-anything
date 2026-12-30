@@ -222,7 +222,7 @@ pub fn scan(source: &str) -> FileFacts {
             add(&mut facts, Risk::IntegerSemantics, node);
             if node
                 .child_by_field_name("type")
-                .is_some_and(is_pointer_type_descriptor)
+                .is_some_and(|ty| is_pointer_type_descriptor(ty, source))
                 && node
                     .child_by_field_name("value")
                     .is_some_and(is_number_literal_expr)
@@ -250,26 +250,63 @@ pub fn scan(source: &str) -> FileFacts {
     facts
 }
 
-fn is_pointer_type_descriptor(ty: Node<'_>) -> bool {
-    let mut current = ty.child_by_field_name("declarator");
-    while let Some(node) = current {
-        match node.kind() {
-            "abstract_pointer_declarator" | "pointer_declarator" => return true,
-            "abstract_parenthesized_declarator" | "parenthesized_declarator" => {
-                current = named_children(node)
+fn is_typeof_name(node: Node<'_>, source: &str) -> bool {
+    matches!(
+        text(node, source),
+        "typeof" | "__typeof" | "__typeof__" | "typeof_unqual" | "__typeof_unqual__"
+    )
+}
+
+fn is_pointer_type_descriptor(ty: Node<'_>, source: &str) -> bool {
+    let Some(mut current) = ty.child_by_field_name("declarator") else {
+        return ty
+            .child_by_field_name("type")
+            .filter(|inner| {
+                inner.kind() == "macro_type_specifier"
+                    && inner
+                        .child_by_field_name("name")
+                        .is_some_and(|n| is_typeof_name(n, source))
+            })
+            .and_then(|inner| inner.child_by_field_name("type"))
+            .is_some_and(|inner_ty| is_pointer_type_descriptor(inner_ty, source));
+    };
+    if current.kind() == "abstract_function_declarator"
+        && current.child_by_field_name("declarator").is_none()
+        && ty
+            .child_by_field_name("type")
+            .is_some_and(|t| t.kind() == "type_identifier" && is_typeof_name(t, source))
+    {
+        let Some(params) = current.child_by_field_name("parameters") else {
+            return false;
+        };
+        let params: Vec<_> = named_children(params)
+            .into_iter()
+            .filter(|c| !syntax::is_comment(*c))
+            .collect();
+        return matches!(params.as_slice(), [param] if param.kind() == "parameter_declaration"
+            && is_pointer_type_descriptor(*param, source));
+    }
+    loop {
+        match current.kind() {
+            "abstract_pointer_declarator" => return true,
+            "abstract_parenthesized_declarator" => {
+                let Some(inner) = named_children(current)
                     .into_iter()
-                    .find(|c| !syntax::is_comment(*c));
+                    .find(|c| !syntax::is_comment(*c))
+                else {
+                    return false;
+                };
+                current = inner;
             }
-            "abstract_function_declarator"
-            | "function_declarator"
-            | "abstract_array_declarator"
-            | "array_declarator" => {
-                current = node.child_by_field_name("declarator");
+            "abstract_function_declarator" | "abstract_array_declarator" => {
+                let Some(inner) = current.child_by_field_name("declarator") else {
+                    return false;
+                };
+                current = inner;
             }
             _ => return false,
         }
     }
-    false
 }
 
 fn is_number_literal_expr(mut expr: Node<'_>) -> bool {
@@ -3654,6 +3691,9 @@ __attribute__((noinline)) int quoted(int x) { return x + ("visibility(\"hidden\"
         for src in [
             "void *f(void) { return (void *)0x40000000; }",
             "void *f(void) { return (void *)(0x40000000); }",
+            "void *f(void) { return (typeof(int *))0x1000; }",
+            "void *f(void) { return (__typeof__(int *))0x1000; }",
+            "void *f(void) { return (typeof(typeof(int *)))0x1000; }",
             "void f(void) { int (*fn)(int) = (int (*)(int))(0x1000); (void)fn; }",
             "void f(void) { int (*arr)[4] = (int (*)[4])(0x1000); (void)arr; }",
         ] {
