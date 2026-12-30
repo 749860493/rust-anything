@@ -106,7 +106,7 @@ fn framework_pattern(lang: Lang) -> Option<&'static str> {
             r"\b(?:gin\.(?:Default|New)|echo\.New|fiber\.New|iris\.(?:Default|New)|grpc\.NewServer|chi\.New(?:Router|Mux)|mux\.NewRouter|rest\.MustNewServer|buffalo\.New)\("
         }
         Lang::Python => {
-            r"\b(?:Starlette|Litestar|Quart|Sanic|falcon\.(?:asgi\.)?App)\(|\bBottle\(\)|\bNinjaAPI\(|\bweb\.Application\("
+            r"\b(?:Starlette|Litestar|Quart|Sanic|falcon\.(?:asgi\.)?App|falcon\.API)\(|\bBottle\(\)|\bNinjaAPI\(|\bweb\.Application\("
         }
         Lang::Ruby => r#"(?m)^require\s+["']sinatra["']|Grape::API"#,
         Lang::Java | Lang::Kotlin => {
@@ -2332,6 +2332,21 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
             let plan = whole_app(&dir, &report);
             std::fs::remove_dir_all(&dir).unwrap();
             assert_eq!(plan.shape, shape, "{scripts}: {:?}", plan.entry_points);
+        }
+    }
+
+    #[test]
+    fn a_falcon_api_is_a_server() {
+        for (text, shape) in [
+            ("import falcon\n\napi = falcon.API()\n", "server"),
+            ("import falcon\n\napp = falcon.App()\n", "server"),
+            ("def API():\n    return 1\n", "library"),
+        ] {
+            let dir = repo(&[("app.py", text)]);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Python).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{text}: {:?}", plan.entry_points);
         }
     }
 
