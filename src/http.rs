@@ -2045,6 +2045,8 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     }
     let mut method: Option<String> = None;
     let mut headers = BTreeMap::new();
+    let mut user_agent = None;
+    let mut referer = None;
     let mut removed: Vec<String> = Vec::new();
     let mut data: Vec<Vec<u8>> = Vec::new();
     let mut form_parts: Vec<FormPart> = Vec::new();
@@ -2149,7 +2151,7 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
             }
             "--get" => as_query = true,
             "-A" | "--user-agent" => {
-                headers.insert("User-Agent".to_string(), next()?);
+                user_agent = Some(next()?);
             }
             "-b" | "--cookie" => {
                 // Without a `=` the value names a cookie file, which is not a header to record.
@@ -2162,7 +2164,7 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
                 cookies.push(cookie);
             }
             "-e" | "--referer" => {
-                headers.insert("Referer".to_string(), next()?);
+                referer = Some(next()?);
             }
             "-u" | "--user" => login = Some(next()?),
             "-o" | "--output" | "-w" | "--write-out" | "-m" | "--max-time"
@@ -2183,6 +2185,19 @@ fn parse_curl(line: &str, repo: &Path, doc_dir: &Path) -> Option<Req> {
     }
     if !data.is_empty() && !form_parts.is_empty() {
         return None;
+    }
+    // A custom header (including a removal) takes precedence over curl's own
+    // header regardless of where -A or -e appeared in the command.
+    for (name, value) in [("User-Agent", user_agent), ("Referer", referer)] {
+        if let Some(value) = value
+            && !value.is_empty()
+            && !headers
+                .keys()
+                .chain(&removed)
+                .any(|k| k.eq_ignore_ascii_case(name))
+        {
+            headers.insert(name.to_string(), value);
+        }
     }
     if json {
         for name in ["Content-Type", "Accept"] {
@@ -5843,6 +5858,41 @@ binary = true
             headers("-H 'X-Empty;' -H 'X-A: 1'"),
             [pair("X-A", "1"), pair("X-Empty", "")]
         );
+    }
+
+    #[test]
+    fn curl_explicit_headers_override_user_agent_and_referer_options() {
+        let here = Path::new(".");
+        let headers = |args: &str| {
+            parse_curl(&format!("curl {args} http://localhost/x"), here, here)
+                .unwrap()
+                .headers
+        };
+        for (name, short, long) in [
+            ("User-Agent", "-A", "--user-agent"),
+            ("Referer", "-e", "--referer"),
+        ] {
+            let lower = name.to_ascii_lowercase();
+            assert_eq!(
+                headers(&format!("-H '{name}: custom' {short} other")),
+                BTreeMap::from([(name.to_string(), "custom".to_string())])
+            );
+            assert_eq!(
+                headers(&format!("{long} other --header '{lower}: custom'")),
+                BTreeMap::from([(lower.clone(), "custom".to_string())])
+            );
+            assert!(headers(&format!("{short} other -H '{lower}:'")).is_empty());
+            assert!(headers(&format!("-H'{name}:' {long} other")).is_empty());
+            assert!(headers(&format!("{short} first {long} ''")).is_empty());
+            assert_eq!(
+                headers(&format!("-H '{name};' {short} other")),
+                BTreeMap::from([(name.to_string(), String::new())])
+            );
+            assert_eq!(
+                headers(&format!("{short} first {long} last")),
+                BTreeMap::from([(name.to_string(), "last".to_string())])
+            );
+        }
     }
 
     #[test]

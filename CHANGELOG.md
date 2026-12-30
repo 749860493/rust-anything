@@ -24,6 +24,8 @@
 
 - `app replay` with `--normalize key-order` (or `json`) keeps large integer IDs distinct. A port returning `18446744073709551617` where the original returned `18446744073709551616` could pass because both rounded to the same float.
 
+- `app record` now honors a curl example's explicit `User-Agent` or `Referer` header even when `-A` or `-e` also sets it. A removed header could come back, or the server could receive two values.
+
 - HTTP cases from curl examples: `app record` now reads `--data-urlencode` with a non-UTF-8 file or an `@` in the field name before `=`. It used to skip these requests. An empty file contributes no bytes, and `-G` no longer adds a `?` for empty data.
 
 - Python: `diff` and `shadow` could accept a changed string in a dict such as `{"$float": "1.0"}` when float tolerance was enabled. These strings now have to match exactly.
