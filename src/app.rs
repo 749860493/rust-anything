@@ -642,8 +642,12 @@ impl Normalizers {
         // Only count markers revealed by JSON decoding. Pattern replacements
         // can insert markers themselves or leave text that is no longer JSON.
         let applied = self.apply(&text);
-        self.canonical(&applied).matches("[..]").count() > applied.matches("[..]").count()
+        reveals_wildcard(&applied, &self.canonical(&applied))
     }
+}
+
+fn reveals_wildcard(original: &str, sorted: &str) -> bool {
+    sorted.matches("[..]").count() > original.matches("[..]").count()
 }
 
 #[derive(Serialize)]
@@ -4686,7 +4690,14 @@ fn expected_text(norm: &Normalizers, text: &str, wild: bool, unordered: bool) ->
         && (text.starts_with("{\n") && text.ends_with("}\n")
             || text.starts_with("[\n") && text.ends_with("]\n"))
     {
-        text.to_owned()
+        // Older recordings kept the original key order and indentation.
+        // A quoted wildcard still parses. An unquoted one needs the saved
+        // layout, since the JSON Lines fallback can strip indentation.
+        // Older recorders also allowed escaped literal markers.
+        sorted_json(text.trim(), true)
+            .filter(|sorted| !reveals_wildcard(text, sorted))
+            .map(|sorted| sorted + "\n")
+            .unwrap_or_else(|| text.to_owned())
     } else {
         norm.canonical(&norm.apply(text))
     }
@@ -7569,6 +7580,24 @@ mod tests {
             None
         );
         assert!(compare(&norm, &recorded, br#"[{"n":3},{}]"#, false, false).is_some());
+    }
+
+    #[test]
+    fn key_order_replays_older_json_templates_in_the_original_key_order() {
+        let mut norm = norm_with_tolerance(None);
+        norm.key_order = true;
+        // Older recorders merged the printed lines, keeping the original
+        // indentation and key order when only a quoted value changed.
+        let template = b"{\n    \"z\": \"[..]\",\n    \"a\": 1\n}\n";
+        let replay = |s: &[u8]| compare(&norm, template, s, false, false);
+        assert_eq!(replay(br#"{"z":"cc","a":1}"#), None);
+        assert_eq!(replay(br#"{"a":1,"z":"cc"}"#), None);
+        assert!(replay(br#"{"a":2,"z":"cc"}"#).is_some());
+
+        // Sorting must not turn a second, escaped literal into another wildcard.
+        let template = b"{\n    \"z\": \"[..]\",\n    \"a\": \"\\u005b..\\u005d\"\n}\n";
+        let changed = br#"{"a":"changed","z":"cc"}"#;
+        assert!(compare(&norm, template, changed, false, false).is_some());
     }
 
     #[test]
