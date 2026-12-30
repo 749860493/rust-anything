@@ -203,7 +203,11 @@ sentinels match through `errors.Is`, including when the error is wrapped.
 The Go wrapper and shadow also export aliases of these errors. For example, if a package
 declares `var ErrLegacy = ErrOld` and `var ErrOld error = ErrNotFound`, all three names
 refer to the same error within each generated package. The declarations can appear in any
-order across the package's files.
+order across the package's files. A variable declared as `any` or an empty interface
+does not expose `Error()`, so the generator skips it.
+
+If a sentinel is named `Calls` or `Mismatches`, the shadow keeps that name for the
+error and appends underscores to the corresponding counter until its name is free.
 
 A struct with an unexported field or a `json:"-"` field is refused as well, and the reason names the
 field: the wrapper writes only the visible fields, so the port would never see its value.

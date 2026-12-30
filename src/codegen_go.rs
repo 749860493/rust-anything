@@ -3050,28 +3050,14 @@ func copyValue(dst, src reflect.Value) {
 /// `RUST_ANYTHING_MODE=old` runs the original only, `new` the port only.
 pub fn shadow(m: &Manifest, original: &str) -> String {
     let wrapper = crate::harness_go::wrapper_module(m);
-    let sentinels = crate::lang::go::sentinel_errors(&unit_sources(m));
+    let sources = unit_sources(m);
+    let sentinels = crate::lang::go::sentinel_errors(&sources);
     let remap_sentinels = !sentinels.is_empty() && m.exports.iter().any(|f| results(f).1);
     let extra_imports = if remap_sentinels {
         "\t\"errors\"\n\t\"fmt\"\n\t\"strings\"\n"
     } else {
         ""
     };
-    let mut out = format!(
-        "// Package {pkg} runs the Go original and the Rust port of `{unit}` side by side. Generated\n\
-         // by rust-anything: import it in place of {original}. RUST_ANYTHING_MODE=old|shadow|new.\n\
-         package {pkg}\n\n\
-         import (\n{extra_imports}\t\"log\"\n\t\"os\"\n\t\"reflect\"\n\t\"sync/atomic\"\n\n\
-         \torig \"{original}\"\n\tport \"{wrapper}\"\n)\n\n\
-         var mode = func() string {{\n\tif m := os.Getenv(\"RUST_ANYTHING_MODE\"); m != \"\" {{\n\t\treturn m\n\t}}\n\treturn \"shadow\"\n}}()\n\n\
-         // Calls and Mismatches count shadowed calls.\nvar Calls, Mismatches atomic.Int64\n\n\
-         {SHADOW_CONVERT_GO}\n{COPY_BACK_GO}\n\
-         func compare(name string, expected, actual []any) {{\n\tCalls.Add(1)\n\tif !reflect.DeepEqual(expected, actual) {{\n\
-         \t\tif Mismatches.Add(1) <= 10 {{\n\t\t\tlog.Printf(\"[rust-anything] mismatch in %s: expected %v, got %v\", name, expected, actual)\n\t\t}}\n\t}}\n}}\n",
-        pkg = package_name(m),
-        unit = m.unit,
-    );
-    let sources = unit_sources(m);
     let functions: Vec<String> = m.exports.iter().map(|export| export.name.clone()).collect();
     let mut shadow_types = used_types(m);
     shadow_types.extend(crate::lang::go::used_exported_aliases(&sources, &functions));
@@ -3105,6 +3091,33 @@ pub fn shadow(m: &Manifest, original: &str) -> String {
     );
     shadow_types.sort();
     shadow_types.dedup();
+    // Keep the original API when an exported error already owns a counter name.
+    let counter = |base: &str| {
+        let mut name = base.to_owned();
+        while sentinels.iter().any(|s| s.name == name)
+            || functions.contains(&name)
+            || shadow_types.contains(&name)
+        {
+            name.push('_');
+        }
+        name
+    };
+    let calls = counter("Calls");
+    let mismatches = counter("Mismatches");
+    let mut out = format!(
+        "// Package {pkg} runs the Go original and the Rust port of `{unit}` side by side. Generated\n\
+         // by rust-anything: import it in place of {original}. RUST_ANYTHING_MODE=old|shadow|new.\n\
+         package {pkg}\n\n\
+         import (\n{extra_imports}\t\"log\"\n\t\"os\"\n\t\"reflect\"\n\t\"sync/atomic\"\n\n\
+         \torig \"{original}\"\n\tport \"{wrapper}\"\n)\n\n\
+         var mode = func() string {{\n\tif m := os.Getenv(\"RUST_ANYTHING_MODE\"); m != \"\" {{\n\t\treturn m\n\t}}\n\treturn \"shadow\"\n}}()\n\n\
+         // {calls} and {mismatches} count shadowed calls.\nvar {calls}, {mismatches} atomic.Int64\n\n\
+         {SHADOW_CONVERT_GO}\n{COPY_BACK_GO}\n\
+         func compare(name string, expected, actual []any) {{\n\t{calls}.Add(1)\n\tif !reflect.DeepEqual(expected, actual) {{\n\
+         \t\tif {mismatches}.Add(1) <= 10 {{\n\t\t\tlog.Printf(\"[rust-anything] mismatch in %s: expected %v, got %v\", name, expected, actual)\n\t\t}}\n\t}}\n}}\n",
+        pkg = package_name(m),
+        unit = m.unit,
+    );
     for t in shadow_types {
         let _ = write!(
             out,
@@ -3947,6 +3960,9 @@ import "errors"
 import "fmt"
 
 var (
+	Calls       = ErrLegacy
+	Mismatches  = ErrLegacy
+	Holder      any = ErrLegacy
 	ErrLegacy   = ErrAlias
 	ErrAlias    error = ErrNotFound
 	ErrNotFound = errors.New("not found")
@@ -4082,6 +4098,8 @@ var RustAnythingStdout any
 var ErrNotFound = errors.New("not found")
 var ErrAlias = ErrNotFound
 var ErrLegacy = ErrAlias
+var Calls = ErrLegacy
+var Mismatches = ErrLegacy
 var ErrMissing = errors.New("not found")
 var ErrBadInput = errors.New("bad input")
 
@@ -4105,15 +4123,18 @@ import "errors"
 import "testing"
 
 func TestLookup(t *testing.T) {
-	if ErrLegacy != ErrNotFound {
+	if ErrLegacy != ErrNotFound || Calls != ErrLegacy || Mismatches != ErrLegacy {
 		t.Fatal("legacy alias lost its identity")
 	}
 	for id, mismatch := range []bool{false, true, true, true, false} {
-		before := Mismatches.Load()
+		before := Mismatches_.Load()
 		_, err := Lookup(id)
-		if !errors.Is(err, ErrNotFound) || (Mismatches.Load() != before) != mismatch {
+		if !errors.Is(err, ErrNotFound) || (Mismatches_.Load() != before) != mismatch {
 			t.Errorf("Lookup(%d) returned %v, expected mismatch=%v", id, err, mismatch)
 		}
+	}
+	if Calls_.Load() != 5 {
+		t.Fatalf("shadow counted %d calls", Calls_.Load())
 	}
 }
 "#,
