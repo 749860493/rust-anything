@@ -414,6 +414,7 @@ fn brief(crate_dir: &Path) -> Result<String> {
             Lang::Go => "errors by text (Go errors have no class)",
             Lang::Swift if m.no_messages => "errors by type and enum case",
             Lang::Swift => "errors by type and text",
+            Lang::C if m.no_messages => "errors by outcome only",
             Lang::C => "errors by text",
             _ => "errors by class only",
         }
@@ -952,6 +953,26 @@ pub fn first() { unimplemented!() }
             .find(|line| line.contains("pub fn shout()"))
             .unwrap();
         assert!(line.trim_start().starts_with("\"#"), "{line:?}");
+    }
+
+    #[test]
+    fn brief_says_c_errors_are_compared_by_outcome_when_text_is_off() {
+        let dir =
+            std::env::temp_dir().join(format!("ra-brief-c-no-messages-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(
+            dir.join("rust-anything.json"),
+            r#"{"schema":"rust-anything/bridge@1","root":".","unit":"add.c","language":"c","kind":"c-abi","crate_name":"add-rs","exports":[],"classes":[],"no_messages":true}"#,
+        )
+        .unwrap();
+        let text = brief(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            text.lines()
+                .any(|line| line == "compared: errors by outcome only"),
+            "{text}"
+        );
     }
 
     #[test]
