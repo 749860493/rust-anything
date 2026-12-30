@@ -78,9 +78,11 @@ Install Rust Anything (npm i -g rust-anything, or cargo install rust-anything) a
 - [Twelve projects other people ported to Rust](https://rustanything.ai/docs/real-world/by-others): what matched and what got faster, in the authors' own numbers
 - [Prettier rewritten in Rust](https://rustanything.ai/docs/real-world/prettier): a measured example with matching output, its speed and its limits
 - [validator.js in Rust](https://rustanything.ai/docs/real-world/validator-js) and [Python's humanize in Rust](https://rustanything.ai/docs/real-world/humanize): two finished ports you can use as crates, with the calls that check them
+- [Fuse.js in Rust](https://rustanything.ai/docs/real-world/fuse-js): a finished port for Node that keeps the Fuse.js API, with search times on 1,000 to 50,000 items
 - [Python to Rust](https://rustanything.ai/docs/migrate/python-to-rust): what to measure first, the steps, what breaks and when to stay on Python
 - [TypeScript to Rust](https://rustanything.ai/docs/migrate/typescript-to-rust): napi-rs, WebAssembly or a whole app, and why small functions often get slower
 - [Go to Rust](https://rustanything.ai/docs/migrate/go-to-rust): why function-by-function ports are usually slower, and what to do instead
+- [Java to Rust](https://rustanything.ai/docs/migrate/java-to-rust): memory, CPU time and start time of one Java service and four AI rewrites of it, and what breaks on the way
 - [What breaks when you port code to Rust](https://rustanything.ai/docs/migrate/what-breaks): 40 lines that give another answer in Rust than in Python, JavaScript, Ruby, PHP, Go, Java or C#, with the fix for each group
 - [Incremental Rust rewrite](https://rustanything.ai/docs/migrate/incremental-rewrite): replace a running CLI or server one command or route at a time
 - [Check that a CLI rewrite behaves the same](https://rustanything.ai/docs/migrate/cli-parity): output, exit codes, files and a CI setup
@@ -96,6 +98,8 @@ Install Rust Anything (npm i -g rust-anything, or cargo install rust-anything) a
 - [GoReplay](https://rustanything.ai/docs/compare/goreplay) copies live HTTP traffic to a test server. Rust Anything compares the answers.
 
 ## Blog
+
+New posts are in the [RSS feed](https://rustanything.ai/rss.xml).
 
 ${posts.map((post) => '- [' + post.title + '](https://rustanything.ai' + post.path + '), ' + post.date + ': ' + post.description).join('\n')}
 
