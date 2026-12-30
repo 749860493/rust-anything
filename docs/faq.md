@@ -58,7 +58,9 @@ by a Rust panic as well as by a returned error. So a different message fails the
 Python also checks separately recorded constructor arguments. For an `OSError`, this includes
 `filename`, `filename2` and `winerror`, even without `--messages`. For example, a port that
 raises `FileNotFoundError(2, "missing", "other.txt")` for a missing `input.txt` fails replay
-even though both exceptions have the same `args`. Re-record old cases that lack those fields.
+even though both exceptions have the same `args`. The fields also count when `args` is empty.
+For example, `urllib.error.HTTPError` stores the URL in `filename`. Re-record old cases that
+lack those fields.
 
 Python has one exception, in the scalar comparison only: a differing error whose
 message starts `TypeError: argument '` is accepted when the original raised any error (a prefix
