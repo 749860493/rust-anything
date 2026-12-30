@@ -1343,34 +1343,40 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
 }
 
 fn is_monkeypatch_target(node: Node, source: &str) -> bool {
-    let node = unwrap_parens(node);
-    match node.kind() {
-        "pattern_list" | "tuple_pattern" | "list_pattern" | "list_splat_pattern" | "list_splat" => {
-            named_children(node)
-                .into_iter()
-                .any(|c| is_monkeypatch_target(c, source))
-        }
-        "attribute" => {
-            let mut root = node;
-            while root.kind() == "attribute" {
-                let Some(obj) = root.child_by_field_name("object") else {
-                    return false;
-                };
-                root = unwrap_parens(obj);
+    let mut stack = vec![node];
+    'work: while let Some(curr) = stack.pop() {
+        let curr = unwrap_parens(curr);
+        match curr.kind() {
+            "pattern_list" | "tuple_pattern" | "list_pattern" | "list_splat_pattern"
+            | "list_splat" => {
+                stack.extend(named_children(curr));
             }
-            if root.kind() == "list_splat"
-                && let Some(inner) = named_expr(root)
-            {
-                root = unwrap_parens(inner);
+            "attribute" => {
+                let mut root = curr;
+                while root.kind() == "attribute" {
+                    let Some(obj) = root.child_by_field_name("object") else {
+                        continue 'work;
+                    };
+                    root = unwrap_parens(obj);
+                }
+                if root.kind() == "list_splat"
+                    && let Some(inner) = named_expr(root)
+                {
+                    root = unwrap_parens(inner);
+                }
+                if root.kind() == "identifier"
+                    && text(root, source)
+                        .chars()
+                        .next()
+                        .is_some_and(char::is_uppercase)
+                {
+                    return true;
+                }
             }
-            root.kind() == "identifier"
-                && text(root, source)
-                    .chars()
-                    .next()
-                    .is_some_and(char::is_uppercase)
+            _ => {}
         }
-        _ => false,
     }
+    false
 }
 
 /// Direct module bindings initialized with mutable containers.
@@ -12485,6 +12491,7 @@ def nested_shadow() -> str:
             "a, Foo.bar = 1, 2\n",
             "[a, Foo.bar] = [1, 2]\n",
             "(a, Foo.bar) = (1, 2)\n",
+            "[[(a, Foo.bar)]] = [[(1, 2)]]\n",
             "*Foo.bar, x = [1, 2]\n",
         ] {
             let facts = scan(src);
