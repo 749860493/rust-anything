@@ -138,7 +138,11 @@ rust-anything app replay . --build "target/release/mytool"
   between the two runs becomes a
   `[..]` wildcard (a line of another length, a `...` line), and `app record` fails when the original
   prints `[..]` or a `...` line itself in a field where its two runs also differ. `--normalize timestamps|uuids|key-order` (`json` is another name for `key-order`) or `--normalize name=regex` adds
-  normalizers, saved with the cases. A normalizer applies to the names of written files
+  normalizers, saved with the cases. With `key-order`, the recorder sorts JSON keys in both
+  runs before it marks changing values. For example, if only a numeric timestamp changes,
+  replay accepts a new timestamp and still checks the other fields. Record again if an older
+  case with a changing number fails against the original app.
+  A normalizer applies to the names of written files
   too: a file the app names by a time or an id (`run-20261128T101500Z.log`) is the same
   file in every run when a normalizer matches that part of its name. The `cargo test` that
   `app lift` writes compares written files by their exact names (trycmd), so it skips such

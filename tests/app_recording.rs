@@ -49,6 +49,40 @@ fn text(path: PathBuf) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
+#[test]
+fn key_order_does_not_turn_an_escaped_json_string_into_a_wildcard() {
+    if !common::have("node") {
+        return;
+    }
+    let repo = folder(
+        "escaped-wildcard",
+        &[
+            (
+                "emit.cjs",
+                r#"console.log('{"label":"\\u005b..\\u005d","n":' + Date.now() + '}')"#,
+            ),
+            ("inputs.jsonl", r#"{"name":"clock","args":["test"]}"#),
+        ],
+    );
+    let args = [
+        "app",
+        "record",
+        ".",
+        "--no-traps",
+        "--inputs",
+        "inputs.jsonl",
+    ];
+    let run = ["--normalize", "json", "--", "node", "emit.cjs"];
+    let out = cli(&repo, &[&args[..], &run[..]].concat());
+    std::fs::remove_dir_all(repo).unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("would read that text as a wildcard"),
+        "{}{err}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
 const NOTE: &str = r#"import os, sys, time
 now = int(time.time()) + int(os.environ.get("CLOCK_AHEAD", "0"))
 with open("notes.txt", "w") as f:

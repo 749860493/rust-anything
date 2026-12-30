@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `app record --normalize key-order` now marks changing JSON values in the same layout that `app replay` compares. A changing number could make the original app fail its own recording.
+
 - Go: `bridge` names the exported methods, declared on an exported type name, that stay in Go, and explains how to expose them through top-level functions.
 
 - On Windows, `js-compat` now reads fixed offsets such as `TZ=GMT+05:30` as Node does. Local dates and times used to come out in UTC.

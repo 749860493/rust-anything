@@ -2820,7 +2820,7 @@ pub(crate) fn record(
             fx = Some(settled_fx);
             fx_noise = noise;
         }
-        let wild = |bytes: &[u8]| app::has_wildcard_text(&String::from_utf8_lossy(bytes));
+        let wild = |bytes: &[u8]| norm.has_literal_wildcard(bytes);
         let varied =
             |noise: Option<app::NoiseKind>| noise.is_some_and(|k| k != app::NoiseKind::Order);
         if varied(body_noise) && (wild(&a.body) || wild(&b.body)) {

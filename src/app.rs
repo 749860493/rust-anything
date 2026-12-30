@@ -627,6 +627,13 @@ impl Normalizers {
             text.to_string()
         }
     }
+
+    pub(crate) fn has_literal_wildcard(&self, bytes: &[u8]) -> bool {
+        let text = String::from_utf8_lossy(bytes);
+        // Sorting JSON can decode a literal "\u005b..\u005d" into wildcard syntax.
+        has_wildcard_text(&text)
+            || (self.key_order && text.contains("\\u") && has_wildcard_text(&self.canonical(&text)))
+    }
 }
 
 #[derive(Serialize)]
@@ -2705,11 +2712,20 @@ pub(crate) fn settle_text(
     match (std::str::from_utf8(a), std::str::from_utf8(b)) {
         (Ok(a), Ok(b)) => {
             let (a, b) = (norm.apply(a), norm.apply(b));
-            if a == b || (norm.key_order && norm.canonical(&a) == norm.canonical(&b)) {
+            if a == b {
+                return (a.into_bytes(), None, false);
+            }
+            // A wildcard in place of a number is no longer valid JSON. Merge in
+            // replay's layout while both runs can still be parsed and sorted.
+            let sorted = norm
+                .key_order
+                .then(|| (norm.canonical(&a), norm.canonical(&b)));
+            if sorted.as_ref().is_some_and(|(x, y)| x == y) {
                 (a.into_bytes(), None, false)
             } else if same_lines_any_order(&a, &b) {
                 (a.into_bytes(), Some(NoiseKind::Order), false)
             } else {
+                let (a, b) = sorted.unwrap_or((a, b));
                 let merged = merge_noise(&a, &b);
                 let kind = if merged.split('\n').any(|l| l == "...") {
                     NoiseKind::Lines
@@ -3740,7 +3756,7 @@ fn record_locked(opts: &RecordOptions, repo: &Path) -> Result<RecordOutcome> {
         }
         let rec = settle(&norm, case, &one, &two);
         literal.extend(
-            literal_wildcards(case, &one, &two, &rec)
+            literal_wildcards(&norm, case, &one, &two, &rec)
                 .into_iter()
                 .map(|field| format!("{name} ({field})")),
         );
@@ -3894,8 +3910,14 @@ fn record_locked(opts: &RecordOptions, repo: &Path) -> Result<RecordOutcome> {
 
 /// Fields of a case where the original printed wildcard syntax itself and its two runs also
 /// differ, so the recording could not tell the original's text from its own wildcards.
-fn literal_wildcards(case: &Case, one: &Run, two: &Run, rec: &Recorded) -> Vec<String> {
-    let text = |bytes: &[u8]| has_wildcard_text(&String::from_utf8_lossy(bytes));
+fn literal_wildcards(
+    norm: &Normalizers,
+    case: &Case,
+    one: &Run,
+    two: &Run,
+    rec: &Recorded,
+) -> Vec<String> {
+    let text = |bytes: &[u8]| norm.has_literal_wildcard(bytes);
     let (w1, w2) = (one.written(case), two.written(case));
     rec.noise
         .iter()
@@ -4600,8 +4622,19 @@ pub(crate) fn compare_with(
 ) -> Option<String> {
     if !binary && let (Ok(e), Ok(a)) = (std::str::from_utf8(expected), std::str::from_utf8(actual))
     {
-        let e = norm.canonical(&norm.apply(e));
         let a = norm.canonical(&norm.apply(a));
+        let e = norm.apply(e);
+        // A noisy JSON template already has the sorted layout. Parsing it as
+        // JSON Lines can strip indentation from a nested empty array or object.
+        if norm.key_order
+            && wild
+            && !unordered
+            && has_wildcard_text(&e)
+            && text_matches(&e, &a, norm.float_tolerance)
+        {
+            return None;
+        }
+        let e = norm.canonical(&e);
         let (e, a) = if wild {
             (e, a)
         } else {
@@ -7437,6 +7470,33 @@ mod tests {
         assert_eq!(merge_line("k2Pq_x9Lm4", "Zt7w_bR3nV"), "[..]");
         let merged = merge_noise("x 1\n", "x 2\n");
         assert!(text_matches_exact(&merged, "x 3\n"));
+    }
+
+    #[test]
+    fn key_order_records_noise_in_the_form_replay_compares() {
+        let mut norm = norm_with_tolerance(None);
+        norm.key_order = true;
+        let first = br#"{"id":1,"nonce":101}"#;
+        for second in [r#"{"id":1,"nonce":102}"#, r#"{ "nonce": 102, "id": 1 }"#] {
+            let (recorded, noise, binary) = settle_text(&norm, first, second.as_bytes());
+            assert_eq!(noise, Some(NoiseKind::Values));
+            let replay = |actual: &[u8]| compare(&norm, &recorded, actual, binary, false);
+            assert_eq!(replay(first), None);
+            assert_eq!(replay(br#"{"nonce":103,"id":1}"#), None);
+            assert!(replay(br#"{"nonce":103,"id":2}"#).is_some());
+        }
+        let reordered = br#"{"nonce":101,"id":1}"#;
+        assert_eq!(
+            settle_text(&norm, first, reordered),
+            (first.to_vec(), None, false)
+        );
+
+        let (recorded, _, _) = settle_text(&norm, br#"[{"n":1},[]]"#, br#"[{"n":2},[]]"#);
+        assert_eq!(
+            compare(&norm, &recorded, br#"[{"n":3},[]]"#, false, false),
+            None
+        );
+        assert!(compare(&norm, &recorded, br#"[{"n":3},{}]"#, false, false).is_some());
     }
 
     #[test]
