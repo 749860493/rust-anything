@@ -25,6 +25,8 @@ rust-anything setup
 
 Claude Code can also install it as a plugin. Use the plugin or `setup`, not both. [Claude Code skill for porting code to Rust](/docs/agents/claude-code) has the install lines and a test with and without it.
 
+Codex has a plugin too, and it needs the name of the skill in your request. [Codex skill for porting code to Rust](/docs/agents/codex) has the install lines, the questions Codex asks and the setting for runs without you.
+
 **Community integrations** (not maintained by Rust Anything): [dsh-rust-anything](https://github.com/lonyness/dsh-rust-anything) by [@lonyness](https://github.com/lonyness) runs Rust Anything inside DeepSeek Harness. It ships its own pinned copy of the engine (currently 3.3.0).
 
 Before changing a file that exists, `setup` saves a copy beside it (`<file>.rust-anything.bak`). `setup --remove` takes out only rust-anything's entries; the copies it saved stay until you delete them.

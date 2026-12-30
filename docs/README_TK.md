@@ -57,6 +57,8 @@ rust-anything analyze .
 
 **Claude Code plugin:** `claude plugin install rust-anything --marketplace erkamyaman/rust-anything`
 
+**Codex plugin:** [rustanything.ai/docs/agents/codex](https://rustanything.ai/docs/agents/codex)
+
 `doctor` gurallaryňyzy barlaýar. Eger ol diňe agent sazlamasynyň ýoklugyny habar berse, `analyze` buýrugyny barybir işledip we aşakdaky mysaly synap bilersiňiz. `analyze` [dalaşgärleri işleýiş wagtyndaky baglylyk boýunça tertipleşdirýär](how-it-works.md#reading-a-recommendation) we model ulanman ýa-da kodyňyzy üýtgetmän töwekgelçilikleri bellik edýär.
 
 [npm, Homebrew, Scoop, Debian we Nix](install.md) · [Kod ýazýan agentiňizi birikdiriň](install.md#agents) · [Resminamalar](https://rustanything.ai/) · [Agent üçin gollanma](https://rustanything.ai/llms.txt)

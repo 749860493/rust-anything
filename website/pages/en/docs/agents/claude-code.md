@@ -22,7 +22,7 @@ Port src/search.ts to Rust. Show me the plan first.
 
 The skill loads by itself when you ask for a port, a rewrite or a migration. To call it by name, type `/rust-anything:rust-anything`.
 
-## Does it help? The same job, with and without it
+## Does it help? The same job, with and without it {#does-it-help}
 
 We asked Claude Code to port the command of npm's [semver](https://github.com/npm/node-semver) to Rust, about 2,500 lines of JavaScript, with nobody there to answer questions. Then we ran each port and the original on 4,000 command lines that Claude had never seen. Every port matched. **Claude can port a small program by itself.**
 
@@ -98,7 +98,7 @@ Yes, piece by piece. A small Rust program stands in front of the original, serve
 
 ### Does it work with Codex and Cursor?
 
-Yes. `rust-anything setup` adds the same skill and tools to Codex, Cursor, Gemini CLI, OpenCode and AtomCode. See [Set up your agent](/docs/introduction/agents).
+Yes. `rust-anything setup` adds the same skill and tools to Codex, Cursor, Gemini CLI, OpenCode and AtomCode. See [Set up your agent](/docs/introduction/agents). Codex has [its own page](/docs/agents/codex).
 
 ### Do I need the plugin?
 

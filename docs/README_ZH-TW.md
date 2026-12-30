@@ -57,6 +57,8 @@ rust-anything analyze .
 
 **Claude Code plugin:** `claude plugin install rust-anything --marketplace erkamyaman/rust-anything`
 
+**Codex plugin:** [rustanything.ai/docs/agents/codex](https://rustanything.ai/docs/agents/codex)
+
 `doctor` 會檢查你的工具。如果它只回報缺少代理設定，你仍然可以執行 `analyze`，並試試下面的範例。`analyze` [依執行時相依關係排列候選項目](how-it-works.md#reading-a-recommendation)並標出風險，不用模型，也不會改動你的程式碼。
 
 [npm、Homebrew、Scoop、Debian 和 Nix](install.md) · [連接你的程式設計代理](install.md#agents) · [文件](https://rustanything.ai/) · [代理參考資料](https://rustanything.ai/llms.txt)

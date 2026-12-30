@@ -57,6 +57,8 @@ rust-anything analyze .
 
 **Claude Code plugin:** `claude plugin install rust-anything --marketplace erkamyaman/rust-anything`
 
+**Codex plugin:** [rustanything.ai/docs/agents/codex](https://rustanything.ai/docs/agents/codex)
+
 `doctor` உங்க tools-ஐ check பண்ணும். Agent setup மட்டும் missing-னு சொன்னா, அப்பவும் `analyze` run பண்ணி கீழே இருக்கற example-ஐ try பண்ணலாம். `analyze` [candidates-ஐ runtime dependency படி வரிசைப்படுத்தும்](how-it-works.md#reading-a-recommendation), model-ஐ use பண்ணாமலும் உங்க code-ஐ மாத்தாமலும் risks-ஐ flag பண்ணும்.
 
 [npm, Homebrew, Scoop, Debian மற்றும் Nix](install.md) · [உங்க coding agent-ஐ connect பண்ணுங்க](install.md#agents) · [Documentation](https://rustanything.ai/) · [Agent reference](https://rustanything.ai/llms.txt)

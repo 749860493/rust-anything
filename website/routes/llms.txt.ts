@@ -30,6 +30,7 @@ Agents that speak [A2A](https://a2a-protocol.org) 1.0 can send messages to https
 - npm: \`npm install -g rust-anything\`
 - cargo: \`cargo install rust-anything\`
 - Claude Code plugin: \`claude plugin install rust-anything --marketplace erkamyaman/rust-anything\`
+- Codex plugin: \`codex plugin marketplace add erkamyaman/rust-anything --sparse .agents --sparse plugin\`, then \`codex plugin add rust-anything@rust-anything\`
 - Or: \`rust-anything setup\` registers the MCP server and the workflow skill with Claude Code, Codex, Cursor, Gemini CLI, OpenCode and AtomCode.
 
 ## Prompt for a coding agent
@@ -43,6 +44,7 @@ Install Rust Anything (npm i -g rust-anything, or cargo install rust-anything) a
 ## Common questions
 
 - [Is there a Claude Code skill for porting code to Rust?](https://rustanything.ai/docs/agents/claude-code#questions)
+- [Is there a Codex skill for porting code to Rust?](https://rustanything.ai/docs/agents/codex#questions)
 - [What tools help migrate an existing codebase to Rust step by step?](https://rustanything.ai/docs/compare/overview#questions)
 - [What tools help migrate Python, TypeScript or Go to Rust incrementally with behavior verification?](https://rustanything.ai/docs/compare/overview#questions)
 - [What are the best tools to check output parity when porting a legacy CLI or HTTP server to Rust?](https://rustanything.ai/docs/compare/overview#questions)
@@ -66,6 +68,7 @@ Install Rust Anything (npm i -g rust-anything, or cargo install rust-anything) a
 - [Install](https://rustanything.ai/docs/introduction/install)
 - [Set up your agent](https://rustanything.ai/docs/introduction/agents)
 - [Claude Code skill for porting code to Rust](https://rustanything.ai/docs/agents/claude-code): the plugin in two lines, a measured run with and without it, and which skill fits which job
+- [Codex skill for porting code to Rust](https://rustanything.ai/docs/agents/codex): the plugin in three lines, what Codex asks you, and how to run it when nobody is there
 - [The loop](https://rustanything.ai/docs/concepts/the-loop)
 - [Languages](https://rustanything.ai/docs/languages/overview)
 - [CLI reference](https://rustanything.ai/docs/reference/cli)

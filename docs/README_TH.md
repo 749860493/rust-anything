@@ -57,6 +57,8 @@ rust-anything analyze .
 
 **Claude Code plugin:** `claude plugin install rust-anything --marketplace erkamyaman/rust-anything`
 
+**Codex plugin:** [rustanything.ai/docs/agents/codex](https://rustanything.ai/docs/agents/codex)
+
 `doctor` ตรวจเครื่องมือของคุณ ถ้ามันรายงานแค่ว่ายังไม่ได้ตั้งค่าเอเจนต์ คุณก็ยังรัน `analyze` และลองตัวอย่างด้านล่างได้ `analyze` [เรียงลำดับตัวเลือกตาม dependency ขณะรันไทม์](how-it-works.md#reading-a-recommendation) และชี้ความเสี่ยงโดยไม่ใช้โมเดลและไม่แก้โค้ดของคุณ
 
 [npm, Homebrew, Scoop, Debian และ Nix](install.md) · [เชื่อมต่อเอเจนต์เขียนโค้ดของคุณ](install.md#agents) · [เอกสาร](https://rustanything.ai/) · [ข้อมูลอ้างอิงสำหรับเอเจนต์](https://rustanything.ai/llms.txt)

@@ -57,6 +57,8 @@ rust-anything analyze .
 
 **Claude Code plugin:** `claude plugin install rust-anything --marketplace erkamyaman/rust-anything`
 
+**Codex plugin:** [rustanything.ai/docs/agents/codex](https://rustanything.ai/docs/agents/codex)
+
 `doctor` kiểm tra các công cụ của bạn. Nếu nó chỉ báo thiếu phần thiết lập agent, bạn vẫn có thể chạy `analyze` và thử ví dụ bên dưới. `analyze` [sắp xếp các ứng viên theo phụ thuộc lúc chạy](how-it-works.md#reading-a-recommendation) và đánh dấu rủi ro mà không dùng model hay thay đổi code của bạn.
 
 [npm, Homebrew, Scoop, Debian và Nix](install.md) · [Kết nối coding agent của bạn](install.md#agents) · [Tài liệu](https://rustanything.ai/) · [Tài liệu tham khảo cho agent](https://rustanything.ai/llms.txt)

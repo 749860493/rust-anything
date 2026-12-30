@@ -142,9 +142,14 @@ claude plugin marketplace add erkamyaman/rust-anything
 claude plugin install rust-anything@rust-anything
 ```
 
-The same MCP server and skill ship as a Codex plugin from `.agents/plugins/marketplace.json`
-(`codex plugin marketplace add erkamyaman/rust-anything`, then
-`codex plugin add rust-anything@rust-anything`).
+The same MCP server and skill ship as a Codex plugin from `.agents/plugins/marketplace.json`:
+
+```sh
+codex plugin marketplace add erkamyaman/rust-anything --sparse .agents --sparse plugin
+codex plugin add rust-anything@rust-anything
+```
+
+`--sparse` loads the plugin alone. Without it Codex clones the whole repository with its history.
 
 ### The skill alone
 

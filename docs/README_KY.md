@@ -57,6 +57,8 @@ rust-anything analyze .
 
 **Claude Code plugin:** `claude plugin install rust-anything --marketplace erkamyaman/rust-anything`
 
+**Codex plugin:** [rustanything.ai/docs/agents/codex](https://rustanything.ai/docs/agents/codex)
+
 `doctor` куралдарыңызды текшерет. Эгер ал агент жөндөөсү гана жок экенин билдирсе, `analyze` буйругун баары бир иштетип, төмөнкү мисалды сынап көрө аласыз. `analyze` [талапкерлерди иштөө убагындагы көз карандылык боюнча иреттейт](how-it-works.md#reading-a-recommendation) жана модель колдонбостон, кодуңузду өзгөртпөстөн тобокелдиктерди белгилейт.
 
 [npm, Homebrew, Scoop, Debian жана Nix](install.md) · [Коддоо агентиңизди туташтырыңыз](install.md#agents) · [Документация](https://rustanything.ai/) · [Агенттер үчүн маалымдама](https://rustanything.ai/llms.txt)

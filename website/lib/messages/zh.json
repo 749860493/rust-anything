@@ -84,6 +84,7 @@
       "/docs/introduction/install": "安装",
       "/docs/introduction/agents": "配置你的智能体",
       "/docs/agents/claude-code": "Claude Code",
+      "/docs/agents/codex": "Codex",
       "/docs/introduction/doctor": "环境诊断",
       "/docs/concepts/the-loop": "核心闭环",
       "/docs/concepts/analyze": "性能分析与规划",

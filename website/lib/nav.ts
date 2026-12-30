@@ -21,6 +21,7 @@ export const docsNav: NavGroup[] = [
       { title: 'Install', path: '/docs/introduction/install' },
       { title: 'Set up your agent', path: '/docs/introduction/agents' },
       { title: 'Claude Code', path: '/docs/agents/claude-code' },
+      { title: 'Codex', path: '/docs/agents/codex' },
       { title: 'Doctor', path: '/docs/introduction/doctor' },
     ],
   },

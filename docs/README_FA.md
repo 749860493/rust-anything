@@ -59,6 +59,8 @@ rust-anything analyze .
 
 **Claude Code plugin:** `claude plugin install rust-anything --marketplace erkamyaman/rust-anything`
 
+**Codex plugin:** [rustanything.ai/docs/agents/codex](https://rustanything.ai/docs/agents/codex)
+
 `doctor` ابزارهای شما را بررسی می‌کند. اگر فقط کمبود تنظیم ایجنت را گزارش کند، باز هم می‌توانید `analyze` را اجرا کنید و مثال پایین را امتحان کنید. `analyze` [نامزدها را بر اساس وابستگی در زمان اجرا مرتب می‌کند](how-it-works.md#reading-a-recommendation) و بدون استفاده از مدل یا تغییر کد شما، ریسک‌ها را علامت می‌زند.
 
 [npm، Homebrew، Scoop، Debian و Nix](install.md) · [اتصال ایجنت کدنویسی](install.md#agents) · [مستندات](https://rustanything.ai/) · [مرجع برای ایجنت‌ها](https://rustanything.ai/llms.txt)

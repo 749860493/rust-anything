@@ -57,6 +57,8 @@ rust-anything analyze .
 
 **Claude Code plugin:** `claude plugin install rust-anything --marketplace erkamyaman/rust-anything`
 
+**Codex plugin:** [rustanything.ai/docs/agents/codex](https://rustanything.ai/docs/agents/codex)
+
 `doctor` memeriksa tool Anda. Jika ia hanya melaporkan setup agent yang belum ada, Anda tetap bisa menjalankan `analyze` dan mencoba contoh di bawah. `analyze` [mengurutkan kandidat berdasarkan dependensi runtime](how-it-works.md#reading-a-recommendation) dan menandai risiko tanpa memakai model atau mengubah kode Anda.
 
 [npm, Homebrew, Scoop, Debian, dan Nix](install.md) · [Hubungkan coding agent Anda](install.md#agents) · [Dokumentasi](https://rustanything.ai/) · [Referensi untuk agent](https://rustanything.ai/llms.txt)

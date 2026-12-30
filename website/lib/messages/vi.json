@@ -84,6 +84,7 @@
       "/docs/introduction/install": "Cài đặt",
       "/docs/introduction/agents": "Thiết lập agent",
       "/docs/agents/claude-code": "Claude Code",
+      "/docs/agents/codex": "Codex",
       "/docs/introduction/doctor": "Doctor",
       "/docs/concepts/the-loop": "Vòng lặp",
       "/docs/concepts/analyze": "Profile và phân tích",
