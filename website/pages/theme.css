@@ -343,6 +343,13 @@
   white-space: nowrap;
 }
 @media (max-width: 640px) {
+  .void-md.post td:first-child code {
+    white-space: normal;
+    overflow-wrap: normal;
+    word-break: normal;
+  }
+}
+@media (max-width: 640px) {
   .void-md:has(#rounding-and-division) td > code:only-child {
     display: inline-block;
     width: max-content;
