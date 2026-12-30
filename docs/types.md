@@ -160,6 +160,43 @@ With `--float-tolerance`, `diff` and `shadow` still distinguish the Python dicts
 `{"$float": "1.0"}` and `{"$float": "1.00"}`. Their values are strings. A float under
 the same key, as in `{"$float": 1.0}`, gets the usual tolerance.
 
+### Dataclass and pydantic results
+
+What a port returns reaches Python as plain data, never as an instance of a class. So `bridge`
+keeps a function in Python when its return hint names a class of the same file, and when the class
+comes from another file, `diff` reports a mismatch at `$object`. Put a small module next to the
+originals that returns their results as plain data, and bridge that module as the unit:
+
+```python
+# app/services/_units.py
+from dataclasses import asdict
+
+from app.services.plan import compute_plan
+
+
+def plan_data(size: int) -> dict:
+    return asdict(compute_plan(size))
+```
+
+For a pydantic model, return `compute_plan(size).model_dump()`. The function your app calls then
+rebuilds its object from that data:
+
+```python
+# app/services/plan.py, where compute_plan holds the original code
+def build_plan(size: int) -> Plan:
+    from app.services._units import plan_data
+
+    return Plan(**plan_data(size))
+```
+
+`enable` switches `plan_data`, so `build_plan` gets its data from the port, and from `compute_plan`
+again after `disable`. The import is inside the function because the two modules import each other.
+`Plan(**data)` is enough for a flat dataclass: build nested ones from their own dicts, and use
+`Plan.model_validate(data)` for a pydantic model.
+
+`gate`'s `size` compares the port with the files the recorded cases ran, here `plan.py` with the
+small module, not with the few lines of the small module alone.
+
 ## Go
 
 | Source type | Port type | Notes |

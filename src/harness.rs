@@ -1488,12 +1488,19 @@ pub fn record_exploring(
     } else {
         crate::recording::node_coverage(&coverage_dir, &manifest)?
     };
-    let ran = if manifest.language == crate::lang::Lang::Ts {
-        crate::recording::node_ran(&coverage_dir, &manifest)?
+    let (ran, loaded) = match manifest.language {
+        crate::lang::Lang::Ts => (
+            crate::recording::node_ran(&coverage_dir, &manifest)?,
+            Vec::new(),
+        ),
+        crate::lang::Lang::Python => crate::recording::python_modules(&coverage_dir, &manifest),
+        _ => Default::default(),
+    };
+    let unwalked = if manifest.language == crate::lang::Lang::Ts {
+        crate::recording::unwalked(&manifest, &ran)
     } else {
         Vec::new()
     };
-    let unwalked = crate::recording::unwalked(&manifest, &ran);
     if !unwalked.is_empty() {
         eprintln!(
             "warning: the recorded cases ran {} that the import walk does not reach from {} ({}): \
@@ -1510,7 +1517,8 @@ pub fn record_exploring(
             if unwalked.len() == 1 { "it" } else { "them" }
         );
     }
-    let fingerprint = fingerprint.map(|f| crate::recording::with_ran(&manifest, f, &ran));
+    let original = if loaded.is_empty() { &ran } else { &loaded };
+    let fingerprint = fingerprint.map(|f| crate::recording::with_ran(&manifest, f, original));
     if let Some(fingerprint) = &fingerprint {
         let mut counts = serde_json::json!({
             "generated": generated,
@@ -1519,9 +1527,13 @@ pub fn record_exploring(
             "explored": explored,
             "sources": true,
         });
-        if !ran.is_empty() {
-            counts[crate::recording::RAN] =
-                serde_json::json!(crate::recording::ran_keys(&manifest, &ran));
+        for (key, files) in [
+            (crate::recording::RAN, &ran),
+            (crate::recording::LOADED, &loaded),
+        ] {
+            if !files.is_empty() {
+                counts[key] = serde_json::json!(crate::recording::ran_keys(&manifest, files));
+            }
         }
         if let Some(reach) = &reach {
             counts["reach"] = serde_json::json!(reach);

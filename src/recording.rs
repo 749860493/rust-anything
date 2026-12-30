@@ -68,9 +68,11 @@ pub fn fingerprint(m: &Manifest) -> Option<(String, usize)> {
 }
 
 /// Key in `recorded-from.json`: the original's files the recorded cases ran, by their path from
-/// the repository root, from V8 coverage (TS/JS). The fingerprint covers them with the files the
-/// import walk finds, and `gate`'s `size` counts them.
+/// the repository root, from V8 coverage (TS/JS) or the recorder (Python). The fingerprint covers
+/// them with the files the import walk finds, and `gate`'s `size` counts them.
 pub(crate) const RAN: &str = "ran";
+
+pub(crate) const LOADED: &str = "loaded";
 
 /// What `record` keeps of the original's unit: the FNV-1a `fingerprint`, which recordings have
 /// always carried, and the SHA-256 of each file, so a stale recording names the files that
@@ -125,21 +127,31 @@ pub(crate) fn original_digests(
     dir: &Path,
     m: &Manifest,
 ) -> Option<std::collections::BTreeMap<String, String>> {
-    let ran = ran_files(dir, m).unwrap_or_default();
-    snapshot_with(m, &ran).map(|s| s.digests)
+    saved_snapshot(m, &saved_from(dir).unwrap_or_default()).map(|s| s.digests)
+}
+
+pub(crate) fn ran_digests(
+    dir: &Path,
+    m: &Manifest,
+) -> Option<std::collections::BTreeMap<String, String>> {
+    let saved = saved_from(dir).unwrap_or_default();
+    snapshot_with(m, &local_files(&saved[RAN], m)).map(|s| s.digests)
 }
 
 /// The unit as it is now, over the files `saved` (a parsed `recorded-from.json`) says the
 /// recording ran too.
 fn saved_snapshot(m: &Manifest, saved: &Value) -> Option<Snapshot> {
-    snapshot_with(m, &ran_in(saved, m))
+    let mut files = local_files(&saved[RAN], m);
+    files.extend(local_files(&saved[LOADED], m));
+    files.sort();
+    files.dedup();
+    snapshot_with(m, &files)
 }
 
-/// The files `saved` lists under [`RAN`] that still exist, by their real paths.
-fn ran_in(saved: &Value, m: &Manifest) -> Vec<std::path::PathBuf> {
+/// The files of `list` that still exist, by their real paths.
+fn local_files(list: &Value, m: &Manifest) -> Vec<std::path::PathBuf> {
     let root = m.root.canonical().unwrap_or_else(|_| m.root.clone());
-    saved[RAN]
-        .as_array()
+    list.as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
@@ -148,12 +160,58 @@ fn ran_in(saved: &Value, m: &Manifest) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
-/// The original's files the recorded cases ran, as `record` saved them from V8 coverage; `None`
-/// for a recording that saved none (another language, or made before they were saved).
+/// The original's files the recorded cases ran, as `record` saved them; `None` for a recording
+/// that saved none (another language, or made before they were saved).
 pub fn ran_files(crate_dir: &Path, m: &Manifest) -> Option<Vec<std::path::PathBuf>> {
     let saved = saved_from(crate_dir)?;
     saved[RAN].as_array()?;
-    Some(ran_in(&saved, m))
+    Some(local_files(&saved[RAN], m))
+}
+
+pub(crate) fn loaded_files(saved: &Value, m: &Manifest) -> Vec<std::path::PathBuf> {
+    local_files(&saved[LOADED], m)
+}
+
+pub(crate) fn python_modules(
+    dir: &Path,
+    m: &Manifest,
+) -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
+    use std::collections::{BTreeSet, HashSet};
+    let (mut ran, mut loaded) = (BTreeSet::new(), BTreeSet::new());
+    for report in python_reports(dir, "modules-") {
+        ran.extend(local_files(&report[RAN], m));
+        loaded.extend(local_files(&report[LOADED], m));
+    }
+    loaded.extend(ran.iter().cloned());
+    let root = m.root.canonical().unwrap_or_else(|_| m.root.clone());
+    let wanted: HashSet<_> = loaded
+        .iter()
+        .flat_map(|file| file.ancestors().map(Path::to_path_buf))
+        .collect();
+    let not_ignored: HashSet<_> = crate::walk::filtered(&root, move |e| wanted.contains(e.path()))
+        .hidden(false)
+        .build()
+        .flatten()
+        .map(|e| e.into_path())
+        .collect();
+    let kept = |files: BTreeSet<std::path::PathBuf>| {
+        files
+            .into_iter()
+            .filter(|file| not_ignored.contains(file))
+            .collect()
+    };
+    (kept(ran), kept(loaded))
+}
+
+fn python_reports(dir: &Path, name: &str) -> Vec<Value> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(name))
+        .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+        .filter_map(|text| serde_json::from_str(&text).ok())
+        .collect()
 }
 
 /// The files of the original that V8 coverage in `dir` (`NODE_V8_COVERAGE`) shows code ran in:
@@ -1697,16 +1755,7 @@ pub fn python_coverage(dir: &Path, m: &Manifest) -> Option<Value> {
     use std::collections::{BTreeMap, BTreeSet};
     let root = m.root.canonical().unwrap_or_else(|_| m.root.clone());
     let mut files: BTreeMap<String, (BTreeSet<u64>, BTreeSet<u64>)> = BTreeMap::new();
-    for entry in std::fs::read_dir(dir).ok()?.flatten() {
-        if !entry.file_name().to_string_lossy().starts_with("python-") {
-            continue;
-        }
-        let Some(report) = std::fs::read_to_string(entry.path())
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        else {
-            continue;
-        };
+    for report in python_reports(dir, "python-") {
         for (path, f) in report.as_object().into_iter().flatten() {
             let path = Path::new(path);
             let file = path
@@ -4236,6 +4285,112 @@ mod verify_tests {
             why.as_deref()
                 .is_some_and(|w| w.contains("changed: plugins/extra.ts (imported)")),
             "{why:?}"
+        );
+    }
+
+    fn python_repository(tag: &str) -> (std::path::PathBuf, Manifest) {
+        let dir = crate::app::temp_dir(tag).unwrap();
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::create_dir_all(dir.join("src/app")).unwrap();
+        for (file, text) in [
+            (
+                "src/app/unit.py",
+                "from app.steps import step\n\n\ndef f(x):\n    return step(x)\n",
+            ),
+            ("src/app/steps.py", "def step(x):\n    return x\n"),
+            ("src/app/models.py", "class Model:\n    size = 1\n"),
+            ("src/app/_version.py", "version = '1'\n"),
+            (".gitignore", "_version.py\n"),
+        ] {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        let m: Manifest = serde_json::from_value(json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": dir,
+            "unit": "src/app/unit.py",
+            "language": "python",
+            "kind": "pyo3",
+            "crate_name": "unit-rs",
+            "exports": [{"name": "f", "file": "src/app/unit.py", "line": 4, "params": [], "returns": "unknown", "is_async": false}],
+        }))
+        .unwrap();
+        (dir, m)
+    }
+
+    #[test]
+    fn python_module_reports_are_joined_without_ignored_or_outside_files() {
+        let (dir, m) = python_repository("python-modules");
+        let outside = crate::app::temp_dir("python-modules-outside").unwrap();
+        std::fs::write(outside.join("other.py"), "").unwrap();
+        let coverage = dir.join("coverage");
+        std::fs::create_dir_all(&coverage).unwrap();
+        let root = dir.canonical().unwrap();
+        let app = |names: &[&str]| -> Vec<std::path::PathBuf> {
+            names
+                .iter()
+                .map(|name| root.join("src/app").join(name))
+                .collect()
+        };
+        let mut elsewhere = app(&["unit.py"]);
+        elsewhere.push(outside.canonical().unwrap().join("other.py"));
+        for (name, report) in [
+            (
+                "modules-1.json",
+                json!({ RAN: app(&["unit.py"]), LOADED: app(&["_version.py", "models.py", "unit.py"]) }),
+            ),
+            (
+                "modules-2.json",
+                json!({ RAN: app(&["_version.py", "gone.py", "steps.py"]), LOADED: elsewhere }),
+            ),
+            ("python-1.json", json!({ RAN: app(&["models.py"]) })),
+        ] {
+            std::fs::write(coverage.join(name), report.to_string()).unwrap();
+        }
+        std::fs::write(coverage.join("modules-3.json"), "{\"ran\": [").unwrap();
+
+        let (ran, loaded) = python_modules(&coverage, &m);
+        let nothing = python_modules(&dir.join("no-coverage"), &m);
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&outside).unwrap();
+        assert_eq!(ran, app(&["steps.py", "unit.py"]));
+        assert_eq!(loaded, app(&["models.py", "steps.py", "unit.py"]));
+        assert_eq!(nothing, (Vec::new(), Vec::new()));
+    }
+
+    #[test]
+    fn modules_python_loaded_are_fingerprinted_and_older_recordings_read_as_before() {
+        let (dir, m) = python_repository("fingerprint-loaded");
+        let real = |file: &str| dir.join(file).canonical().unwrap();
+        let ran = vec![real("src/app/steps.py"), real("src/app/unit.py")];
+        let mut loaded = ran.clone();
+        loaded.insert(0, real("src/app/models.py"));
+
+        let before = snapshot(&m).unwrap();
+        assert_eq!(before.files, 1);
+        save_recorded_from(&dir, &m, &before, None, json!({})).unwrap();
+        std::fs::write(real("src/app/models.py"), "class Model:\n    size = 2\n").unwrap();
+        assert_eq!(stale(&dir, &m), None);
+        assert_eq!(ran_files(&dir, &m), None);
+        assert_eq!(original_digests(&dir, &m), Some(before.digests));
+
+        let snap = with_ran(&m, snapshot(&m).unwrap(), &loaded);
+        assert_eq!(snap.files, 3);
+        let lists = json!({ RAN: ran_keys(&m, &ran), LOADED: ran_keys(&m, &loaded) });
+        save_recorded_from(&dir, &m, &snap, None, lists).unwrap();
+        assert_eq!(stale(&dir, &m), None);
+        assert_eq!(ran_files(&dir, &m), Some(ran));
+        assert_eq!(loaded_files(&saved(&dir), &m), loaded);
+        assert_eq!(original_digests(&dir, &m), Some(snap.digests));
+
+        std::fs::write(real("src/app/models.py"), "class Model:\n    size = 3\n").unwrap();
+        let changed = stale(&dir, &m).unwrap();
+        std::fs::remove_file(real("src/app/models.py")).unwrap();
+        let removed = stale(&dir, &m).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            changed.contains("changed: src/app/models.py (imported)")
+                && removed.contains("removed: src/app/models.py"),
+            "{changed}\n{removed}"
         );
     }
 

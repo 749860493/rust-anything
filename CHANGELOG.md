@@ -65,6 +65,10 @@
 
 - Go: the JSON wrapper sends `[]byte` and `[]uint8` arguments as lists of numbers. A port that changed the slice in place or took a `uint64` alongside it used to receive a base64 string that Rust could not decode as `Vec<i64>`. The wrapper rejects overlapping byte slice arguments before calling Rust if the port can write to either one.
 
+- Python: `gate`'s `size` counts the files the recorded cases ran, not the unit's file alone. A small module that calls the originals next to it, such as one that returns `model_dump()` of a pydantic result, used to fail for a port of the real code. Record again to get the new count. [docs/types.md](docs/types.md#dataclass-and-pydantic-results) shows this pattern for functions that return a dataclass or pydantic object (#2961, reported by @jags111).
+
+- Python: a recording now covers every module of the repository that Python loaded for it, and `gate` recognizes the values those modules spell out. In a `src/` layout, for `from . import values` with the table in `__init__.py`, and for a computed import, such a module could change without the recording getting stale, and its values were called recorded answers. Recordings made before stay valid; record again to cover those modules. `gate --base` looks up a file that only the new recording names in the base commit, and reports it only when it changed since (#2934, reported by @jags111).
+
 - On Windows, `record` and `gate` now follow absolute TypeScript and JavaScript imports with a drive letter. Changing a helper loaded by `require` could leave a recording looking current if none of the recorded cases ran the helper.
 - On Windows, `record` now watches conditions in JavaScript, TypeScript and Python files so it can find inputs that trigger rare exceptions.
 

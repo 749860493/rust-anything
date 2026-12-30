@@ -78,7 +78,7 @@ pub(crate) fn would_settle(crate_dir: &Path, m: &Manifest) -> bool {
     if !supported(m) || !matches!(load(crate_dir), Ok(None)) {
         return false;
     }
-    let files = crate::recording::original_digests(crate_dir, m).unwrap_or_default();
+    let files = crate::recording::ran_digests(crate_dir, m).unwrap_or_default();
     let uuid_not_pinned = match m.language {
         Lang::Python => &UUID_NOT_PINNED_PY,
         _ => &UUID_NOT_PINNED,
@@ -631,6 +631,32 @@ mod tests {
             Some(Pin::default()),
             "the setting still reads"
         );
+    }
+
+    #[test]
+    fn a_module_the_cases_only_load_does_not_hide_the_clock() {
+        let dir = crate::app::temp_dir("pin-loaded").unwrap();
+        std::fs::write(
+            dir.join("unit.py"),
+            "import random\ndef f():\n    return random.random()\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("settings.py"), "text = open(__file__).read()\n").unwrap();
+        let m: Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA, "root": dir, "unit": "unit.py",
+            "language": "python", "kind": "pyo3", "crate_name": "u",
+            "exports": [{"name": "f", "file": "unit.py", "line": 1, "params": [], "returns": "float", "is_async": false}],
+        }))
+        .unwrap();
+        let settles = |saved: serde_json::Value| {
+            std::fs::write(dir.join("recorded-from.json"), saved.to_string()).unwrap();
+            would_settle(&dir, &m)
+        };
+        let loaded = settles(serde_json::json!({"ran": ["unit.py"], "loaded": ["settings.py"]}));
+        let ran = settles(serde_json::json!({"ran": ["unit.py", "settings.py"]}));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(loaded);
+        assert!(!ran);
     }
 
     #[test]

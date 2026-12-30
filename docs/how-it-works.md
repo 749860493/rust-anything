@@ -693,15 +693,18 @@ checks for each of these.
   digits in the port's own files and its path dependencies' (not the bindings, not its
   `#[cfg(test)]` code) that equal a
   recorded argument or result, while the original's source never spells them out. For Python,
-  `literals` and the `runtime` check on included data also look for those values in the local
-  modules the unit imports directly or indirectly. Loading `app/builder.py` also runs
-  `app/__init__.py` if present, so the check follows its imports too. A module counts only when the
+  `literals` and the `runtime` check on included data also look for those values in the
+  repository's modules that Python had loaded by the end of the recording (`loaded` in
+  `recorded-from.json`, see [Keep up with the original](#keep-up-with-the-original)). They also
+  follow the unit's import statements, directly and indirectly, which is all they have for a
+  recording without that list. Loading `app/builder.py` also runs
+  `app/__init__.py` if present, so the search follows its imports too. A module counts only when the
   recording covers it (`file_sha256` in `recorded-from.json`), so that an edit there makes the
   recording stale. Absolute imports start above the package,
   except for built-ins, the recording driver's imports and common dependencies such as `re`.
   A `pkg.py` takes precedence over a directory without an initializer. For `from rules import values`,
   a package attribute takes precedence over `rules/values.py`. A bare annotation, a skipped
-  `if False` assignment or a deleted name leaves the submodule available. The check skips imports
+  `if False` assignment or a deleted name leaves the submodule available. The search skips imports
   under `if False` and `if __name__ == '__main__'` and reads literal `__all__` lists for wildcard
   imports. It can miss runtime changes to attributes and differences between Python versions
   in which modules are already loaded.
@@ -941,7 +944,12 @@ valid `[[size]]` decision for its own unit is also left out: its reviewed size b
 that crate rather than every crate that consumes it. It is still read by the `runtime`, `literals`
 and `spawns` checks. For a TS/JS unit the original files are the files the recorded cases ran,
 which `record` takes from V8 coverage and saves as `ran` in `recorded-from.json`; for a recording
-without them, they are the unit and its local imports. A Go unit includes every non-test source
+without them, they are the unit and its local imports. For a Python unit they are the unit and the
+files of the repository the recorded cases ran, which the recorder notes itself and saves as `ran`
+too; for a recording without them, they are the unit alone. A module Python only imported is not
+counted, also when it holds a table the cases read, so importing a big package does not make room
+for a big port. A small module that calls the originals next to it is measured by those originals
+([types.md](types.md#dataclass-and-pydantic-results)). A Go unit includes every non-test source
 file in same-module packages imported directly or transitively. This lets a small adapter under
 `testdata/` measure the package it drives, even when that package is above the manifest's `root`;
 standard-library and external-module imports are not counted. Some originals lean on a library no
@@ -1284,6 +1292,14 @@ it imports and, for TS/JS, every file of the repository V8 coverage shows the re
 `package.json` subpath import, a computed `import()`) is covered too; `record` warns and names
 such files. The walk follows absolute paths inside the repository, including a Windows path
 like `require('C:/project/src/helper.js')`, even when no recorded case loads that file.
+
+For Python, the files are the unit, what the import walk finds, and every module of the repository
+that Python had loaded by the end of the recording (`loaded` in `recorded-from.json`): in a `src/`
+layout, in a namespace package, through a computed import, or pulled in by a package's
+`__init__.py`. Left out are modules in a virtual environment, in `site-packages`, `dist-packages` or
+`node_modules`, in a crate rust-anything made, and files git ignores. `record --sandbox` cannot save
+`ran` and `loaded`, for either language; such a recording is judged by the walk alone, like one made
+before `record` saved them.
 
 `rust-anything map` shows the whole port at once: every unit of the original, the crate that
 ports it, the functions in Rust and kept in the original, the cases and the last `diff`, the

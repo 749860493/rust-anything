@@ -764,9 +764,16 @@ pub(crate) fn source_rs(crate_dir: &Path) -> Vec<PathBuf> {
 }
 
 /// The original's files `size` compares the port with, and how they were found: the files the
-/// recorded cases ran when `record` saved them from V8 coverage, else [`source_files`].
+/// recorded cases ran when `record` saved them (for Python with the unit's own), else
+/// [`source_files`].
 fn size_sources(crate_dir: &Path, manifest: &Manifest) -> (Vec<PathBuf>, &'static str) {
     if let Some(ran) = crate::recording::ran_files(crate_dir, manifest).filter(|r| !r.is_empty()) {
+        if manifest.language == crate::lang::Lang::Python {
+            return (
+                original_files(crate_dir, manifest),
+                "(the unit and the files the recorded cases ran)",
+            );
+        }
         return (ran, "the recorded cases ran (V8 coverage of `record`)");
     }
     let how = match manifest.language {
@@ -1833,16 +1840,21 @@ fn recorded_values(crate_dir: &Path, manifest: &Manifest) -> Option<Recorded> {
     }
     if manifest.language == crate::lang::Lang::Python {
         let files = source_files(manifest);
-        let known: HashSet<_> = files.iter().cloned().collect();
+        let real = |file: &PathBuf| file.canonical().unwrap_or_else(|_| file.clone());
+        let mut known: HashSet<_> = files.iter().map(real).collect();
         let saved = crate::recording::saved_from(crate_dir);
+        let loaded = saved.as_ref().map_or_else(Vec::new, |saved| {
+            crate::recording::loaded_files(saved, manifest)
+        });
         recorded.python_imports = harness::python_value_sources(&manifest.root, files)
             .into_iter()
-            .filter(|file| !known.contains(file))
             .filter(|file| {
                 saved
                     .as_ref()
                     .is_none_or(|saved| crate::recording::covers(saved, manifest, file))
             })
+            .chain(loaded)
+            .filter(|file| known.insert(real(file)))
             .filter_map(|file| std::fs::read_to_string(file).ok())
             .collect();
     }
@@ -10204,6 +10216,60 @@ mod tests {
     }
 
     #[test]
+    fn size_of_a_python_unit_counts_its_files_and_those_the_recorded_cases_ran() {
+        let dir = crate::app::temp_dir("gate-size-python-ran").unwrap();
+        std::fs::create_dir_all(dir.join("app")).unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        for (file, text) in [
+            (
+                "app/units.py",
+                "from app.plan import build\n\n\ndef f(n):\n    return build(n)\n",
+            ),
+            (
+                "app/plan.py",
+                "def build(n):\n    a = n + 1\n    b = a + 1\n    return b\n",
+            ),
+            ("app/catalog.py", "A = 1\nB = 2\n"),
+            (
+                "src/port.rs",
+                "pub fn f(n: i64) -> i64 {\n    let a = n + 1;\n    let b = a + 1;\n    b\n}\nconst A: i64 = 1;\n",
+            ),
+        ] {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        let manifest: crate::bridge::Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": dir,
+            "unit": "app/units.py",
+            "language": "python",
+            "crate_name": "demo",
+            "kind": "pyo3",
+            "exports": [],
+        }))
+        .unwrap();
+        let detail = |saved: &str| {
+            std::fs::write(dir.join(crate::recording::RECORDED_FROM), saved).unwrap();
+            super::size_check(&dir, &manifest, &mut Vec::new())
+                .unwrap()
+                .detail
+        };
+        let without = detail("{}");
+        let with = detail(
+            r#"{"ran": ["app/plan.py"], "loaded": ["app/catalog.py", "app/plan.py", "app/units.py"]}"#,
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            without,
+            "6 lines of Rust in 1 file for 3 lines of Python in 1 file (the unit) (2.0x)"
+        );
+        assert_eq!(
+            with,
+            "6 lines of Rust in 1 file for 7 lines of Python in 2 files (the unit and the files \
+             the recorded cases ran) (0.9x)"
+        );
+    }
+
+    #[test]
     fn go_inactive_unit_seeds_stay_out_of_sources_and_literal_exemptions() {
         use crate::walk::Canonical;
 
@@ -12598,6 +12664,56 @@ mod guard_tests {
         assert_eq!(stale, None);
         assert!(!literals.passed, "{literals:?}");
         assert!(!runtime.passed, "{runtime:?}");
+    }
+
+    #[test]
+    fn python_modules_the_recording_loaded_explain_values_and_nothing_else() {
+        let (repo, krate, m) = python_dependency("guard-dep-python-loaded");
+        std::fs::create_dir(repo.join("lib")).unwrap();
+        std::fs::write(repo.join(&m.unit), "from tables import values\n").unwrap();
+        std::fs::write(
+            repo.join("lib/tables.py"),
+            "import subprocess, sys\n\
+             values = ['hello world one', 'hello world two', 'hello world three']\n\
+             if __name__ == '__main__': subprocess.run(sys.argv)\n",
+        )
+        .unwrap();
+        let library = repo.join("rust/core/lib/src/lib.rs");
+        let marked = std::fs::read_to_string(&library).unwrap().replace(
+            "duct::cmd(\"node\");",
+            &format!("duct::cmd(\"node\"); // {SPAWNS} the original runs its arguments"),
+        );
+        std::fs::write(&library, marked).unwrap();
+        let passed = |lists: serde_json::Value| {
+            let saved = krate.join(crate::recording::RECORDED_FROM);
+            std::fs::write(saved, lists.to_string()).unwrap();
+            [
+                literals_check(&krate, &m).unwrap().passed,
+                runtime_check(&krate, &m).passed,
+                spawns_check(&krate, &m).passed,
+            ]
+        };
+        let tables = ["lib/tables.py"];
+        assert_eq!(passed(serde_json::json!({})), [false, false, false]);
+        assert_eq!(
+            passed(serde_json::json!({ "loaded": tables })),
+            [true, true, false]
+        );
+
+        std::fs::write(
+            krate.join("src/extra.rs"),
+            "fn args() { std::env::args(); }\n",
+        )
+        .unwrap();
+        assert_eq!(
+            passed(serde_json::json!({ "loaded": tables })),
+            [true, false, false]
+        );
+        assert_eq!(
+            passed(serde_json::json!({ "ran": tables, "loaded": tables })),
+            [true, true, true]
+        );
+        std::fs::remove_dir_all(repo).unwrap();
     }
 
     #[test]
