@@ -299,7 +299,7 @@ fn not_shown(outcome: &GateOutcome) -> Option<String> {
         .claims
         .iter()
         .filter(|c| c.level() == Level::Unknown && c.against() == Against::Original)
-        .filter(|c| c.id() != "budgets")
+        .filter(|c| !matches!(c.id(), "budgets" | "budgets-untimed"))
         .map(Claim::scope)
         .collect();
     let more = open.len().saturating_sub(NAMED);
@@ -868,6 +868,38 @@ mod tests {
         );
         assert_eq!(other.answer, Answer::NotReady);
         assert!(text(&other).contains("No difference was found, but a check failed."));
+    }
+
+    #[test]
+    fn an_untimed_budget_is_not_named_as_an_answer_test_that_did_not_run() {
+        let budgets = Check::warning(
+            "budgets",
+            "1 function not timed",
+            "1 function within budget (bench at 2026-12-30)\n\
+             not checked: `odd` (bench has no time for it)"
+                .into(),
+        )
+        .with_claim(Claim::measured(
+            "budgets",
+            Against::Original,
+            true,
+            "bench budgets for 1 function",
+        ))
+        .with_claim(Claim::not_run(
+            "budgets-untimed",
+            Against::Original,
+            "bench budgets for 2 functions",
+            "2 not timed",
+        ));
+        let outcome = settled(vec![replay(5, 0), tried(5, 0), budgets], Some((5, 5)));
+        assert_eq!(outcome.answer, Answer::Matches, "{}", outcome.say);
+        for shown in [
+            outcome.say.clone(),
+            text(&outcome),
+            markdown(Path::new("no-such-crate"), &outcome),
+        ] {
+            assert!(!shown.contains("Not shown"), "{shown}");
+        }
     }
 
     #[test]
