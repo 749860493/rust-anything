@@ -352,6 +352,10 @@ rust-anything app lift .
   unknown route. Each run starts the server fresh and sends the requests in name order, so state
   between requests is kept, and an input that repeats an earlier request (a read after a write) is
   a case of its own.
+  In curl examples, the recorder resolves `.` and `..` segments in the URL path,
+  including dots written as `%2e`. For example, `/api/../version?next=/a/../b` becomes
+  `/version?next=/a/../b`. Use `--path-as-is` to keep those segments. Paths supplied
+  through `--inputs` and captured request targets keep their original spelling.
   In a curl example, an explicit `-H` or `--header` for `User-Agent` or `Referer` takes
   precedence over `-A` or `-e` in either order. For example, `-H 'User-Agent:' -A demo`
   omits the header, while `-H 'User-Agent;' -A demo` sends an empty value.
