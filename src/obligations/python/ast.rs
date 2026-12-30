@@ -47,6 +47,7 @@ pub(super) const STAR_NAMES: &[(&str, &[&str])] = &[
         ],
     ),
     ("getpass", &["getuser"]),
+    ("time", &["tzset"]),
     (
         "tempfile",
         &[
@@ -442,3 +443,21 @@ pub(super) fn enclosing_functions(node: Node) -> impl Iterator<Item = Node> {
 
 /// How many ancestors are looked at, at most, to find the function that contains a node.
 const MAX_ANCESTORS: usize = 256;
+
+#[cfg(test)]
+mod tests {
+    use super::super::surface;
+    use crate::obligations::Family;
+
+    #[test]
+    fn a_star_import_of_time_binds_tzset() {
+        let source = "from time import *\ntzset()\n";
+        let env: Vec<String> = surface("app.py", source)
+            .found
+            .into_iter()
+            .filter(|f| f.family == Family::Env)
+            .map(|f| f.name)
+            .collect();
+        assert_eq!(env, ["TZ"]);
+    }
+}
