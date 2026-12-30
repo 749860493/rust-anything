@@ -788,6 +788,9 @@ fn module_declarations(text: &str) -> Vec<(String, String)> {
         )
         .expect("valid regex")
     });
+    // A UTF-8 BOM is valid at the start of a Rust file, and is not part of the
+    // first line's indentation: left in, it hides a module declaration there.
+    let text = crate::lang::without_bom(text);
     let code = blank_comments(text);
     let mut found = Vec::new();
     for caps in DECLARATION.captures_iter(&code) {
@@ -2324,6 +2327,14 @@ mod tests {
         let saved = State::load(&explicit_repo).unwrap();
         assert_eq!(saved.commands, ["check", "fmt"]);
         std::fs::remove_dir_all(&explicit_repo).unwrap();
+    }
+
+    #[test]
+    fn a_units_mod_starting_with_a_bom_keeps_its_helper_modules() {
+        let generated = "mod alpha;\n\npub fn dispatch() {}\n";
+        let existing = "\u{feff}mod helper;\nmod alpha;\n";
+        let kept = keep_helper_modules(existing, generated, &["alpha"]);
+        assert!(kept.contains("mod helper;"), "{kept}");
     }
 
     #[test]
