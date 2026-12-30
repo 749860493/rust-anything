@@ -249,11 +249,12 @@ fn preg_pattern<'t>(node: Node<'t>, source: &'t str) -> Option<Node<'t>> {
         .map(|arg| argument_name_and_value(arg, source))
         .collect();
     if let Some((_, val)) = parsed.iter().find(|(name, _)| *name == Some("pattern")) {
-        return *val;
+        return val.map(unwrap_parens);
     }
     parsed
         .first()
         .and_then(|(name, val)| name.is_none().then_some(*val).flatten())
+        .map(unwrap_parens)
 }
 
 /// How many folders above the file's own an expression names: 0 for `__DIR__` and
@@ -445,14 +446,22 @@ pub fn scan(source: &str) -> FileFacts {
             });
         }
         "function_call_expression" => {
-            let callee = node
-                .child_by_field_name("function")
-                .map_or("", |f| text(f, source))
-                .trim_start_matches('\\');
+            let Some(func) = node.child_by_field_name("function") else {
+                return;
+            };
+            let raw = text(func, source).to_ascii_lowercase();
+            let Some(callee) = (match func.kind() {
+                "name" | "qualified_name" => Some(raw.trim_start_matches('\\')),
+                "relative_name" if is_global_namespace(node) => raw.strip_prefix("namespace\\"),
+                _ => None,
+            }) else {
+                return;
+            };
             match callee {
                 "eval" | "create_function" | "assert" => add(&mut facts, Risk::DynamicCode, node),
                 c if REFLECTION.contains(&c) => add(&mut facts, Risk::Reflection, node),
                 c if c.starts_with("preg_")
+                    && !c.contains('\\')
                     && !matches!(c, "preg_last_error" | "preg_last_error_msg" | "preg_quote") =>
                 {
                     let pattern = preg_pattern(node, source);
@@ -520,10 +529,10 @@ pub fn scan(source: &str) -> FileFacts {
         "method_declaration" => {
             let name = node
                 .child_by_field_name("name")
-                .map_or("", |n| text(n, source));
+                .map_or_else(String::new, |n| text(n, source).to_ascii_lowercase());
             if matches!(
-                name,
-                "__call" | "__callStatic" | "__get" | "__set" | "__isset" | "__unset"
+                name.as_str(),
+                "__call" | "__callstatic" | "__get" | "__set" | "__isset" | "__unset"
             ) {
                 add(&mut facts, Risk::Reflection, node);
             }
@@ -3602,5 +3611,53 @@ function one_line() { return 1; }\n";
             resolve("src/main.php", &abs.imports[0].specifier, &index, &ws),
             super::super::Resolution::Unresolved
         ));
+    }
+
+    #[test]
+    fn case_insensitive_calls_magic_methods_and_preg_patterns() {
+        let eval_facts = scan("<?php EVAL('1;');");
+        assert_eq!(eval_facts.parse_errors, 0);
+        assert!(eval_facts.risks.contains_key(&Risk::DynamicCode));
+
+        let preg_facts = scan("<?php PREG_MATCH('/(?<=a)b/', $s);");
+        assert_eq!(preg_facts.parse_errors, 0);
+        assert!(preg_facts.risks.contains_key(&Risk::RegexSyntax));
+        assert!(!preg_facts.risks.contains_key(&Risk::DynamicRegex));
+
+        let json_facts = scan("<?php Json_Decode($s);");
+        assert_eq!(json_facts.parse_errors, 0);
+        assert!(json_facts.risks.contains_key(&Risk::Json));
+
+        for src in [
+            "<?php class A { public static function __callstatic($n, $a) {} }",
+            "<?php class A { public function __GET($n) {} }",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(facts.risks.contains_key(&Risk::Reflection), "{src}");
+        }
+
+        let global_ns = scan(r"<?php namespace\preg_match('/(?<=a)b/', $s);");
+        assert_eq!(global_ns.parse_errors, 0);
+        assert!(global_ns.risks.contains_key(&Risk::RegexSyntax));
+
+        let local_ns = scan(r"<?php namespace App; namespace\preg_match('/(?<=a)b/', $s);");
+        assert_eq!(local_ns.parse_errors, 0);
+        assert!(!local_ns.risks.contains_key(&Risk::RegexSyntax));
+        assert!(!local_ns.risks.contains_key(&Risk::DynamicRegex));
+
+        for src in [
+            r"<?php preg_helpers\run($x);",
+            r"<?php \preg_utils\match_all($x);",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(!facts.risks.contains_key(&Risk::DynamicRegex), "{src}");
+        }
+
+        let paren_static = scan("<?php preg_match(('/^[a-z]+$/'), $s);");
+        assert_eq!(paren_static.parse_errors, 0);
+        assert!(!paren_static.risks.contains_key(&Risk::DynamicRegex));
+        assert!(!paren_static.risks.contains_key(&Risk::RegexSyntax));
     }
 }
