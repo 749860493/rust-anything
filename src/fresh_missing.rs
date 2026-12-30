@@ -23,6 +23,8 @@ const NAMED_NOT_FOUND: [&str; 4] = [
 
 /// The path named after a JVM/.NET/PowerShell missing-file phrase.
 fn named_after_phrase(line: &str) -> Option<String> {
+    // The phrases are ASCII; a full Unicode lowercase can change byte lengths and make the
+    // offset below land inside a character.
     let lower = line.to_ascii_lowercase();
     for phrase in NAMED_NOT_FOUND {
         let Some(at) = lower.find(phrase) else {
@@ -145,7 +147,7 @@ fn named_paths(error: &str, run: &[String]) -> BTreeSet<String> {
             {
                 found.insert(path);
             }
-            for word in quoted(line) {
+            for word in quoted(line).into_iter().chain(words(line)) {
                 if let Some(path) = as_path(word)
                     && (path.contains('/') || path.contains('.'))
                     && !own.contains(path.as_str())
@@ -465,11 +467,17 @@ mod tests {
             "Get-Content : Cannot find path 'config' because it does not exist.",
         ] {
             let got = named_paths(error, &["app".to_string()]);
-            assert_eq!(
-                got.into_iter().collect::<Vec<_>>(),
-                vec!["config".to_string()],
-                "{error}"
+            assert!(got.contains("config"), "{error}: {got:?}");
+            assert!(
+                !got.contains("file") && !got.contains("path"),
+                "{error}: {got:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_dotted_path_after_a_named_phrase_is_still_read() {
+        let got = named_paths("Could not find file data/items.dat", &["app".to_string()]);
+        assert!(got.contains("data/items.dat"), "{got:?}");
     }
 }
