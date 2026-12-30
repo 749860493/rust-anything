@@ -29,6 +29,11 @@ to read `src/harness.rs` or `src/fuzz.rs` to learn them.
 6. **Inputs for the conditions nobody reached** (TS/JS and Python): see
    [below](#inputs-for-conditions-no-input-reached).
 
+For Python, `record --from-tests` saves the call site in `from` so `diff` can point to the test.
+Paths use forward slashes and are relative to the test process's working directory. On Windows
+the search continues past a helper on another drive. If the call site itself is on another
+drive, `from.file` holds only the filename.
+
 What a type draws (TypeScript names; `explain types <lang>` maps another language's types):
 
 | Type | Generated | Traps added |
