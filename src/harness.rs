@@ -6770,7 +6770,12 @@ const enc = (v, stack = []) => {
   if (v === null || typeof v !== 'object') return v
   if (stack.includes(v)) return { $cycle: true }
   const next = [...stack, v]
-  if (Array.isArray(v)) return v.map(x => enc(x, next))
+  if (Array.isArray(v)) {
+    // map skips holes, which JSON.stringify would then write as null.
+    const items = new Array(v.length)
+    for (let i = 0; i < items.length; i++) items[i] = enc(v[i], next)
+    return items
+  }
   if (typeof Buffer !== 'undefined' && Buffer.isBuffer(v)) return { $buffer: [...v] }
   if (v instanceof Uint8Array) return { $bytes: [...v] }
   if (ArrayBuffer.isView(v) && !(v instanceof DataView)) return { $typed: { kind: v.constructor.name, values: [...v].map(x => enc(x, next)) } }
@@ -8768,6 +8773,12 @@ name = \"x\"
             r#"
 const assert = (ok, what) => { if (!ok) { console.error(what); process.exit(1) } }
 const round = v => dec(JSON.parse(JSON.stringify(enc(v))))
+const sparse = [, null, [1, , 3]]
+sparse[Symbol.iterator] = function* () { yield 42 }
+const values = round(sparse)
+assert(values.length === 3 && values[0] === undefined && values[1] === null, 'hole recorded as null')
+assert(values[2][1] === undefined && values[2][2] === 3, 'nested hole')
+assert(JSON.stringify(enc(new Array(1))) === '[{"$undefined":true}]', 'trailing hole')
 const plain = [{ $date: '2024-01-01T00:00:00.000Z' }, { $undefined: true }, { $bigint: '7' }, { $map: [['a', 1]] }, { $set: [1, 2] }, { $object: 1 }, { $function: 'status' }]
 assert(JSON.stringify(enc({ $function: 'f' })) !== JSON.stringify(enc(function f() {})), 'a function is not data')
 for (const v of plain) assert(JSON.stringify(round(v)) === JSON.stringify(v), 'plain ' + JSON.stringify(v))

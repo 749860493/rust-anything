@@ -28,6 +28,8 @@
 
 - TS/JS: when a port replaces a nested `Uint8Array` with a `Buffer` of the same length or vice versa, `index.cjs` now gives the caller the new type. It used to overwrite the old array's bytes and keep its type.
 
+- TS/JS recordings and the JSON path of `index.cjs` now treat sparse array holes as `undefined`. A port returning `null` at a missing index could pass replay. Record again and regenerate wrappers and shadows to pick up the fix.
+
 - Python: `diff`, custom batch checks and `shadow` now catch a changed or missing `OSError` filename, second filename or Windows error code without `--messages`. Python keeps those fields outside `args`.
 
 - TS/JS: `record`, `diff` and `shadow` now read stdout as one UTF-8 stream per call. Splitting a character across writes could make a correct port fail and a port printing replacement characters pass.
