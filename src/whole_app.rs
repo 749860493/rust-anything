@@ -110,7 +110,7 @@ fn framework_pattern(lang: Lang) -> Option<&'static str> {
         }
         Lang::Ruby => r#"(?m)^require\s+["']sinatra["']|Grape::API|^\s*class\s+[\w:]+\s*<\s*Roda\s*(?:$|[;#])"#,
         Lang::Java | Lang::Kotlin => {
-            r"\b(?:Javalin\.create\(|Micronaut\.run\(|Quarkus\.(?:run\(\s*(?:\*?\w+\s*)?\)|waitForExit\()|Jooby\.runApp\(|\bextends Jooby\b|spark\.Spark\b|\bSpark\.(?:get|post|put|delete|port)\()"
+            r"\b(?:Javalin\.create\(|Micronaut\.run\(|Quarkus\.(?:run\(\s*(?:\*?\w+\s*)?\)|waitForExit\()|Jooby\.runApp\(|\bextends Jooby\b|spark\.Spark\b|\bSpark\.(?:get|post|put|delete|port)\(|Vertx\.vertx\()"
         }
         _ => return None,
     })
@@ -2379,6 +2379,26 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
             let plan = whole_app(&dir, &report);
             std::fs::remove_dir_all(&dir).unwrap();
             assert_eq!(plan.shape, shape, "{text}: {:?}", plan.entry_points);
+        }
+    }
+
+    #[test]
+    fn a_vertx_app_is_a_server() {
+        for (start, shape) in [
+            (
+                "import io.vertx.core.Vertx;\npublic class App {\n  public static void main(String[] args) {\n    Vertx vertx = Vertx.vertx();\n  }\n}\n",
+                "server",
+            ),
+            (
+                "public class App {\n  public static void main(String[] args) {\n    System.out.println(\"ok\");\n  }\n}\n",
+                "cli",
+            ),
+        ] {
+            let dir = repo(&[("src/main/java/App.java", start)]);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Java).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{start}: {:?}", plan.entry_points);
         }
     }
 
