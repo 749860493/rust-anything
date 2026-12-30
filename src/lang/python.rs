@@ -1331,6 +1331,7 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
             }
             // Keep the existing monkeypatching diagnostic independent.
             if node.kind() == "assignment"
+                && node.child_by_field_name("right").is_some()
                 && let Some(left) = node.child_by_field_name("left")
                 && is_monkeypatch_target(left, source)
             {
@@ -12493,6 +12494,7 @@ def nested_shadow() -> str:
             "(a, Foo.bar) = (1, 2)\n",
             "[[(a, Foo.bar)]] = [[(1, 2)]]\n",
             "*Foo.bar, x = [1, 2]\n",
+            "(Foo.bar): int = 1\n",
         ] {
             let facts = scan(src);
             assert_eq!(facts.parse_errors, 0, "{src}");
@@ -12511,6 +12513,8 @@ def nested_shadow() -> str:
             "ITEMS[0].bar = 1\n",
             "A, obj.x = 1, 2\n",
             "CONST = 1\n",
+            "(Foo.bar): int\n",
+            "Foo.bar: int\n",
         ] {
             let facts = scan(src);
             assert_eq!(facts.parse_errors, 0, "{src}");
