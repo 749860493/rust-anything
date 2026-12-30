@@ -481,7 +481,7 @@ pub fn raises(lang: Lang, root: &Path, exports: &[(String, String, u32)]) -> Vec
 
 /// Names of the functions with at least one recorded case that failed.
 pub fn recorded_errors(cases: &str) -> BTreeSet<String> {
-    cases
+    crate::lang::without_bom(cases)
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .filter(|c| c.get("error").is_some() || c.get("panic").is_some())
@@ -1332,6 +1332,60 @@ pub fn real_after_tests(v: Option<i64>) -> i64 {
         assert_eq!(
             checks_four[0].detail,
             "each of the 4 functions that raise an error on purpose (`parse`, `second`, `third` and 1 more) has a recorded failing case"
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn error_cases_read_a_recording_with_a_byte_order_mark() {
+        let dir =
+            std::env::temp_dir().join(format!("rust-anything-error-bom-{}", std::process::id()));
+        let root = dir.join("root");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("test.ts"),
+            "export function parse(s: string) {\n  if (!s) throw new Error('err');\n  return s;\n}\n",
+        )
+        .unwrap();
+        let manifest = Manifest {
+            schema: String::new(),
+            root,
+            root_written: None,
+            unit: "test.ts".into(),
+            language: Lang::Ts,
+            kind: crate::bridge::Kind::Napi,
+            crate_name: "test-rs".into(),
+            exports: vec![crate::ts::exports::ExportedFn {
+                name: "parse".into(),
+                file: "test.ts".into(),
+                line: 1,
+                ..Default::default()
+            }],
+            classes: Vec::new(),
+            js_only: Vec::new(),
+            batches: Vec::new(),
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            domain: Default::default(),
+            proved_dependencies: Vec::new(),
+        };
+        std::fs::write(
+            dir.join("cases.jsonl"),
+            "\u{feff}{\"fn\":\"parse\",\"args\":[\"\"],\"error\":{\"name\":\"Error\"}}\n",
+        )
+        .unwrap();
+
+        let got = checks(&dir, &manifest);
+        assert!(got[0].passed, "{}", got[0].detail);
+        assert_eq!(
+            got[0].detail,
+            "the 1 function that raises an error on purpose (`parse`) has a recorded failing case"
         );
 
         std::fs::remove_dir_all(&dir).unwrap();
