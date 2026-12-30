@@ -106,7 +106,7 @@ fn framework_pattern(lang: Lang) -> Option<&'static str> {
             r"\b(?:gin\.(?:Default|New)|echo\.New|fiber\.New|iris\.(?:Default|New)|grpc\.NewServer|chi\.New(?:Router|Mux)|mux\.NewRouter|rest\.MustNewServer|buffalo\.New)\("
         }
         Lang::Python => {
-            r"\b(?:Starlette|Litestar|Quart|Sanic|falcon\.(?:asgi\.)?App)\(|\bBottle\(\)|tornado\.web\.Application\(|\bNinjaAPI\(|(?:aiohttp\.)?web\.Application\("
+            r"\b(?:Starlette|Litestar|Quart|Sanic|falcon\.(?:asgi\.)?App)\(|\bBottle\(\)|\bNinjaAPI\(|\bweb\.Application\("
         }
         Lang::Ruby => r#"(?m)^require\s+["']sinatra["']|Grape::API"#,
         Lang::Java | Lang::Kotlin => {
@@ -2224,6 +2224,7 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
                 "server",
             ),
             ("def Application():\n    return 1\n", "library"),
+            ("import myweb\n\napp = myweb.Application()\n", "library"),
         ] {
             let dir = repo(&[("app.py", text)]);
             let report = crate::analyze::analyze_lang(&dir, Lang::Python).unwrap();
