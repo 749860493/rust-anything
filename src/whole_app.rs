@@ -100,7 +100,7 @@ const SERVER: &str = r#"WebApplication\.Create(?:Slim)?Builder|\bHttpListener\(|
 fn framework_pattern(lang: Lang) -> Option<&'static str> {
     Some(match lang {
         Lang::Ts => {
-            r"\bNestFactory\.create(?:Microservice)?(?:<[^(]*>)?\(|(?:=>?|\breturn|\bdefault)\s*(?:await\s+)?[Ff]astify(?:<[^(]*>)?\("
+            r"\bNestFactory\.create(?:Microservice)?(?:<[^(]*>)?\(|(?:=>?|\breturn|\bdefault)\s*(?:await\s+)?[Ff]astify(?:<[^(]*>)?\(|\bHapi\.server\("
         }
         Lang::Go => {
             r"\b(?:gin\.(?:Default|New)|echo\.New|fiber\.New|iris\.(?:Default|New)|grpc\.NewServer|chi\.New(?:Router|Mux)|mux\.NewRouter)\("
@@ -2138,6 +2138,23 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(plan.shape, "server", "{:?}", plan.entry_points);
         assert_eq!(plan.entry_points[0].path, "src/index.ts");
+    }
+
+    #[test]
+    fn a_hapi_app_is_a_server() {
+        for (start, shape) in [
+            (
+                "const server = Hapi.server({ port: 3000 });\nawait server.start();\n",
+                "server",
+            ),
+            ("export const name = 'Hapi';\n", "library"),
+        ] {
+            let dir = repo(&[("src/server.ts", start)]);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Ts).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{start}: {:?}", plan.entry_points);
+        }
     }
 
     #[test]
