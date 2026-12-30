@@ -140,8 +140,9 @@ fn read_result(path: &Path) -> Result<Saved> {
             .is_file(),
         "not a regular file"
     );
-    let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path)?)
-        .context("not a JSON file `worth-it --json` wrote")?;
+    let value: serde_json::Value =
+        serde_json::from_str(crate::lang::without_bom(&std::fs::read_to_string(path)?))
+            .context("not a JSON file `worth-it --json` wrote")?;
     ensure!(
         value["schema"] == crate::state::schema("worth-it").as_str(),
         "not an answer of `rust-anything worth-it --json`"
@@ -892,5 +893,34 @@ mod tests {
     #[test]
     fn control_characters_in_a_name_do_not_reach_the_terminal() {
         assert_eq!(plain("a\u{1b}[31mb\nc"), "a?[31mb?c");
+    }
+
+    #[test]
+    fn a_saved_worth_it_result_with_a_utf8_bom_is_read() {
+        let dir = std::env::temp_dir().join(format!("ra-projects-bom-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("result.json");
+        let answer = serde_json::json!({
+            "schema": crate::state::schema("worth-it"),
+            "root": "/tmp/project",
+            "language": "ts",
+            "command": ["node", "bench.js"],
+            "at": "2026-12-30T00:00:00Z",
+            "source": null,
+            "total_ms": 120.0,
+            "own_code_pct": 35.0,
+            "child_pct": 0.0,
+            "all_own_code_ceiling": null,
+            "candidates": [],
+        });
+        std::fs::write(&path, format!("\u{feff}{answer}")).unwrap();
+        let saved = match read_result(&path) {
+            Ok(saved) => saved,
+            Err(e) => panic!("{e:#}"),
+        };
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(saved.root, PathBuf::from("/tmp/project"));
+        assert_eq!(saved.total_ms, 120.0);
     }
 }
