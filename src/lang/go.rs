@@ -3853,14 +3853,63 @@ pub struct SentinelError {
     pub alias_of: Option<String>,
 }
 
+// An error can be assigned to an empty interface, but that variable cannot
+// be passed to errors.Is. This also covers interfaces embedding only any.
+fn empty_interface(mut ty: Node, source: &str, empty: &HashSet<String>) -> bool {
+    while ty.kind() == "parenthesized_type" {
+        let Some(inner) = go_items(ty).first().copied() else {
+            return false;
+        };
+        ty = inner;
+    }
+    if ty.kind() == "interface_type" {
+        go_items(ty)
+            .iter()
+            .all(|item| item.kind() == "type_elem" && empty.contains(text(*item, source).trim()))
+    } else {
+        empty.contains(text(ty, source).trim())
+    }
+}
+
 /// Exported sentinel error variables declared in the unit's Go source files.
 pub fn sentinel_errors(sources: &[String]) -> Vec<SentinelError> {
     let mut out: Vec<SentinelError> = Vec::new();
     let mut pending_aliases = HashMap::new();
-    for source in sources {
-        let Some(tree) = syntax::parse(&language(), source) else {
-            continue;
-        };
+    let parsed: Vec<_> = sources
+        .iter()
+        .filter_map(|source| Some((source.as_str(), syntax::parse(&language(), source)?)))
+        .collect();
+    let mut types = Vec::new();
+    for (source, tree) in &parsed {
+        for spec in named_children(tree.root_node())
+            .into_iter()
+            .filter(|n| n.kind() == "type_declaration")
+            .flat_map(named_children)
+        {
+            if let (Some(name), Some(ty)) = (
+                spec.child_by_field_name("name"),
+                spec.child_by_field_name("type"),
+            ) {
+                types.push((text(name, source), ty, *source));
+            }
+        }
+    }
+    let mut empty = HashSet::new();
+    if !types.iter().any(|(name, _, _)| *name == "any") {
+        empty.insert("any".to_owned());
+    }
+    loop {
+        let before = empty.len();
+        for &(name, ty, source) in &types {
+            if empty_interface(ty, source, &empty) {
+                empty.insert(name.to_owned());
+            }
+        }
+        if empty.len() == before {
+            break;
+        }
+    }
+    for (source, tree) in &parsed {
         let root = tree.root_node();
         let imports = go_import_bindings(root, source);
         for node in named_children(root) {
@@ -3869,7 +3918,14 @@ pub fn sentinel_errors(sources: &[String]) -> Vec<SentinelError> {
             }
             for child in named_children(node) {
                 if child.kind() == "var_spec" {
-                    collect_var_spec(child, source, &imports, &mut out, &mut pending_aliases);
+                    collect_var_spec(
+                        child,
+                        source,
+                        &imports,
+                        &empty,
+                        &mut out,
+                        &mut pending_aliases,
+                    );
                 } else if child.kind() == "var_spec_list" {
                     for spec in named_children(child) {
                         if spec.kind() == "var_spec" {
@@ -3877,6 +3933,7 @@ pub fn sentinel_errors(sources: &[String]) -> Vec<SentinelError> {
                                 spec,
                                 source,
                                 &imports,
+                                &empty,
                                 &mut out,
                                 &mut pending_aliases,
                             );
@@ -3952,9 +4009,16 @@ fn collect_var_spec(
     spec: Node,
     source: &str,
     imports: &HashMap<String, String>,
+    empty: &HashSet<String>,
     out: &mut Vec<SentinelError>,
     pending_aliases: &mut HashMap<String, Vec<String>>,
 ) {
+    if spec
+        .child_by_field_name("type")
+        .is_some_and(|ty| empty_interface(ty, source, empty))
+    {
+        return;
+    }
     let mut cursor = spec.walk();
     let names: Vec<&str> = spec
         .children_by_field_name("name", &mut cursor)
@@ -6103,6 +6167,28 @@ func Slice(v []*Inner) []*Inner { return v }
         );
         assert_eq!(cross[0].blocker, None, "{cross:?}");
         assert_eq!(cross[0].params[0].ts_type, "{ Inner: { N: int } }");
+    }
+
+    #[test]
+    fn sentinel_aliases_require_an_error_type() {
+        let src = r#"package store
+import "errors"
+type E interface { Error() string }
+type Box interface{ Empty }
+var Holder any = ErrOld
+var Another Box = ErrOld
+var ErrOld E = ErrBase
+var ErrBase = errors.New("missing")
+var Value interface{} = ErrBase
+var Wrapped (any) = ErrBase
+var ErrTyped E = ErrBase
+"#;
+        let found = sentinel_errors(&[
+            src.into(),
+            "package store\ntype Empty = interface{}\n".into(),
+        ]);
+        let names: Vec<_> = found.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["ErrBase", "ErrTyped", "ErrOld"]);
     }
 
     #[test]
