@@ -2704,6 +2704,44 @@ fn same_lines_any_order(a: &str, b: &str) -> bool {
     la == lb
 }
 
+fn same_json_shape(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, v)| y.get(k).is_some_and(|w| same_json_shape(v, w)))
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(v, w)| same_json_shape(v, w))
+        }
+        _ => !a.is_object() && !b.is_object() && !a.is_array() && !b.is_array(),
+    }
+}
+
+// In two pretty-printed documents of the same shape, each line has a fixed
+// position. A text diff could align repeated values at different array indices
+// or turn the whole contents of an object into a single "..." wildcard.
+fn merge_sorted_json(a: &str, b: &str) -> Option<String> {
+    if !a.starts_with(['{', '['])
+        || !same_json_shape(
+            &crate::replay_json::parse(a.as_bytes()).ok()?,
+            &crate::replay_json::parse(b.as_bytes()).ok()?,
+        )
+    {
+        return None;
+    }
+    let mut merged = String::new();
+    for (x, y) in a.lines().zip(b.lines()) {
+        if x == y {
+            merged.push_str(x);
+        } else {
+            merged.push_str(&merge_line(x, y));
+        }
+        merged.push('\n');
+    }
+    Some(merged)
+}
+
 pub(crate) fn settle_text(
     norm: &Normalizers,
     a: &[u8],
@@ -2725,8 +2763,10 @@ pub(crate) fn settle_text(
             } else if same_lines_any_order(&a, &b) {
                 (a.into_bytes(), Some(NoiseKind::Order), false)
             } else {
-                let (a, b) = sorted.unwrap_or((a, b));
-                let merged = merge_noise(&a, &b);
+                let merged = sorted
+                    .as_ref()
+                    .and_then(|(x, y)| merge_sorted_json(x, y))
+                    .unwrap_or_else(|| merge_noise(&a, &b));
                 let kind = if merged.split('\n').any(|l| l == "...") {
                     NoiseKind::Lines
                 } else {
@@ -7497,6 +7537,42 @@ mod tests {
             None
         );
         assert!(compare(&norm, &recorded, br#"[{"n":3},{}]"#, false, false).is_some());
+    }
+
+    #[test]
+    fn key_order_does_not_let_noise_hide_stable_fields() {
+        let mut norm = norm_with_tolerance(None);
+        norm.key_order = true;
+        for (a, b, changed) in [
+            (r#"{"id":1}"#, r#"{"id":1,"nonce":2}"#, r#"{"id":999}"#),
+            (
+                r#"{"id":1,"z":2}"#,
+                r#"{"id":1,"a":0}"#,
+                r#"{"id":999,"z":2}"#,
+            ),
+            (
+                r#"{"id":1,"n":2}"#,
+                r#"{"id":1,"n":[2]}"#,
+                r#"{"id":999,"n":[2]}"#,
+            ),
+        ] {
+            let (recorded, _, _) = settle_text(&norm, a.as_bytes(), b.as_bytes());
+            assert!(
+                compare(&norm, &recorded, changed.as_bytes(), false, false).is_some(),
+                "{a} and {b} accepted {changed} with {}",
+                String::from_utf8_lossy(&recorded)
+            );
+        }
+    }
+
+    #[test]
+    fn key_order_keeps_array_positions_when_values_shift() {
+        let mut norm = norm_with_tolerance(None);
+        norm.key_order = true;
+        let (recorded, noise, _) = settle_text(&norm, b"[1,2,3]", b"[2,4,3]");
+        assert_eq!(noise, Some(NoiseKind::Values));
+        assert_eq!(compare(&norm, &recorded, b"[5,6,3]", false, false), None);
+        assert!(compare(&norm, &recorded, b"[5,6,7,3]", false, false).is_some());
     }
 
     #[test]
