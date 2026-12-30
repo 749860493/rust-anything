@@ -78,7 +78,9 @@ fn driver_command(
     // The unit's own files are loaded from `$argv`; every other class of the project resolves
     // through this class map, in both modes: PHP finds a class the unit calls no other way, and
     // without it `record` records "Class not found" as if it were the original's behavior.
-    let ported: HashSet<&str> = originals.iter().copied().collect();
+    // The wrapper replaces the files it bridges. A file whose functions stay in PHP is loaded as
+    // written, so its classes (an error the port raises, for one) still resolve from the class map.
+    let ported: HashSet<&str> = m.exports.iter().map(|f| f.file.as_str()).collect();
     let types = project_types(m, &ported)?;
     let classmap = work.join(if rust {
         "php-classes.json"
@@ -366,5 +368,80 @@ mod tests {
         let got = project_types(&manifest(&root), &HashSet::new());
         std::fs::remove_dir_all(&root).ok();
         assert!(got.unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_class_in_a_file_kept_in_php_resolves_from_the_ports_class_map() {
+        let root = crate::app::temp_dir("php-types-kept").unwrap();
+        write(
+            &root,
+            "src/Errors.php",
+            "<?php\nclass KeptFailure extends \\Exception {}\nfunction kept($callback) {}\n",
+        );
+        write(
+            &root,
+            "src/Calc.php",
+            "<?php\nfunction digit(string $s): int { return (int) $s; }\n",
+        );
+        let mut m = manifest(&root);
+        m.unit = "src/".into();
+        m.exports = vec![crate::ts::exports::ExportedFn {
+            name: "digit".into(),
+            file: "src/Calc.php".into(),
+            ..Default::default()
+        }];
+        m.js_only = vec![crate::bridge::JsOnly {
+            name: "kept".into(),
+            file: "src/Errors.php".into(),
+            line: 3,
+            reason: "takes a callback".into(),
+        }];
+        let crate_dir = root.join("rust/calc-rs");
+        let wrapper = crate_dir.join(crate::codegen_php::wrapper_path(&m));
+        std::fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
+        std::fs::write(&wrapper, "<?php\n").unwrap();
+        driver_command(
+            &crate_dir,
+            &m,
+            "diff",
+            Path::new("cases.jsonl"),
+            Path::new("out.json"),
+            0,
+            true,
+        )
+        .unwrap();
+        let classmap = crate_dir.join(WORK_DIR).join("php-classes.json");
+        let mapped = std::fs::read_to_string(&classmap).unwrap();
+        // The port run loads only the wrapper; the kept file is not replaced by it, so its
+        // classes (such as the error the port raises) have to resolve from the class map.
+        let resolves = crate::setup::on_path("php").then(|| {
+            let script = format!(
+                "$map = json_decode(file_get_contents('{}'), true);\
+                 spl_autoload_register(function ($n) use ($map) {{\
+                     if (isset($map[strtolower($n)])) require_once $map[strtolower($n)];\
+                 }});\
+                 var_export(class_exists('KeptFailure'));",
+                classmap.display()
+            );
+            Command::new("php").arg("-r").arg(script).output().unwrap()
+        });
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            mapped.contains("keptfailure"),
+            "class map leaves out a class kept in PHP: {mapped}"
+        );
+        if let Some(out) = resolves {
+            assert!(
+                out.status.success(),
+                "php exited with {}: {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&out.stdout) == "true",
+                "the port cannot autoload a class kept in PHP: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
     }
 }
