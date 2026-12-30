@@ -10,6 +10,8 @@
 
 - `app replay` with `--normalize key-order` (or `json`) keeps large integer IDs distinct. A port returning `18446744073709551617` where the original returned `18446744073709551616` could pass because both rounded to the same float.
 
+- `app record` now honors a curl example's explicit `User-Agent` or `Referer` header even when `-A` or `-e` also sets it. A removed header could come back, or the server could receive two values.
+
 - HTTP cases from curl examples: `app record` now reads `--data-urlencode` with a non-UTF-8 file or an `@` in the field name before `=`. It used to skip these requests. An empty file contributes no bytes, and `-G` no longer adds a `?` for empty data.
 
 - Python: `gate` recognizes values from local modules the unit imports, including through another module. It used to flag those values as recorded answers in Rust literals and included data files (#2934, reported by @jags111).

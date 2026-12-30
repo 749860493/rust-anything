@@ -331,6 +331,9 @@ rust-anything app lift .
   unknown route. Each run starts the server fresh and sends the requests in name order, so state
   between requests is kept, and an input that repeats an earlier request (a read after a write) is
   a case of its own.
+  In a curl example, an explicit `-H` or `--header` for `User-Agent` or `Referer` takes
+  precedence over `-A` or `-e` in either order. For example, `-H 'User-Agent:' -A demo`
+  omits the header, while `-H 'User-Agent;' -A demo` sends an empty value.
   Both `--data-urlencode name@file` and `--data-urlencode @file` encode the file byte by byte,
   so it need not be UTF-8. With `-G`, the encoded data goes in the query. An empty file adds no
   data, while `--data-urlencode name=` sends `name=`. With an existing query, curl appends
