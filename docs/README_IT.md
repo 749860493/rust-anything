@@ -55,6 +55,8 @@ rust-anything doctor
 rust-anything analyze .
 ```
 
+**Claude Code plugin:** `claude plugin install rust-anything --marketplace erkamyaman/rust-anything`
+
 `doctor` controlla i tuoi strumenti. Se segnala solo la configurazione dell'agente mancante, puoi comunque eseguire `analyze` e provare l'esempio qui sotto. `analyze` [ordina i candidati per dipendenza a runtime](how-it-works.md#reading-a-recommendation) e segnala i rischi senza usare un modello né modificare il tuo codice.
 
 [npm, Homebrew, Scoop, Debian e Nix](install.md) · [Collega il tuo agente di programmazione](install.md#agents) · [Documentazione](https://rustanything.ai/) · [Riferimento per agenti](https://rustanything.ai/llms.txt)

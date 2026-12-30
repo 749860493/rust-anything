@@ -68,9 +68,11 @@ pub fn fingerprint(m: &Manifest) -> Option<(String, usize)> {
 }
 
 /// Key in `recorded-from.json`: the original's files the recorded cases ran, by their path from
-/// the repository root, from V8 coverage (TS/JS). The fingerprint covers them with the files the
-/// import walk finds, and `gate`'s `size` counts them.
+/// the repository root, from V8 coverage (TS/JS) or the recorder (Python). The fingerprint covers
+/// them with the files the import walk finds, and `gate`'s `size` counts them.
 pub(crate) const RAN: &str = "ran";
+
+pub(crate) const LOADED: &str = "loaded";
 
 /// What `record` keeps of the original's unit: the FNV-1a `fingerprint`, which recordings have
 /// always carried, and the SHA-256 of each file, so a stale recording names the files that
@@ -125,21 +127,30 @@ pub(crate) fn original_digests(
     dir: &Path,
     m: &Manifest,
 ) -> Option<std::collections::BTreeMap<String, String>> {
-    let ran = ran_files(dir, m).unwrap_or_default();
-    snapshot_with(m, &ran).map(|s| s.digests)
+    saved_snapshot(m, &saved_from(dir).unwrap_or_default()).map(|s| s.digests)
+}
+
+pub(crate) fn ran_digests(
+    dir: &Path,
+    m: &Manifest,
+) -> Option<std::collections::BTreeMap<String, String>> {
+    let saved = saved_from(dir).unwrap_or_default();
+    snapshot_with(m, &local_files(&saved[RAN], m)).map(|s| s.digests)
 }
 
 /// The unit as it is now, over the files `saved` (a parsed `recorded-from.json`) says the
 /// recording ran too.
 fn saved_snapshot(m: &Manifest, saved: &Value) -> Option<Snapshot> {
-    snapshot_with(m, &ran_in(saved, m))
+    let mut files = local_files(&saved[RAN], m);
+    files.extend(local_files(&saved[LOADED], m));
+    files.sort();
+    files.dedup();
+    snapshot_with(m, &files)
 }
 
-/// The files `saved` lists under [`RAN`] that still exist, by their real paths.
-fn ran_in(saved: &Value, m: &Manifest) -> Vec<std::path::PathBuf> {
+fn local_files(list: &Value, m: &Manifest) -> Vec<std::path::PathBuf> {
     let root = m.root.canonical().unwrap_or_else(|_| m.root.clone());
-    saved[RAN]
-        .as_array()
+    list.as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
@@ -148,12 +159,58 @@ fn ran_in(saved: &Value, m: &Manifest) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
-/// The original's files the recorded cases ran, as `record` saved them from V8 coverage; `None`
-/// for a recording that saved none (another language, or made before they were saved).
+/// The original's files the recorded cases ran, as `record` saved them; `None` for a recording
+/// that saved none (another language, or made before they were saved).
 pub fn ran_files(crate_dir: &Path, m: &Manifest) -> Option<Vec<std::path::PathBuf>> {
     let saved = saved_from(crate_dir)?;
     saved[RAN].as_array()?;
-    Some(ran_in(&saved, m))
+    Some(local_files(&saved[RAN], m))
+}
+
+pub(crate) fn loaded_files(saved: &Value, m: &Manifest) -> Vec<std::path::PathBuf> {
+    local_files(&saved[LOADED], m)
+}
+
+pub(crate) fn python_modules(
+    dir: &Path,
+    m: &Manifest,
+) -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
+    use std::collections::{BTreeSet, HashSet};
+    let (mut ran, mut loaded) = (BTreeSet::new(), BTreeSet::new());
+    for report in python_reports(dir, "modules-") {
+        ran.extend(local_files(&report[RAN], m));
+        loaded.extend(local_files(&report[LOADED], m));
+    }
+    loaded.extend(ran.iter().cloned());
+    let root = m.root.canonical().unwrap_or_else(|_| m.root.clone());
+    let wanted: HashSet<_> = loaded
+        .iter()
+        .flat_map(|file| file.ancestors().map(Path::to_path_buf))
+        .collect();
+    let not_ignored: HashSet<_> = crate::walk::filtered(&root, move |e| wanted.contains(e.path()))
+        .hidden(false)
+        .build()
+        .flatten()
+        .map(|e| e.into_path())
+        .collect();
+    let kept = |files: BTreeSet<std::path::PathBuf>| {
+        files
+            .into_iter()
+            .filter(|file| not_ignored.contains(file))
+            .collect()
+    };
+    (kept(ran), kept(loaded))
+}
+
+fn python_reports(dir: &Path, name: &str) -> Vec<Value> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(name))
+        .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+        .filter_map(|text| serde_json::from_str(&text).ok())
+        .collect()
 }
 
 /// The files of the original that V8 coverage in `dir` (`NODE_V8_COVERAGE`) shows code ran in:
@@ -381,6 +438,12 @@ fn unit_files(m: &Manifest) -> Option<Vec<std::path::PathBuf>> {
     if unit.is_file() {
         Some(vec![unit])
     } else if unit.is_dir() {
+        let written_by_us = [
+            crate::audit::FILE,
+            crate::port_map::MAP_FILE,
+            crate::rules::FILE,
+        ]
+        .map(|file| m.root.join(file));
         Some(
             crate::walk::filtered(&unit, |e| {
                 !matches!(
@@ -392,6 +455,7 @@ fn unit_files(m: &Manifest) -> Option<Vec<std::path::PathBuf>> {
             .flatten()
             .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
             .map(|e| e.into_path())
+            .filter(|file| !written_by_us.contains(file))
             .collect(),
         )
     } else {
@@ -1313,9 +1377,23 @@ fn folder_from(base: &Path, to: &Path) -> String {
     }
 }
 
+pub(crate) const SANDBOX: &str = "sandbox";
+
+pub(crate) fn sandboxed(crate_dir: &Path) -> bool {
+    saved_from(crate_dir).is_some_and(|saved| saved[SANDBOX] == true)
+}
+
+pub fn in_sandbox(sandboxed: bool) -> &'static str {
+    if sandboxed { " in the sandbox" } else { "" }
+}
+
 /// Remove the saved flags from `recorded-from.json`, for a recording whose flags could not be
 /// saved: an earlier recording's flags left there would be what `record --again` runs.
 pub fn forget_invocation(crate_dir: &Path) -> Result<()> {
+    forget(crate_dir, "invocation")
+}
+
+pub(crate) fn forget(crate_dir: &Path, key: &str) -> Result<()> {
     let path = crate_dir.join(RECORDED_FROM);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -1325,9 +1403,7 @@ pub fn forget_invocation(crate_dir: &Path) -> Result<()> {
     };
     let mut saved: Value = serde_json::from_str(crate::lang::without_bom(&text))
         .with_context(|| format!("reading {}", path.display()))?;
-    let removed = saved
-        .as_object_mut()
-        .and_then(|object| object.remove("invocation"));
+    let removed = saved.as_object_mut().and_then(|object| object.remove(key));
     match removed {
         Some(_) => write_recorded_from(crate_dir, &path, &saved),
         None => Ok(()),
@@ -1697,16 +1773,7 @@ pub fn python_coverage(dir: &Path, m: &Manifest) -> Option<Value> {
     use std::collections::{BTreeMap, BTreeSet};
     let root = m.root.canonical().unwrap_or_else(|_| m.root.clone());
     let mut files: BTreeMap<String, (BTreeSet<u64>, BTreeSet<u64>)> = BTreeMap::new();
-    for entry in std::fs::read_dir(dir).ok()?.flatten() {
-        if !entry.file_name().to_string_lossy().starts_with("python-") {
-            continue;
-        }
-        let Some(report) = std::fs::read_to_string(entry.path())
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        else {
-            continue;
-        };
+    for report in python_reports(dir, "python-") {
         for (path, f) in report.as_object().into_iter().flatten() {
             let path = Path::new(path);
             let file = path
@@ -1933,7 +2000,17 @@ pub const CASE_FIELDS: [&str; 24] = [
 ];
 
 /// The fields of one step in a class scenario's `results`.
-pub const STEP_FIELDS: [&str; 4] = ["ok", "error", "error_type", "error_base"];
+pub const STEP_FIELDS: [&str; 9] = [
+    "ok",
+    "error",
+    "error_type",
+    "error_base",
+    "panic",
+    "sentinel",
+    "sentinel_placeholder",
+    "args_after",
+    "stdout",
+];
 
 /// The first field of a recorded case that no recorder writes, as `` `name` `` or
 /// `` `results[2].name` ``: a misspelled field is never compared, so the case would check less than
@@ -1965,11 +2042,20 @@ pub fn unknown_field_message(field: &str) -> String {
 /// A function has one outcome. A class whose constructor throws can have
 /// scheduled method calls with no results, because they never ran.
 fn class_result(step: &Value) -> bool {
-    match (step.get("ok"), step.get("error")) {
-        (Some(_), None) => true,
-        (None, Some(error)) => error.is_string() || error.is_object(),
+    match (step.get("ok"), step.get("error"), step.get("panic")) {
+        (Some(_), None, None) => true,
+        (None, Some(error), None) => error.is_string() || error.is_object(),
+        (None, None, Some(panic)) => panic.is_string(),
         _ => false,
     }
+}
+
+fn placeholder_problem(outcome: &Value) -> bool {
+    outcome.get("sentinel_placeholder").is_some_and(|flag| {
+        flag != true
+            || !outcome["error"].is_string()
+            || outcome["sentinel"].as_str().is_none_or(str::is_empty)
+    })
 }
 
 pub(crate) fn function_result(case: &Value) -> bool {
@@ -2093,11 +2179,10 @@ pub(crate) fn outcome_problem(case: &Value) -> Option<&'static str> {
     if let Err(problem) = validate_python_initialized(case) {
         return Some(problem);
     }
-    if let Some(flag) = case.get("sentinel_placeholder")
-        && (flag != true
-            || !case["error"].is_string()
-            || !case["fn"].is_string()
-            || case["sentinel"].as_str().is_none_or(str::is_empty))
+    let steps = || case["results"].as_array().into_iter().flatten();
+    if placeholder_problem(case)
+        || steps().any(placeholder_problem)
+        || (case.get("sentinel_placeholder").is_some() && !case["fn"].is_string())
     {
         return Some("a sentinel placeholder needs a named function error and a true flag");
     }
@@ -2122,9 +2207,9 @@ pub(crate) fn outcome_problem(case: &Value) -> Option<&'static str> {
                 );
             }
             if results.is_empty() || !results.iter().all(class_result) {
-                return Some("each class step needs an `ok` value or an `error`");
+                return Some("each class step needs an `ok` value, an `error` or a `panic`");
             }
-            let ran = if results[0].get("error").is_some() {
+            let ran = if results[0].get("ok").is_none() {
                 0
             } else {
                 calls.len()
@@ -2566,7 +2651,7 @@ impl Loosening {
             dropped: saved_from(crate_dir)
                 .and_then(|v| v["dropped"].as_u64())
                 .map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX)),
-            sandboxed: false,
+            sandboxed: crate::harness::diff_sandboxed(),
         }
     }
 
@@ -2782,6 +2867,7 @@ pub(crate) fn track_in(path: &Path, hash: &str, passed: usize, total: usize) -> 
 }
 
 fn track_run(path: &Path, hash: &str, passed: usize, total: usize, profile: Option<&str>) -> Trend {
+    let sandboxed = crate::harness::diff_sandboxed();
     // Take a contiguous suffix. Never bridge an incompatible or malformed run,
     // even if an older recording had the same number of cases.
     let saved = std::fs::read_to_string(path).unwrap_or_default();
@@ -2793,6 +2879,7 @@ fn track_run(path: &Path, hash: &str, passed: usize, total: usize, profile: Opti
         .take_while(|r: &Value| {
             r["total"].as_u64() == Some(total as u64)
                 && r["profile"].as_str() == profile
+                && (r["sandboxed"] == true) == sandboxed
                 && r["port"].is_string()
                 && r["passed"].as_u64().is_some_and(|p| p <= total as u64)
         })
@@ -2801,6 +2888,9 @@ fn track_run(path: &Path, hash: &str, passed: usize, total: usize, profile: Opti
     let mut entry = json!({ "port": hash, "passed": passed, "total": total });
     if let Some(profile) = profile {
         entry["profile"] = Value::from(profile);
+    }
+    if sandboxed {
+        entry["sandboxed"] = true.into();
     }
     match runs.last_mut() {
         Some(last) if last["port"] == entry["port"] => *last = entry,
@@ -2825,12 +2915,20 @@ fn track_run(path: &Path, hash: &str, passed: usize, total: usize, profile: Opti
 }
 
 pub fn last_diff(crate_dir: &Path) -> Option<(usize, usize)> {
-    let text = std::fs::read_to_string(crate_dir.join(HISTORY)).ok()?;
-    let last: Value = serde_json::from_str(crate::lang::without_bom(&text).lines().last()?).ok()?;
+    let last = last_tracked(crate_dir)?;
     Some((
         usize::try_from(last["passed"].as_u64()?).ok()?,
         usize::try_from(last["total"].as_u64()?).ok()?,
     ))
+}
+
+pub fn last_diff_sandboxed(crate_dir: &Path) -> bool {
+    last_tracked(crate_dir).is_some_and(|last| last["sandboxed"] == true)
+}
+
+fn last_tracked(crate_dir: &Path) -> Option<Value> {
+    let text = std::fs::read_to_string(crate_dir.join(HISTORY)).ok()?;
+    serde_json::from_str(crate::lang::without_bom(&text).lines().last()?).ok()
 }
 
 fn trend(passed: Vec<usize>, total: usize) -> Trend {
@@ -3079,6 +3177,16 @@ pub fn with_from(line: &str, from: &Value) -> String {
     format!("{body}{sep}\"{FROM}\":{from}}}")
 }
 
+fn ended_early(input: &Value, recorded: &Value) -> bool {
+    recorded["class"].is_string()
+        && input["class"] == recorded["class"]
+        && input["ctor"] == recorded["ctor"]
+        && matches!(
+            (input["calls"].as_array(), recorded["calls"].as_array()),
+            (Some(planned), Some(ran)) if planned.starts_with(ran)
+        )
+}
+
 /// The lines of `text` (what a driver recorded from `inputs`, in their order) with the `from` of
 /// the input each one recorded. A driver leaves some inputs out (timed out, not encodable), so
 /// each line is matched to the next input with the same call, or to the next input of the same
@@ -3118,6 +3226,7 @@ pub(crate) fn stamp_sources(
                     }
                     positions.pop_front()
                 })
+                .or_else(|| (next..inputs.len()).find(|&j| ended_early(&inputs[j], &case)))
                 .or_else(|| {
                     (next < inputs.len() && name(&inputs[next]) == name(&case)).then_some(next)
                 });
@@ -3319,6 +3428,42 @@ mod tests {
             unknown_case_field(&json!({"class": "C", "ctor": [], "calls": [], "results": [{"ok": 1}, {"eror": "e"}]})).as_deref(),
             Some("`results[1].eror`")
         );
+    }
+
+    #[test]
+    fn a_step_of_a_go_scenario_can_panic_and_name_its_sentinel() {
+        let case = |calls: usize, results: Value| {
+            let calls = vec![json!({"method": "Get", "args": []}); calls];
+            json!({"class": "Store", "ctor": [], "calls": calls, "results": results})
+        };
+        for good in [
+            case(0, json!([{"panic": "no key"}])),
+            case(1, json!([{"ok": true}, {"panic": "closed", "stdout": "x"}])),
+            case(
+                1,
+                json!([{"ok": true}, {"error": "closed", "sentinel": "ErrClosed"}]),
+            ),
+            case(
+                1,
+                json!([{"ok": true}, {"error": "a: closed", "sentinel": "ErrClosed",
+                "sentinel_placeholder": true}]),
+            ),
+            case(1, json!([{"ok": true}, {"ok": 1, "args_after": [[2]]}])),
+        ] {
+            assert_eq!(outcome_problem(&good), None, "{good}");
+            assert_eq!(unknown_case_field(&good), None, "{good}");
+        }
+        for bad in [
+            case(1, json!([{"panic": "no key"}, {"ok": 1}])),
+            case(1, json!([{"ok": true}, {"ok": 1, "panic": "closed"}])),
+            case(1, json!([{"ok": true}, {"panic": 1}])),
+            case(
+                1,
+                json!([{"ok": true}, {"error": "x", "sentinel_placeholder": true}]),
+            ),
+        ] {
+            assert!(outcome_problem(&bad).is_some(), "{bad}");
+        }
     }
 
     #[test]
@@ -3763,6 +3908,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
         assert_eq!(trend.passed, [2, 3]);
         assert_eq!(persisted, [2, 3]);
+    }
+
+    #[test]
+    fn a_sandboxed_replay_has_a_trend_of_its_own() {
+        let dir = crate::app::temp_dir("trend-sandbox").unwrap();
+        let path = dir.join(HISTORY);
+        let m: Manifest = serde_json::from_value(json!({
+            "schema": crate::bridge::SCHEMA, "root": dir, "unit": "lib.ts",
+            "crate_name": "demo", "kind": "napi", "exports": [],
+        }))
+        .unwrap();
+        track_in(&path, "a", 1, 3);
+        let limits = crate::harness::enter_diff_sandbox(&m).unwrap();
+        assert_eq!(track_in(&path, "a", 2, 3).passed, [2]);
+        assert_eq!(track_in(&path, "b", 3, 3).passed, [2, 3]);
+        drop(limits);
+        assert!(last_diff_sandboxed(&dir));
+        assert_eq!(track_in(&path, "b", 0, 3).passed, [0]);
+        assert!(!last_diff_sandboxed(&dir));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -4239,6 +4404,112 @@ mod verify_tests {
         );
     }
 
+    fn python_repository(tag: &str) -> (std::path::PathBuf, Manifest) {
+        let dir = crate::app::temp_dir(tag).unwrap();
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::create_dir_all(dir.join("src/app")).unwrap();
+        for (file, text) in [
+            (
+                "src/app/unit.py",
+                "from app.steps import step\n\n\ndef f(x):\n    return step(x)\n",
+            ),
+            ("src/app/steps.py", "def step(x):\n    return x\n"),
+            ("src/app/models.py", "class Model:\n    size = 1\n"),
+            ("src/app/_version.py", "version = '1'\n"),
+            (".gitignore", "_version.py\n"),
+        ] {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        let m: Manifest = serde_json::from_value(json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": dir,
+            "unit": "src/app/unit.py",
+            "language": "python",
+            "kind": "pyo3",
+            "crate_name": "unit-rs",
+            "exports": [{"name": "f", "file": "src/app/unit.py", "line": 4, "params": [], "returns": "unknown", "is_async": false}],
+        }))
+        .unwrap();
+        (dir, m)
+    }
+
+    #[test]
+    fn python_module_reports_are_joined_without_ignored_or_outside_files() {
+        let (dir, m) = python_repository("python-modules");
+        let outside = crate::app::temp_dir("python-modules-outside").unwrap();
+        std::fs::write(outside.join("other.py"), "").unwrap();
+        let coverage = dir.join("coverage");
+        std::fs::create_dir_all(&coverage).unwrap();
+        let root = dir.canonical().unwrap();
+        let app = |names: &[&str]| -> Vec<std::path::PathBuf> {
+            names
+                .iter()
+                .map(|name| root.join("src/app").join(name))
+                .collect()
+        };
+        let mut elsewhere = app(&["unit.py"]);
+        elsewhere.push(outside.canonical().unwrap().join("other.py"));
+        for (name, report) in [
+            (
+                "modules-1.json",
+                json!({ RAN: app(&["unit.py"]), LOADED: app(&["_version.py", "models.py", "unit.py"]) }),
+            ),
+            (
+                "modules-2.json",
+                json!({ RAN: app(&["_version.py", "gone.py", "steps.py"]), LOADED: elsewhere }),
+            ),
+            ("python-1.json", json!({ RAN: app(&["models.py"]) })),
+        ] {
+            std::fs::write(coverage.join(name), report.to_string()).unwrap();
+        }
+        std::fs::write(coverage.join("modules-3.json"), "{\"ran\": [").unwrap();
+
+        let (ran, loaded) = python_modules(&coverage, &m);
+        let nothing = python_modules(&dir.join("no-coverage"), &m);
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&outside).unwrap();
+        assert_eq!(ran, app(&["steps.py", "unit.py"]));
+        assert_eq!(loaded, app(&["models.py", "steps.py", "unit.py"]));
+        assert_eq!(nothing, (Vec::new(), Vec::new()));
+    }
+
+    #[test]
+    fn modules_python_loaded_are_fingerprinted_and_older_recordings_read_as_before() {
+        let (dir, m) = python_repository("fingerprint-loaded");
+        let real = |file: &str| dir.join(file).canonical().unwrap();
+        let ran = vec![real("src/app/steps.py"), real("src/app/unit.py")];
+        let mut loaded = ran.clone();
+        loaded.insert(0, real("src/app/models.py"));
+
+        let before = snapshot(&m).unwrap();
+        assert_eq!(before.files, 1);
+        save_recorded_from(&dir, &m, &before, None, json!({})).unwrap();
+        std::fs::write(real("src/app/models.py"), "class Model:\n    size = 2\n").unwrap();
+        assert_eq!(stale(&dir, &m), None);
+        assert_eq!(ran_files(&dir, &m), None);
+        assert_eq!(original_digests(&dir, &m), Some(before.digests));
+
+        let snap = with_ran(&m, snapshot(&m).unwrap(), &loaded);
+        assert_eq!(snap.files, 3);
+        let lists = json!({ RAN: ran_keys(&m, &ran), LOADED: ran_keys(&m, &loaded) });
+        save_recorded_from(&dir, &m, &snap, None, lists).unwrap();
+        assert_eq!(stale(&dir, &m), None);
+        assert_eq!(ran_files(&dir, &m), Some(ran));
+        assert_eq!(loaded_files(&saved(&dir), &m), loaded);
+        assert_eq!(original_digests(&dir, &m), Some(snap.digests));
+
+        std::fs::write(real("src/app/models.py"), "class Model:\n    size = 3\n").unwrap();
+        let changed = stale(&dir, &m).unwrap();
+        std::fs::remove_file(real("src/app/models.py")).unwrap();
+        let removed = stale(&dir, &m).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            changed.contains("changed: src/app/models.py (imported)")
+                && removed.contains("removed: src/app/models.py"),
+            "{changed}\n{removed}"
+        );
+    }
+
     #[test]
     fn a_file_changed_while_the_cases_ran_leaves_the_recording_stale() {
         let (dir, m) = recorded("fingerprint-ran-during");
@@ -4311,6 +4582,40 @@ mod verify_tests {
             "{reason}"
         );
         assert_eq!(stale.as_deref(), Some(reason.as_str()));
+    }
+
+    #[test]
+    fn the_log_gate_writes_leaves_the_recording_of_a_whole_repository_current() {
+        let (dir, mut m) = recorded_folder("digests-own-files");
+        let krate = dir.join("rust/demo");
+        std::fs::create_dir_all(&krate).unwrap();
+        std::fs::write(krate.join(crate::bridge::MANIFEST), "{}").unwrap();
+        std::fs::rename(
+            dir.join(crate::harness::CASES),
+            krate.join(crate::harness::CASES),
+        )
+        .unwrap();
+        std::fs::remove_file(dir.join(RECORDED_FROM)).unwrap();
+        m.unit = ".".into();
+        save_fingerprint(&krate, &m, None).unwrap();
+        for file in [
+            crate::audit::FILE,
+            crate::port_map::MAP_FILE,
+            crate::rules::FILE,
+        ] {
+            std::fs::write(dir.join(file), "one line\n").unwrap();
+        }
+        let after_gate = stale(&krate, &m);
+        std::fs::write(dir.join("rust/helper.ts"), "export const h = 1;\n").unwrap();
+        let after_edit = stale(&krate, &m);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(after_gate, None);
+        assert!(
+            after_edit
+                .as_deref()
+                .is_some_and(|w| w.contains("added: rust/helper.ts")),
+            "{after_edit:?}"
+        );
     }
 
     #[test]
@@ -5675,6 +5980,32 @@ mod source_tests {
             stamp_sources(text, &inputs[..1], crate::lang::Lang::Ts),
             None
         );
+    }
+
+    #[test]
+    fn a_scenario_that_ended_early_gets_the_source_of_its_own_input() {
+        let call = |method: &str| json!({ "method": method, "args": [] });
+        let input = |ctor: i64, methods: &[&str], line: u64| {
+            let calls: Vec<Value> = methods.iter().map(|m| call(m)).collect();
+            json!({ "class": "Store", "ctor": [ctor], "calls": calls, "from": { "source": "inputs", "line": line } })
+        };
+        let inputs = [
+            input(1, &["Wait"], 1),
+            input(1, &["Put", "Fail", "Put"], 2),
+            input(2, &["Fail"], 3),
+            input(3, &["Fail", "Put"], 4),
+        ];
+        let recorded = [
+            json!({ "class": "Store", "ctor": [1], "calls": [call("Put"), call("Fail")], "results": [{ "ok": true }, { "ok": 1 }, { "panic": "failed" }] }),
+            json!({ "class": "Store", "ctor": [3], "calls": [call("Fail")], "results": [{ "ok": true }, { "panic": "failed" }] }),
+        ];
+        let text: String = recorded.iter().map(|case| format!("{case}\n")).collect();
+        let stamped = stamp_sources(&text, &inputs, crate::lang::Lang::Go).unwrap();
+        let lines: Vec<Value> = stamped
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap()[FROM]["line"].clone())
+            .collect();
+        assert_eq!(lines, [2, 4]);
     }
 
     #[test]

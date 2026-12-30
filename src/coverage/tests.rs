@@ -142,13 +142,14 @@ fn counts_keyword_arguments_missing_exports_and_constructor_failures() {
         json!({"fn":"score","args":[1],"kwargs":{"scale":0.5},"ok":1}),
         json!({"fn":"score","args":[1],"kwargs":{"scale":1.0},"ok":1}),
         json!({"class":"Box","ctor":[],"calls":[{"method":"write","args":[]}],"results":[{"error":"PRIVATE"}]}),
+        json!({"class":"Box","ctor":[],"calls":[],"results":[{"panic":"PRIVATE"}]}),
         json!({"class":"Box","ctor":[],"calls":[{"method":"read","args":[]}],"results":[{"ok":true},{"ok":0}]}),
     ];
     let r = report(&m, &rows, &["score:1:0:1"]);
     assert_eq!(r.functions[0].distinct_inputs, 2);
     assert_eq!(r.functions[0].parameters[1].distinct, 2);
     assert_eq!(r.functions[0].intervals[0].interior, 1);
-    assert_eq!(r.classes[0].constructor_errors, 1);
+    assert_eq!(r.classes[0].constructor_errors, 2);
     assert_eq!(r.classes[0].methods["read"], 1);
     assert_eq!(r.classes[0].methods["write"], 0);
     assert!(has(&r, "missing_export"));

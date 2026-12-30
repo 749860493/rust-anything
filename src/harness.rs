@@ -306,6 +306,9 @@ fn keep_last(
             saved["replay_id"] = Value::String(id);
             saved["verifier_id"] = verifier_id.into();
         }
+        if diff_sandboxed() {
+            saved["sandboxed"] = true.into();
+        }
         saved["mismatches"] = Value::Array(crate::mismatch::sampled(
             &outcome.mismatches,
             SHOWN_MISMATCHES,
@@ -1148,6 +1151,17 @@ pub(crate) fn parse_inputs(
                         at(i + 1)
                     );
                 }
+                let name = call["method"].as_str().unwrap_or_default();
+                if manifest.language == crate::lang::Lang::Go
+                    && !c.methods.iter().any(|m| m.name == name)
+                {
+                    let known: Vec<&str> = c.methods.iter().map(|m| m.name.as_str()).collect();
+                    bail!(
+                        "{}: `{class}` has no ported method `{name}` (methods: {})",
+                        at(i + 1),
+                        known.join(", ")
+                    );
+                }
             }
             case["module"] = Value::String(module_for(&c.file)?);
             cases.push(case);
@@ -1488,12 +1502,19 @@ pub fn record_exploring(
     } else {
         crate::recording::node_coverage(&coverage_dir, &manifest)?
     };
-    let ran = if manifest.language == crate::lang::Lang::Ts {
-        crate::recording::node_ran(&coverage_dir, &manifest)?
+    let (ran, loaded) = match manifest.language {
+        crate::lang::Lang::Ts => (
+            crate::recording::node_ran(&coverage_dir, &manifest)?,
+            Vec::new(),
+        ),
+        crate::lang::Lang::Python => crate::recording::python_modules(&coverage_dir, &manifest),
+        _ => Default::default(),
+    };
+    let unwalked = if manifest.language == crate::lang::Lang::Ts {
+        crate::recording::unwalked(&manifest, &ran)
     } else {
         Vec::new()
     };
-    let unwalked = crate::recording::unwalked(&manifest, &ran);
     if !unwalked.is_empty() {
         eprintln!(
             "warning: the recorded cases ran {} that the import walk does not reach from {} ({}): \
@@ -1510,7 +1531,8 @@ pub fn record_exploring(
             if unwalked.len() == 1 { "it" } else { "them" }
         );
     }
-    let fingerprint = fingerprint.map(|f| crate::recording::with_ran(&manifest, f, &ran));
+    let original = if loaded.is_empty() { &ran } else { &loaded };
+    let fingerprint = fingerprint.map(|f| crate::recording::with_ran(&manifest, f, original));
     if let Some(fingerprint) = &fingerprint {
         let mut counts = serde_json::json!({
             "generated": generated,
@@ -1519,9 +1541,13 @@ pub fn record_exploring(
             "explored": explored,
             "sources": true,
         });
-        if !ran.is_empty() {
-            counts[crate::recording::RAN] =
-                serde_json::json!(crate::recording::ran_keys(&manifest, &ran));
+        for (key, files) in [
+            (crate::recording::RAN, &ran),
+            (crate::recording::LOADED, &loaded),
+        ] {
+            if !files.is_empty() {
+                counts[key] = serde_json::json!(crate::recording::ran_keys(&manifest, files));
+            }
         }
         if let Some(reach) = &reach {
             counts["reach"] = serde_json::json!(reach);
@@ -1529,6 +1555,9 @@ pub fn record_exploring(
         // What the original ran under, so a later `diff` on another version can say so.
         if let Some(runtime) = crate::recording::runtime_identity(manifest.language) {
             counts["runtime"] = runtime;
+        }
+        if opts.sandbox {
+            counts[crate::recording::SANDBOX] = true.into();
         }
         crate::recording::save_recorded_from(
             opts.crate_dir,
@@ -1793,7 +1822,7 @@ fn summarize(
         count += 1;
         let class_error = case["results"]
             .as_array()
-            .is_some_and(|r| r.iter().any(|x| x.get("error").is_some()));
+            .is_some_and(|r| r.iter().any(|x| x.get("ok").is_none()));
         errors +=
             usize::from(case.get("error").is_some() || case.get("panic").is_some() || class_error);
         let name = case["fn"]
@@ -2487,7 +2516,12 @@ fn build_unit(crate_dir: &Path) -> Result<PathBuf> {
         Kind::Ffi if manifest.language == crate::lang::Lang::Swift => {
             crate::harness_swift::build(crate_dir, &manifest)
         }
-        Kind::CAbi | Kind::Ffi => crate::harness_c::build(crate_dir, &manifest),
+        Kind::CAbi | Kind::Ffi => {
+            if manifest.language == crate::lang::Lang::Go {
+                crate::bridge::ffi_port(crate_dir, &manifest)?;
+            }
+            crate::harness_c::build(crate_dir, &manifest)
+        }
         Kind::Napi => {
             let target = crate::cache::target_for(crate_dir)?;
             let started = std::time::SystemTime::now();
@@ -2754,19 +2788,22 @@ pub fn bench_rows(
     original: &serde_json::Map<String, Value>,
     rust: &serde_json::Map<String, Value>,
 ) -> Vec<BenchRow> {
+    let classes = m.classes.iter().map(|c| format!("class {}", c.name));
     m.exports
         .iter()
-        .filter_map(|f| {
-            let (old, new) = (original.get(&f.name)?, rust.get(&f.name)?);
+        .map(|f| f.name.clone())
+        .chain(classes)
+        .filter_map(|name| {
+            let (old, new) = (original.get(&name)?, rust.get(&name)?);
             let (o, n) = (old["ns"].as_f64()?, new["ns"].as_f64()?);
             let cases = old["cases"].as_u64()?;
             if cases == 0 || new["cases"].as_u64() != Some(cases)
                 || ![o, n, o / n].iter().all(|v| v.is_finite() && *v > 0.0) {
-                eprintln!("bench: omitted {} because the two timings are invalid or cover different case counts", f.name);
+                eprintln!("bench: omitted {name} because the two timings are invalid or cover different case counts");
                 return None;
             }
             Some(BenchRow {
-                name: f.name.clone(),
+                name,
                 cases: usize::try_from(cases).ok()?,
                 original_ns: o,
                 rust_ns: n,
@@ -3431,11 +3468,11 @@ pub fn diff_full(opts: &DiffOptions) -> Result<DiffOutcome> {
 pub(crate) fn diff_reviewed(opts: &DiffOptions, entries: &[Value]) -> Result<DiffOutcome> {
     let _lock = crate::fuzz::RecordingLock::take_recovered(&std::path::absolute(opts.crate_dir)?)?;
     let port = crate::state::port_version(opts.crate_dir);
-    // A sandboxed replay can pass where a plain one fails, so it never stands in for the default verdict.
+    // A sandboxed replay can pass where a plain one fails, so `diff --sandbox` never stands in for the default verdict.
     let custom = !opts.node_args.is_empty()
         || opts.ignore_key_order
         || opts.float_tolerance.is_some()
-        || diff_sandboxed();
+        || sandboxed_diagnostic();
     let replay_id = if opts.module.is_none() && !custom {
         crate::state::replay_id(opts.crate_dir)
     } else {
@@ -3736,8 +3773,8 @@ pub(crate) fn settle_replay(
     if let Some((cases, android)) = history
         && opts.module.is_none()
         && outcome.total > 0
-        // Sandboxed counts would overwrite the plain ones for the same port.
-        && !diff_sandboxed()
+        // The counts of `diff --sandbox` would overwrite the plain ones for the same port.
+        && !sandboxed_diagnostic()
     {
         let profile =
             crate::recording::comparison_profile(opts, manifest.as_ref(), entries, cases, android);
@@ -3978,8 +4015,10 @@ fn run_diff_driver(
     let output = match limit {
         None => watched_with_input(&mut cmd, &work, input, text),
         Some(limit) => {
-            let _scratch = scratch_cwd(&mut cmd)?;
-            crate::process::output_with_input(&mut cmd, input, limit)
+            let scratch = scratch_cwd(&mut cmd)?;
+            let mut isolated = in_diff_sandbox(&cmd, &work, scratch.as_ref())?;
+            let cmd = isolated.as_mut().unwrap_or(&mut cmd);
+            crate::process::output_with_input(cmd, input, limit)
         }
     };
     read_sealed_result(opts.crate_dir, &out, "node", &key, output)
@@ -4691,6 +4730,27 @@ fn fold_into(v: i64, (lo, hi): (i64, i64)) -> i64 {
     i64::try_from(folded).unwrap_or(lo)
 }
 
+fn fit_go_arguments(params: &[crate::ts::exports::Param], args: &mut [Value]) {
+    for (p, arg) in params.iter().zip(args) {
+        if let Some(go) = &p.native_type {
+            fit_go_integers(go, arg);
+        }
+    }
+}
+
+fn fit_go_integers(go: &str, value: &mut Value) {
+    let item = go
+        .strip_prefix("[]")
+        .or_else(|| crate::codegen_go::fixed_array(go).map(|(_, item)| item));
+    if let (Some(item), Some(items)) = (item, value.as_array_mut()) {
+        for value in items {
+            fit_go_integers(item, value);
+        }
+    } else if let (Some(range), Some(v)) = (go_int_range(go), value.as_i64()) {
+        *value = json!(fold_into(v, range));
+    }
+}
+
 /// The length and item type of a parameter whose native type is a Go fixed-size array (`[4]int`).
 fn fixed_array_param(p: &crate::ts::exports::Param) -> Option<(usize, &str)> {
     p.native_type
@@ -5019,7 +5079,10 @@ pub fn scenarios_salted(
     );
     (0..count)
         .map(|_| {
-            let ctor = args_for(&class.constructor, types, &mut rng);
+            let mut ctor = args_for(&class.constructor, types, &mut rng);
+            if class.made_by.is_some() {
+                fit_go_arguments(&class.constructor, &mut ctor);
+            }
             let steps = if class.methods.is_empty() {
                 0
             } else {
@@ -5032,6 +5095,9 @@ pub fn scenarios_salted(
                 .map(|_| {
                     let m = &class.methods[rng.below(class.methods.len())];
                     let mut args = args_for(&m.params, types, &mut rng);
+                    if class.made_by.is_some() {
+                        fit_go_arguments(&m.params, &mut args);
+                    }
                     for arg in &mut args {
                         if arg.is_string() {
                             if !seen.is_empty() && rng.below(2) == 0 {
@@ -5304,17 +5370,35 @@ impl Rng {
 }
 
 thread_local! {
-    static DIFF_SANDBOX: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    static DIFF_SANDBOX: std::cell::RefCell<Option<DiffLimits>> = const { std::cell::RefCell::new(None) };
     static DEADLINE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
 }
 
-fn diff_sandboxed() -> bool {
+struct DiffLimits {
+    read_only: PathBuf,
+    diagnostic: bool,
+}
+
+pub(crate) fn diff_sandboxed() -> bool {
     DIFF_SANDBOX.with_borrow(Option::is_some)
+}
+
+fn sandboxed_diagnostic() -> bool {
+    DIFF_SANDBOX.with_borrow(|limits| limits.as_ref().is_some_and(|l| l.diagnostic))
 }
 
 /// Apply the recording limits to the host diff driver for this replay only.
 /// A build or a separate batch check is outside this driver.
 pub fn with_diff_sandbox<T>(manifest: &Manifest, replay: impl FnOnce() -> Result<T>) -> Result<T> {
+    let _limits = limit_diff(manifest, true)?;
+    replay()
+}
+
+pub(crate) fn enter_diff_sandbox(manifest: &Manifest) -> Result<DiffSandbox> {
+    limit_diff(manifest, false)
+}
+
+fn limit_diff(manifest: &Manifest, diagnostic: bool) -> Result<DiffSandbox> {
     use crate::lang::Lang;
     if manifest.kind != Kind::CAbi
         && !matches!(
@@ -5324,14 +5408,54 @@ pub fn with_diff_sandbox<T>(manifest: &Manifest, replay: impl FnOnce() -> Result
     {
         bail!("sandboxed replay does not support this language yet");
     }
-    struct Restore(Option<PathBuf>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            DIFF_SANDBOX.replace(self.0.take());
-        }
+    let read_only = manifest.root.clone();
+    Ok(DiffSandbox(DIFF_SANDBOX.replace(Some(DiffLimits {
+        read_only,
+        diagnostic,
+    }))))
+}
+
+pub struct DiffSandbox(Option<DiffLimits>);
+
+impl Drop for DiffSandbox {
+    fn drop(&mut self) {
+        DIFF_SANDBOX.replace(self.0.take());
     }
-    let _restore = Restore(DIFF_SANDBOX.replace(Some(manifest.root.clone())));
-    replay()
+}
+
+pub fn sandbox_flag() -> &'static str {
+    if diff_sandboxed() { " --sandbox" } else { "" }
+}
+
+pub(crate) fn sandbox_hint(crate_dir: &Path) -> Option<&'static str> {
+    if diff_sandboxed() || !crate::recording::sandboxed(crate_dir) {
+        return None;
+    }
+    enter_diff_sandbox(&Manifest::load(crate_dir).ok()?).ok()?;
+    Some(
+        "recorded with `--sandbox`, replay it with `--sandbox` too: the original had no network \
+         and a read-only repository, and here the port ran without these limits. `enable` and \
+         `report` replay as the last `gate` did",
+    )
+}
+
+fn in_diff_sandbox(
+    cmd: &Command,
+    work: &Path,
+    scratch: Option<&Scratch>,
+) -> Result<Option<Command>> {
+    let limits = DIFF_SANDBOX.with_borrow(|l| l.as_ref().map(|l| l.read_only.clone()));
+    let Some(read_only) = limits else {
+        return Ok(None);
+    };
+    crate::process::Sandbox {
+        read_only: &read_only,
+        scratch: scratch.map_or(work, |s| s.0.as_path()),
+        writable: &[work],
+        loopback: false,
+    }
+    .wrap(cmd, true)
+    .map(Some)
 }
 
 pub(crate) struct Deadline(Option<std::time::Instant>);
@@ -6167,19 +6291,8 @@ fn watched_run(
     let scratch = scratch_cwd(cmd)?;
     let progress = work.join("diff-progress");
     cmd.env("RUST_ANYTHING_PROGRESS", &progress);
-    let mut isolated;
-    let cmd = if let Some(read_only) = DIFF_SANDBOX.with_borrow(Clone::clone) {
-        isolated = crate::process::Sandbox {
-            read_only: &read_only,
-            scratch: scratch.as_ref().map_or(work, |s| s.0.as_path()),
-            writable: &[work],
-            loopback: false,
-        }
-        .wrap(cmd, true)?;
-        &mut isolated
-    } else {
-        cmd
-    };
+    let mut isolated = in_diff_sandbox(cmd, work, scratch.as_ref())?;
+    let cmd = isolated.as_mut().unwrap_or(cmd);
     let timeout = case_timeout();
     let output = match crate::process::output_watched(cmd, input, &progress, timeout)? {
         crate::process::Watched::Done(output) => output,
@@ -7483,6 +7596,72 @@ mod tests {
         );
         assert!(lengths.iter().all(|&n| n == 4 || n == 5), "{lengths:?}");
         assert!(traps.iter().any(|args| args[0][0] == i64::MAX));
+    }
+
+    fn go_counter() -> crate::ts::exports::ExportedClass {
+        let source = "package counter\n\ntype Counter struct{ n int }\n\n\
+             func NewCounter(step uint8) *Counter { return &Counter{n: int(step)} }\n\n\
+             func (c *Counter) Add(by int8, name string) int { return c.n }\n\n\
+             func (c *Counter) Write(data []byte, rows [][]int16, pair [2]uint16) int { return c.n }\n";
+        let (functions, mut classes) =
+            crate::lang::go::file_exports("counter/counter.go", source, &[]);
+        assert_eq!(functions.len(), 1, "{functions:?}");
+        assert_eq!(classes[0].blocker, None);
+        classes.remove(0)
+    }
+
+    #[test]
+    fn bench_has_a_row_for_a_go_class() {
+        let m: Manifest = serde_json::from_value(json!({
+            "schema": crate::bridge::SCHEMA, "root": ".", "unit": "counter/", "language": "go",
+            "kind": "ffi", "crate_name": "counter-rs", "exports": [], "classes": [go_counter()],
+        }))
+        .unwrap();
+        let timed = |ns: f64| json!({ "class Counter": { "cases": 4, "ns": ns } });
+        let rows = super::bench_rows(
+            &m,
+            timed(300.0).as_object().unwrap(),
+            timed(100.0).as_object().unwrap(),
+        );
+        let [row] = rows.as_slice() else {
+            panic!("{rows:?}")
+        };
+        assert_eq!((row.name.as_str(), row.cases), ("class Counter", 4));
+        assert_eq!(row.speedup, 3.0);
+    }
+
+    #[test]
+    fn a_go_class_gets_integers_that_fit_its_parameters() {
+        let class = go_counter();
+        let scenarios = super::scenarios(&class, 200, &[]);
+        let fits = |v: &Value, range: std::ops::RangeInclusive<i64>| {
+            v.as_i64().is_some_and(|n| range.contains(&n))
+        };
+        for scenario in &scenarios {
+            assert!(fits(&scenario["ctor"][0], 0..=255), "{scenario}");
+            for call in scenario["calls"].as_array().unwrap() {
+                let args = &call["args"];
+                if call["method"] == "Add" {
+                    assert!(fits(&args[0], -128..=127), "{scenario}");
+                    continue;
+                }
+                let items = |list: &Value| list.as_array().unwrap().clone();
+                assert!(
+                    items(&args[0]).iter().all(|n| fits(n, 0..=255)),
+                    "{scenario}"
+                );
+                for row in items(&args[1]) {
+                    assert!(
+                        items(&row).iter().all(|n| fits(n, -32768..=32767)),
+                        "{scenario}"
+                    );
+                }
+                assert!(
+                    items(&args[2]).iter().all(|n| fits(n, 0..=65535)),
+                    "{scenario}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -9927,6 +10106,33 @@ mod unknown_name_tests {
             .unwrap_err()
         );
         assert!(err.contains("unknown field `cals`"), "{err}");
+    }
+
+    #[test]
+    fn an_input_line_for_a_go_class_names_a_ported_method() {
+        let source = "package counter\n\ntype Counter struct{ n int }\n\n\
+             func NewCounter(step int) *Counter { return &Counter{n: step} }\n\n\
+             func (c *Counter) Add(by int) int { return c.n }\n\n\
+             func (c *Counter) Size() int { return c.n }\n";
+        let mut m = unit(&[], &[], &[]);
+        m.language = crate::lang::Lang::Go;
+        m.classes = crate::lang::go::file_exports("counter.go", source, &[]).1;
+        let opts = RecordOptions {
+            crate_dir: Path::new("."),
+            count: 0,
+            inputs: None,
+            module: None,
+            resolve_from: None,
+            node_args: &[],
+            sandbox: false,
+        };
+        let read = |line: &str| parse_inputs(&opts, &m, line, |n| format!("in.jsonl:{n}"));
+        let good = r#"{"class":"Counter","ctor":[1],"calls":[{"method":"Add","args":[1]}]}"#;
+        assert_eq!(read(good).unwrap().len(), 1);
+        assert_eq!(
+            read(&good.replace("Add", "Drop")).unwrap_err().to_string(),
+            "in.jsonl:1: `Counter` has no ported method `Drop` (methods: Add, Size)"
+        );
     }
 
     #[test]

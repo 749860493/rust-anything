@@ -95,6 +95,8 @@ pub struct ExportedClass {
     pub methods: Vec<ExportedFn>,
     /// Set when the class cannot cross a bridge as it is (inheritance, public fields, ...).
     pub blocker: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_by: Option<ExportedFn>,
 }
 
 /// A JS constructor assigning `this.x = ...` exposes a field just like a class declaration
@@ -414,6 +416,7 @@ pub(crate) fn classes_with_stdout(path: &str, source: &str) -> Vec<(ExportedClas
                 constructor,
                 methods,
                 blocker: (!blockers.is_empty()).then(|| blockers.join(", ")),
+                made_by: None,
             },
             stdout,
         ));

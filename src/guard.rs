@@ -1038,15 +1038,20 @@ fn changes(before: &Snapshot, now: &Snapshot) -> Vec<Change> {
     out
 }
 
-fn surroundings(before: &Snapshot, now: &Snapshot) -> Vec<Change> {
+fn surroundings(
+    before: &Snapshot,
+    now: &Snapshot,
+    unchanged: impl Fn(&str) -> bool,
+) -> Vec<Change> {
     let mut out = Vec::new();
-    if let (Some(was), Some(is)) = (&before.original, &now.original)
-        && was != is
-    {
+    if let (Some(was), Some(is)) = (&before.original, &now.original) {
         let names: BTreeSet<_> = was.keys().chain(is.keys()).collect();
         let differ: Vec<_> = names
             .into_iter()
-            .filter(|f| was.get(*f) != is.get(*f))
+            .filter(|f| match (was.get(*f), is.get(*f)) {
+                (None, Some(_)) => !unchanged(f),
+                (was, is) => was != is,
+            })
             .map(String::as_str)
             .collect();
         const SHOWN: usize = 5;
@@ -1054,10 +1059,12 @@ fn surroundings(before: &Snapshot, now: &Snapshot) -> Vec<Change> {
         if differ.len() > SHOWN {
             shown.push_str(&format!(" and {} more", differ.len() - SHOWN));
         }
-        out.push(change(
-            format!("the original changed: {shown}"),
-            &json!([was, is]),
-        ));
+        if !differ.is_empty() {
+            out.push(change(
+                format!("the original changed: {shown}"),
+                &json!([was, is]),
+            ));
+        }
     }
     let keys: BTreeSet<_> = before.cargo.keys().chain(now.cargo.keys()).collect();
     for key in keys {
@@ -1434,7 +1441,15 @@ fn compare(crate_dir: &Path, base: &str) -> Result<Comparison> {
         .with_context(|| format!("the crate as it was in {base}"))?;
     let mut changes = changes(&before, &now);
     if there.is_some() {
-        changes.extend(surroundings(&before, &now));
+        let unchanged = |file: &str| {
+            let path = gate::lexical(&root.join(file));
+            path.strip_prefix(&repo).is_ok_and(|path| {
+                let path = slashed(path);
+                git(&repo, &["cat-file", "-e", &format!("{commit}:{path}")]).is_ok()
+                    && diff_since(&repo, &commit, &path).is_ok_and(|diff| diff.is_empty())
+            })
+        };
+        changes.extend(surroundings(&before, &now, unchanged));
         if before.original.is_none() || now.original.is_none() {
             changes.extend(original_differs(&repo, &commit, &root, manifest.as_ref())?);
         }
@@ -1460,8 +1475,18 @@ fn original_differs(
     }) else {
         return Ok(None);
     };
-    let spec = format!(":(top,literal){unit}");
-    let diff = git(
+    let diff = diff_since(repo, commit, &unit)?;
+    Ok((!diff.is_empty()).then(|| {
+        change(
+            format!("the original changed: {unit}"),
+            &json!(sha256_hex(&diff)),
+        )
+    }))
+}
+
+fn diff_since(repo: &Path, commit: &str, path: &str) -> Result<Vec<u8>> {
+    let spec = format!(":(top,literal){path}");
+    git(
         repo,
         &[
             "diff",
@@ -1472,13 +1497,7 @@ fn original_differs(
             "--",
             &spec,
         ],
-    )?;
-    Ok((!diff.is_empty()).then(|| {
-        change(
-            format!("the original changed: {unit}"),
-            &json!(sha256_hex(&diff)),
-        )
-    }))
+    )
 }
 
 pub(crate) fn check(
@@ -2342,6 +2361,38 @@ mod tests {
             !found.passed && found.detail.contains("the original changed: src/a.ts"),
             "{}",
             found.detail
+        );
+    }
+
+    #[test]
+    fn a_file_the_recording_names_only_now_is_compared_with_the_commit() {
+        let repo = Repo::new();
+        repo.write("src/b.ts", "export const limit = 3\n");
+        repo.commit();
+        let named = |file: &str| {
+            repo.put(
+                RECORDED_FROM,
+                &recorded_from(|r| r["file_sha256"][file] = json!("bb")),
+            );
+            repo.check("main", &[]).0
+        };
+        let known = named("src/b.ts");
+        assert!(known.passed, "{}", known.detail);
+
+        repo.write("src/b.ts", "export const limit = 4\n");
+        let edited = named("src/b.ts");
+        assert!(
+            !edited.passed && edited.detail.contains("the original changed: src/b.ts"),
+            "{}",
+            edited.detail
+        );
+
+        repo.write("src/c.ts", "export const more = 1\n");
+        let new = named("src/c.ts");
+        assert!(
+            !new.passed && new.detail.contains("the original changed: src/c.ts"),
+            "{}",
+            new.detail
         );
     }
 

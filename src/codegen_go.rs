@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::bridge::Manifest;
-use crate::ts::exports::ExportedFn;
+use crate::ts::exports::{ExportedClass, ExportedFn};
 
 /// The result types of a Go function, without the trailing `error`, and whether it has one.
 pub fn results(f: &ExportedFn) -> (Vec<String>, bool) {
@@ -150,9 +150,11 @@ fn qualify(t: &str) -> String {
 
 /// Every named type the exported signatures use.
 pub fn used_types(m: &Manifest) -> Vec<String> {
+    let made = m.classes.iter().flat_map(|c| &c.constructor);
     let mut names: Vec<String> = m
         .exports
         .iter()
+        .chain(m.classes.iter().flat_map(|c| &c.methods))
         .flat_map(|f| {
             f.params
                 .iter()
@@ -160,6 +162,7 @@ pub fn used_types(m: &Manifest) -> Vec<String> {
                 .chain(results(f).0)
                 .collect::<Vec<_>>()
         })
+        .chain(made.filter_map(|p| p.native_type.clone()))
         .flat_map(|t| local_types(&t))
         .collect();
     names.sort();
@@ -736,9 +739,19 @@ pub fn wrapper(m: &Manifest, api: &crate::codegen::PortApi) -> String {
     let lib = m.lib_name();
     let sources = unit_sources(m);
     let mut used_types = used_types(m);
-    let functions: Vec<String> = m.exports.iter().map(|export| export.name.clone()).collect();
+    let functions: Vec<String> = m
+        .exports
+        .iter()
+        .chain(m.classes.iter().filter_map(|c| c.made_by.as_ref()))
+        .map(|f| f.name.clone())
+        .chain(m.classes.iter().flat_map(|c| {
+            let of = |f: &ExportedFn| format!("{}.{}", c.name, f.name);
+            c.methods.iter().map(of)
+        }))
+        .collect();
     used_types.extend(crate::lang::go::used_exported_aliases(&sources, &functions));
-    let types = crate::lang::go::type_decls(&sources, &used_types);
+    let classes: Vec<String> = m.classes.iter().map(|c| c.name.clone()).collect();
+    let types = crate::lang::go::type_decls_beside(&sources, &used_types, &classes);
     let sentinels = crate::lang::go::sentinel_errors(&sources);
     let typed_fns: Vec<&str> = api
         .functions
@@ -762,6 +775,11 @@ pub fn wrapper(m: &Manifest, api: &crate::codegen::PortApi) -> String {
             .iter()
             .zip(port.visible())
             .any(|(p, (_, ty, _))| port_takes_bytes_json(&p.ts_type, ty))
+    }) || class_signatures(m, api).any(|(e, port)| {
+        e.params
+            .iter()
+            .zip(&port.params)
+            .any(|(p, (_, ty))| port_takes_bytes_json(&p.ts_type, ty))
     });
     let extra_imports = match (sentinels.is_empty(), any_effects) {
         (true, false) => "\t\"strings\"\n",
@@ -789,7 +807,7 @@ pub fn wrapper(m: &Manifest, api: &crate::codegen::PortApi) -> String {
         unit = m.unit,
         typed_c = typed_prototypes(m, api),
     );
-    for t in types {
+    for (_, t) in types {
         let _ = write!(out, "\n{t}\n");
     }
     emit_sentinel_lookup(&mut out, &sentinels);
@@ -803,10 +821,11 @@ type rustAnythingAnswer struct {
 }
 
 func rustAnythingCall(name string, args ...any) (json.RawMessage, error) {
+	values := make([]any, len(args))
 	for i, a := range args {
-		args[i] = rustAnythingEncode(a)
+		values[i] = rustAnythingEncode(a)
 	}
-	encoded, err := json.Marshal(args)
+	encoded, err := json.Marshal(values)
 	if err != nil {
 		panic(err)
 	}
@@ -874,25 +893,7 @@ func rustAnythingMust(err error) {
             _ => format!(" ({})", all_results.join(", ")),
         };
         let port_fn = api.functions.iter().find(|p| p.js_name == f.name);
-        let port_visible: Vec<&str> = port_fn
-            .map(|p| p.visible().into_iter().map(|(_, ty, _)| ty).collect())
-            .unwrap_or_default();
-        let args: Vec<String> = (0..f.params.len())
-            .map(|i| {
-                let arg = wrapper_arg(i);
-                let port_ty = port_visible.get(i).copied().unwrap_or("");
-                if port_takes_bytes_json(&f.params[i].ts_type, port_ty) {
-                    format!("rustAnythingEncodeBytes({arg})")
-                } else {
-                    arg
-                }
-            })
-            .collect();
-        let call_args = if args.is_empty() {
-            String::new()
-        } else {
-            format!(", {}", args.join(", "))
-        };
+        let call_args = wrapper_call_args(f, port_fn);
         let _ = writeln!(
             out,
             "\n// {} is the Rust port of `{}` (`{}:{}`).\nfunc {}({}){ret} {{",
@@ -903,12 +904,6 @@ func rustAnythingMust(err error) {
             f.name,
             params
         );
-        let names: Vec<String> = (0..results.len()).map(|i| format!("r{i}")).collect();
-        let decls: String = results
-            .iter()
-            .enumerate()
-            .map(|(i, t)| format!("\tvar r{i} {t}\n"))
-            .collect();
         let effects = port_fn.filter(|p| p.has_effects());
         if let Some(port) = effects {
             let visible = port.visible();
@@ -951,52 +946,223 @@ func rustAnythingMust(err error) {
             );
         }
         let err_var = if effects.is_some() { "err2" } else { "err" };
-        if fallible {
-            let _ = writeln!(
-                out,
-                "\tif {err_var} != nil {{\n{decls}\t\treturn {}\n\t}}",
-                {
-                    let mut r = names.clone();
-                    r.push(err_var.into());
-                    r.join(", ")
-                }
-            );
-        } else {
-            let _ = writeln!(out, "\trustAnythingMust({err_var})");
-        }
-        out.push_str(&decls);
-        match results.len() {
-            0 => {}
-            1 => out.push_str("\trustAnythingMust(rustAnythingDecode(raw, &r0))\n"),
-            n => {
-                let _ = writeln!(
-                    out,
-                    "\tvar parts []json.RawMessage\n\trustAnythingMust(json.Unmarshal(raw, &parts))\n\
-                     \tif len(parts) != {n} {{\n\t\tpanic(\"rust-anything: expected {n} results\")\n\t}}"
-                );
-                for i in 0..n {
-                    let _ = writeln!(
-                        out,
-                        "\trustAnythingMust(rustAnythingDecode(parts[{i}], &r{i}))"
-                    );
-                }
-            }
-        }
-        let mut r = names;
-        if fallible {
-            r.push("nil".into());
-        }
-        if r.is_empty() {
-            out.push_str("}\n");
-        } else {
-            let _ = writeln!(out, "\treturn {}\n}}", r.join(", "));
-        }
+        out.push_str(&wrapper_answer(&results, fallible, err_var));
+    }
+    if !m.classes.is_empty() {
+        out.push_str(OBJECT_HELPERS_GO);
+    }
+    for class in &m.classes {
+        out.push_str(&class_go(class, api));
     }
     if need_byte_slice_check {
         out.push_str(BYTE_SLICE_CHECK_GO);
     }
     // Validated with the Rust side in `ffi_bindings`.
     out.push_str(&crate::codegen_batch_native::go_wrapper(m, api).unwrap_or_default());
+    out
+}
+
+fn wrapper_call_args(f: &ExportedFn, port: Option<&crate::codegen::PortFn>) -> String {
+    let taken = port
+        .map(crate::codegen::PortFn::visible)
+        .unwrap_or_default();
+    let args = f.params.iter().enumerate().map(|(i, p)| {
+        let arg = wrapper_arg(i);
+        let port_ty = taken.get(i).map_or("", |(_, ty, _)| *ty);
+        if port_takes_bytes_json(&p.ts_type, port_ty) {
+            format!(", rustAnythingEncodeBytes({arg})")
+        } else {
+            format!(", {arg}")
+        }
+    });
+    args.collect()
+}
+
+fn wrapper_answer(results: &[String], fallible: bool, err_var: &str) -> String {
+    let mut out = String::new();
+    let names: Vec<String> = (0..results.len()).map(|i| format!("r{i}")).collect();
+    let decls: String = results
+        .iter()
+        .enumerate()
+        .map(|(i, t)| format!("\tvar r{i} {t}\n"))
+        .collect();
+    if fallible {
+        let _ = writeln!(
+            out,
+            "\tif {err_var} != nil {{\n{decls}\t\treturn {}\n\t}}",
+            {
+                let mut r = names.clone();
+                r.push(err_var.into());
+                r.join(", ")
+            }
+        );
+    } else {
+        let _ = writeln!(out, "\trustAnythingMust({err_var})");
+    }
+    out.push_str(&decls);
+    match results.len() {
+        0 => {}
+        1 => out.push_str("\trustAnythingMust(rustAnythingDecode(raw, &r0))\n"),
+        n => {
+            let _ = writeln!(
+                out,
+                "\tvar parts []json.RawMessage\n\trustAnythingMust(json.Unmarshal(raw, &parts))\n\
+                 \tif len(parts) != {n} {{\n\t\tpanic(\"rust-anything: expected {n} results\")\n\t}}"
+            );
+            for i in 0..n {
+                let _ = writeln!(
+                    out,
+                    "\trustAnythingMust(rustAnythingDecode(parts[{i}], &r{i}))"
+                );
+            }
+        }
+    }
+    let mut r = names;
+    if fallible {
+        r.push("nil".into());
+    }
+    if r.is_empty() {
+        out.push_str("}\n");
+    } else {
+        let _ = writeln!(out, "\treturn {}\n}}", r.join(", "));
+    }
+    out
+}
+
+fn class_signatures<'a>(
+    m: &'a Manifest,
+    api: &'a crate::codegen::PortApi,
+) -> impl Iterator<Item = (&'a ExportedFn, &'a crate::codegen::PortFn)> {
+    m.classes
+        .iter()
+        .filter_map(|class| {
+            let port = api.classes.iter().find(|p| p.js_name == class.name)?;
+            Some((class, port))
+        })
+        .flat_map(|(class, port)| {
+            let made = class.made_by.iter().map(|f| (f, &port.constructor));
+            made.chain(class.methods.iter().filter_map(|f| {
+                let (method, _) = port.methods.iter().find(|(p, _)| p.js_name == f.name)?;
+                Some((f, method))
+            }))
+        })
+}
+
+fn pointer_receiver(f: &ExportedFn) -> bool {
+    f.prototype
+        .as_deref()
+        .and_then(|p| p.strip_prefix("func")?.trim_start().strip_prefix('('))
+        .and_then(|p| p.split(')').next())
+        .is_some_and(|receiver| receiver.contains('*'))
+}
+
+const OBJECT_HELPERS_GO: &str = r#"
+// rustAnythingObject is a value that lives in Rust, known here by its number. When Go drops the
+// last copy of it, the finalizer drops the Rust value. The class makes it an object with a pointer:
+// Go frees small objects without one in groups, so their finalizers can run much later.
+type rustAnythingObject struct {
+	turn   sync.Mutex
+	class  string
+	number uint64
+}
+
+func rustAnythingKeep(class string, answer json.RawMessage) *rustAnythingObject {
+	object := &rustAnythingObject{class: class}
+	rustAnythingMust(json.Unmarshal(answer, &object.number))
+	runtime.SetFinalizer(object, func(object *rustAnythingObject) {
+		defer func() { _ = recover() }()
+		_, _ = rustAnythingCall("rust_anything.drop", object.number)
+	})
+	return object
+}
+
+func (object *rustAnythingObject) call(method string, args ...any) (json.RawMessage, error) {
+	if object == nil {
+		panic("rust-anything: `" + method + "` was called on a value that its constructor did not make")
+	}
+	object.turn.Lock()
+	defer object.turn.Unlock()
+	defer runtime.KeepAlive(object)
+	return rustAnythingCall(method, append([]any{object.number}, args...)...)
+}
+"#;
+
+fn class_go(class: &ExportedClass, api: &crate::codegen::PortApi) -> String {
+    let Some(made_by) = &class.made_by else {
+        return String::new();
+    };
+    let name = &class.name;
+    let port = api.classes.iter().find(|p| p.js_name == *name);
+    let mut out = format!(
+        "\n// {name} is the Rust port of `{name}` (`{}:{}`): its state lives in Rust. A copy of it is\n\
+         // the same value, and two values cannot be compared with `==`.\n\
+         type {name} struct {{\n\t_      [0]func()\n\tobject *rustAnythingObject\n}}\n",
+        class.file, class.line
+    );
+    let (made, fallible) = results(made_by);
+    let made = made.concat();
+    let pointer = made.starts_with('*');
+    let _ = writeln!(
+        out,
+        "\n// {} is the Rust port of `{}` (`{}:{}`).\nfunc {}({}) {} {{\n\traw, err := rustAnythingCall(\"{name}.new\"{})",
+        made_by.name,
+        made_by.prototype.as_deref().unwrap_or(&made_by.name),
+        made_by.file,
+        made_by.line,
+        made_by.name,
+        wrapper_params(made_by),
+        if fallible {
+            format!("({made}, error)")
+        } else {
+            made.clone()
+        },
+        wrapper_call_args(made_by, port.map(|p| &p.constructor)),
+    );
+    let (value, none) = if pointer {
+        (format!("&{name}"), "nil".to_string())
+    } else {
+        (name.clone(), format!("{name}{{}}"))
+    };
+    let (failed, tail) = if fallible {
+        (
+            format!("\tif err != nil {{\n\t\treturn {none}, err\n\t}}\n"),
+            ", nil",
+        )
+    } else {
+        ("\trustAnythingMust(err)\n".to_string(), "")
+    };
+    let _ = writeln!(
+        out,
+        "{failed}\treturn {value}{{object: rustAnythingKeep(\"{name}\", raw)}}{tail}\n}}"
+    );
+    for f in &class.methods {
+        let (results, fallible) = results(f);
+        let mut types = results.clone();
+        if fallible {
+            types.push("error".into());
+        }
+        let ret = match types.as_slice() {
+            [] => String::new(),
+            [one] => format!(" {one}"),
+            many => format!(" ({})", many.join(", ")),
+        };
+        let method = port.and_then(|p| p.methods.iter().find(|(p, _)| p.js_name == f.name));
+        let _ = writeln!(
+            out,
+            "\n// {} is the Rust port of `{}` (`{}:{}`).\nfunc (raSelf {}{name}) {}({}){ret} {{\n\t{}, err := raSelf.object.call(\"{name}.{}\"{})",
+            f.name,
+            f.prototype.as_deref().unwrap_or(&f.name),
+            f.file,
+            f.line,
+            if pointer_receiver(f) { "*" } else { "" },
+            f.name,
+            wrapper_params(f),
+            if results.is_empty() { "_" } else { "raw" },
+            f.name,
+            wrapper_call_args(f, method.map(|(p, _)| p)),
+        );
+        out.push_str(&wrapper_answer(&results, fallible, "err"));
+    }
     out
 }
 
@@ -1064,6 +1230,141 @@ fn port_takes_bytes_json(ts_type: &str, port_ty: &str) -> bool {
         GoStringShape::Seq => matches!(base, "Vec<Vec<u8>>" | "Option<Vec<Vec<u8>>>"),
         GoStringShape::None => false,
     }
+}
+
+fn cannot_hold_go_string(shape: GoStringShape, port_ty: &str) -> bool {
+    let inside = |ty: &str, outer: &str| -> Option<String> {
+        Some(ty.strip_prefix(outer)?.strip_suffix('>')?.to_string())
+    };
+    let ty: String = port_ty.chars().filter(|c| !c.is_whitespace()).collect();
+    let ty = ty.strip_prefix("&mut").unwrap_or(&ty);
+    let ty = inside(ty, "Option<").unwrap_or_else(|| ty.to_string());
+    let number = matches!(
+        ty.as_str(),
+        "i8" | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+            | "isize"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "usize"
+            | "f32"
+            | "f64"
+            | "bool"
+    );
+    match shape {
+        GoStringShape::None => false,
+        GoStringShape::Scalar => number || (ty.starts_with("Vec<") && ty != "Vec<u8>"),
+        GoStringShape::Seq => {
+            number
+                || ty == "String"
+                || inside(&ty, "Vec<")
+                    .is_some_and(|item| cannot_hold_go_string(GoStringShape::Scalar, &item))
+        }
+    }
+}
+
+fn string_type_advice(shape: GoStringShape, port_ty: &str) -> String {
+    let by = if port_ty.trim().starts_with("&mut ") {
+        "&mut "
+    } else {
+        ""
+    };
+    let (text, bytes) = match shape {
+        GoStringShape::Seq => ("Vec<String>", "Vec<Vec<u8>>"),
+        _ => ("String", "Vec<u8>"),
+    };
+    format!("use `{by}{text}`, or `{by}{bytes}` for the exact bytes")
+}
+
+pub(crate) fn check_ported_types(
+    m: &Manifest,
+    api: &crate::codegen::PortApi,
+) -> Result<(), String> {
+    let mut problems = Vec::new();
+    for class in &m.classes {
+        let Some(port) = api.classes.iter().find(|p| p.js_name == class.name) else {
+            problems.push(format!(
+                "`{0}`: no `pub struct` with the line \"/// Port of class `{0}`.\" above it and a \
+                 `pub fn new`",
+                class.name
+            ));
+            continue;
+        };
+        if port.constructor.has_effects() {
+            problems.push(format!("`{}`: `new` cannot take `&mut`", class.name));
+        }
+        for method in &class.methods {
+            let rust = crate::bridge::snake_case(&method.name);
+            match port.methods.iter().find(|(f, _)| f.js_name == method.name) {
+                None => problems.push(format!("`{}`: no `pub fn {rust}`", class.name)),
+                Some((f, _)) if f.has_effects() => problems.push(format!(
+                    "`{}`: `{rust}` cannot take `&mut`, only its result goes back to Go",
+                    class.name
+                )),
+                Some(_) => {}
+            }
+        }
+    }
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "src/port.rs does not fit the Go types it ports:\n{}",
+        problems.join("\n")
+    ))
+}
+
+pub(crate) fn check_string_types(
+    m: &Manifest,
+    api: &crate::codegen::PortApi,
+) -> Result<(), String> {
+    let mut problems = Vec::new();
+    let functions = api.functions.iter().filter_map(|f| {
+        let e = m.exports.iter().find(|e| e.name == f.js_name)?;
+        Some((e, f))
+    });
+    for (e, f) in functions.chain(class_signatures(m, api)) {
+        let name = m
+            .classes
+            .iter()
+            .find(|c| c.methods.iter().any(|method| std::ptr::eq(method, e)))
+            .map_or_else(|| e.name.clone(), |c| format!("{}.{}", c.name, e.name));
+        let taken = f
+            .params
+            .iter()
+            .filter(|(n, t)| !crate::codegen::PortFn::is_stdout_sink(n, t));
+        for (p, (param, ty)) in e.params.iter().zip(taken) {
+            let shape = go_string_shape(&p.ts_type);
+            if cannot_hold_go_string(shape, ty) {
+                problems.push(format!(
+                    "`{name}`: parameter `{param}` (Go `{}`) is `{ty}`: {}",
+                    p.native_type.as_deref().unwrap_or(&p.ts_type),
+                    string_type_advice(shape, ty)
+                ));
+            }
+        }
+        let shape = go_string_shape(&e.returns);
+        if cannot_hold_go_string(shape, &f.ret) {
+            problems.push(format!(
+                "`{name}`: the result (Go `{}`) is `{}`: {}",
+                results(e).0.first().unwrap_or(&e.returns),
+                f.ret,
+                string_type_advice(shape, &f.ret)
+            ));
+        }
+    }
+    if problems.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "src/port.rs has types that cannot hold a Go string:\n{}",
+        problems.join("\n")
+    ))
 }
 
 const BYTES_ENCODE_HELPERS_GO: &str = r#"
@@ -2058,6 +2359,65 @@ pub(crate) fn wrapper_driver(m: &Manifest, import_path: &str, wrapper: &Path) ->
     driver(&generated, import_path)
 }
 
+fn driver_args(f: &ExportedFn, misfit: &str) -> (String, String) {
+    let mut decode = String::new();
+    for (i, p) in f.params.iter().enumerate() {
+        let t = qualify(p.native_type.as_deref().unwrap_or("any"));
+        let _ = writeln!(
+            decode,
+            "\t\tvar a{i} {t}\n\t\tif rustAnythingDecode(argAt(args, {i}), &a{i}) != nil {{\n\t\t\treturn {misfit}\n\t\t}}"
+        );
+    }
+    let names: Vec<String> = (0..f.params.len()).map(|i| format!("a{i}")).collect();
+    (decode, names.join(", "))
+}
+
+fn driver_classes(m: &Manifest) -> (String, String) {
+    let mut constructors = String::new();
+    let mut methods = String::new();
+    for class in &m.classes {
+        let Some(made_by) = &class.made_by else {
+            continue;
+        };
+        let (decode, args) = driver_args(made_by, "true, nil, nil");
+        let made = results(made_by);
+        let object = qualify(&made.0.concat());
+        let _ = writeln!(
+            constructors,
+            "\tcase {}:\n{decode}\t\treturn true, []any{{{args}}}, func() (any, error) {{\n\t\t\treturn pkg.{}({args}){}\n\t\t}}",
+            crate::codegen::quoted(&class.name),
+            made_by.name,
+            if made.1 { "" } else { ", nil" }
+        );
+        for f in &class.methods {
+            let (decode, args) = driver_args(f, "nil, nil");
+            let (results, fallible) = results(f);
+            let call = format!("object.({object}).{}({args})", f.name);
+            let names: Vec<String> = (0..results.len()).map(|i| format!("r{i}")).collect();
+            let run = match (results.len(), fallible) {
+                (0, false) => format!("{call}\n\t\t\treturn nil, nil"),
+                (0, true) => format!("return nil, {call}"),
+                (1, false) => format!("return {call}, nil"),
+                (1, true) => format!("return {call}"),
+                (_, false) => format!(
+                    "{names} := {call}\n\t\t\treturn several{{{names}}}, nil",
+                    names = names.join(", ")
+                ),
+                (_, true) => format!(
+                    "{names}, err := {call}\n\t\t\treturn several{{{names}}}, err",
+                    names = names.join(", ")
+                ),
+            };
+            let _ = writeln!(
+                methods,
+                "\tcase {}:\n{decode}\t\treturn []any{{{args}}}, func(object any) (any, error) {{\n\t\t\t{run}\n\t\t}}",
+                crate::codegen::quoted(&format!("{}.{}", class.name, f.name)),
+            );
+        }
+    }
+    (constructors, methods)
+}
+
 /// A `main` package that calls `import_path`'s functions by name: record, diff and bench.
 pub fn driver(m: &Manifest, import_path: &str) -> String {
     let sentinels = sentinel_errors_for(m);
@@ -2066,9 +2426,15 @@ pub fn driver(m: &Manifest, import_path: &str) -> String {
     let mut diff_types = String::from(
         "func rustAnythingNormalizeDiffCase(name string, values map[string]any) {\n\tswitch name {\n",
     );
-    for f in &m.exports {
-        let (results, fallible) = results(f);
-        let _ = writeln!(diff_types, "\tcase {}:", crate::codegen::quoted(&f.name));
+    let functions = m.exports.iter().map(|f| (f.name.clone(), f));
+    let of_classes = m.classes.iter().flat_map(|c| {
+        c.methods
+            .iter()
+            .map(move |f| (format!("{}.{}", c.name, f.name), f))
+    });
+    for (name, f) in functions.chain(of_classes) {
+        let (results, _) = results(f);
+        let _ = writeln!(diff_types, "\tcase {}:", crate::codegen::quoted(&name));
         if results.len() == 1 {
             let ty = qualify(&results[0]);
             let _ = writeln!(
@@ -2104,40 +2470,27 @@ pub fn driver(m: &Manifest, import_path: &str) -> String {
                 "\t\tif value, ok := values[\"args_after\"]; ok {{\n\t\t\tdeclared := []reflect.Type{{{types}}}\n\t\t\tif rustAnythingTypesHaveStringMap(declared...) {{ values[\"args_after\"] = rustAnythingNormalizeMapNullList(value, declared...) }}\n\t\t}}"
             );
         }
-        let _ = writeln!(cases, "\tcase {}:", crate::codegen::quoted(&f.name));
-        let mut args = Vec::new();
-        for (i, p) in f.params.iter().enumerate() {
-            let t = qualify(p.native_type.as_deref().unwrap_or("any"));
-            let _ = writeln!(
-                cases,
-                "\t\tvar a{i} {t}\n\t\tif rustAnythingDecode(argAt(args, {i}), &a{i}) != nil {{\n\t\t\treturn invalid\n\t\t}}"
-            );
-            args.push(format!("a{i}"));
-        }
-        let _ = writeln!(prepares, "\tcase {}:", crate::codegen::quoted(&f.name));
-        for (i, p) in f.params.iter().enumerate() {
-            let t = qualify(p.native_type.as_deref().unwrap_or("any"));
-            let _ = writeln!(
-                prepares,
-                "\t\tvar a{i} {t}\n\t\tif rustAnythingDecode(argAt(args, {i}), &a{i}) != nil {{\n\t\t\treturn nil\n\t\t}}"
-            );
-        }
+    }
+    for f in &m.exports {
+        let (results, fallible) = results(f);
+        let case = crate::codegen::quoted(&f.name);
+        let (decode, args) = driver_args(f, "invalid");
+        let _ = write!(cases, "\tcase {case}:\n{decode}");
         let _ = writeln!(
             prepares,
-            "\t\treturn func() {{ pkg.{}({}) }}",
+            "\tcase {case}:\n{}\t\treturn func() {{ pkg.{}({args}) }}",
+            driver_args(f, "nil").0,
             f.name,
-            args.join(", ")
         );
         let mut lhs: Vec<String> = (0..results.len()).map(|i| format!("r{i}")).collect();
         if fallible {
             lhs.push("err".into());
         }
-        let call = format!("pkg.{}({})", f.name, args.join(", "));
+        let call = format!("pkg.{}({args})", f.name);
         // Keep the decoded arguments in scope for the deferred snapshot, including after a panic.
         let _ = writeln!(
             cases,
-            "\t\tstate := []any{{{}}}\n\t\tbefore = driverState(state)\n\t\tstartCapture()\n\t\tcapturedArgs = state",
-            args.join(", ")
+            "\t\tstate := []any{{{args}}}\n\t\tbefore = driverState(state)\n\t\tstartCapture()\n\t\tcapturedArgs = state"
         );
         if lhs.is_empty() {
             let _ = writeln!(cases, "\t\t{call}");
@@ -2150,7 +2503,7 @@ pub fn driver(m: &Manifest, import_path: &str) -> String {
         );
         if fallible {
             cases.push_str(
-                "\t\tif err != nil {\n\t\t\tres := map[string]any{\"error\": err.Error(), \"fx\": fx, \"now\": now}\n\t\t\tif s, placeholder := rustAnythingSentinelName(err); s != \"\" {\n\t\t\t\tres[\"sentinel\"] = s\n\t\t\t\tif placeholder { res[\"sentinel_placeholder\"] = true }\n\t\t\t}\n\t\t\treturn res\n\t\t}\n",
+                "\t\tif err != nil {\n\t\t\tres := failure(err)\n\t\t\tres[\"fx\"], res[\"now\"] = fx, now\n\t\t\treturn res\n\t\t}\n",
             );
         }
         let ok = match results.len() {
@@ -2198,10 +2551,13 @@ pub fn driver(m: &Manifest, import_path: &str) -> String {
         );
     }
     sentinel_fn.push_str("\treturn \"\", false\n}\n");
+    let (constructors, methods) = driver_classes(m);
     DRIVER_GO
         .replace("IMPORT_PATH", import_path)
         .replace("// CASES\n", &cases)
         .replace("// PREPARES\n", &prepares)
+        .replace("// CONSTRUCTORS\n", &constructors)
+        .replace("// METHODS\n", &methods)
         .replace("// SENTINELS\n", &sentinel_fn)
         .replace("// DIFF TYPES\n", &diff_types)
         .replace("// HELPERS\n", HELPERS_GO)
@@ -2710,9 +3066,170 @@ func prepare(name string, args []json.RawMessage) func() {
 	return nil
 }
 
+func failure(err error) map[string]any {
+	res := map[string]any{"error": err.Error()}
+	if s, placeholder := rustAnythingSentinelName(err); s != "" {
+		res["sentinel"] = s
+		if placeholder {
+			res["sentinel_placeholder"] = true
+		}
+	}
+	return res
+}
+
+func construct(class string, args []json.RawMessage) (known bool, taken []any, run func() (any, error)) {
+	switch class {
+	// CONSTRUCTORS
+	}
+	return false, nil, nil
+}
+
+func method(name string, args []json.RawMessage) (taken []any, run func(object any) (any, error)) {
+	switch name {
+	// METHODS
+	}
+	return nil, nil
+}
+
+type several []any
+
+type step struct {
+	Method string            `json:"method"`
+	Args   []json.RawMessage `json:"args"`
+}
+
 type input struct {
-	Fn   string            `json:"fn"`
-	Args []json.RawMessage `json:"args"`
+	Fn    string            `json:"fn"`
+	Args  []json.RawMessage `json:"args"`
+	Class string            `json:"class"`
+	Ctor  []json.RawMessage `json:"ctor"`
+	Calls []step            `json:"calls"`
+	Whole bool              `json:"whole"`
+}
+
+func runStep(taken []any, run func() (any, error)) (out map[string]any) {
+	before := driverState(taken)
+	defer func() {
+		if r := recover(); r != nil {
+			printed := endCapture()
+			out = map[string]any{}
+			driverPanicEffects(out, before, taken, printed)
+			fx, _ := out["fx"].(map[string]any)
+			delete(out, "fx")
+			delete(out, "now")
+			for k, v := range fx {
+				out[k] = v
+			}
+			out["panic"] = fmt.Sprint(r)
+		}
+	}()
+	startCapture()
+	value, err := run()
+	fx, _ := driverEffects(before, taken, endCapture())
+	if err != nil {
+		out = failure(err)
+	} else {
+		var encoded any
+		if many, ok := value.(several); ok {
+			encoded = driverEncodeAll(many)
+		} else {
+			encoded = driverEncode(value)
+		}
+		text, err := json.Marshal(encoded)
+		if err != nil {
+			return map[string]any{"effects_error": err.Error()}
+		}
+		out = map[string]any{"ok": json.RawMessage(text)}
+	}
+	for k, v := range fx {
+		out[k] = v
+	}
+	return out
+}
+
+func scenario(c input) (calls []step, results []map[string]any) {
+	_, taken, create := construct(c.Class, c.Ctor)
+	if create == nil {
+		return nil, nil
+	}
+	type ready struct {
+		taken []any
+		run   func(any) (any, error)
+	}
+	var todo []ready
+	calls = []step{}
+	for _, call := range c.Calls {
+		taken, run := method(c.Class+"."+call.Method, call.Args)
+		if run == nil {
+			if c.Whole {
+				return nil, nil
+			}
+			continue
+		}
+		calls = append(calls, call)
+		todo = append(todo, ready{taken, run})
+	}
+	var object any
+	made := runStep(taken, func() (any, error) {
+		value, err := create()
+		object = value
+		if v := reflect.ValueOf(value); v.Kind() == reflect.Pointer && v.IsNil() {
+			return nil, err
+		}
+		return true, err
+	})
+	results = append(results, made)
+	if made["panic"] != nil {
+		return calls[:0], results
+	}
+	if made["error"] != nil {
+		return calls, results
+	}
+	for i, call := range todo {
+		result := runStep(call.taken, func() (any, error) { return call.run(object) })
+		results = append(results, result)
+		if result["panic"] != nil {
+			return calls[:i+1], results
+		}
+	}
+	return calls, results
+}
+
+func recordScenario(c input) map[string]any {
+	calls, results := scenario(c)
+	if results == nil {
+		return invalid
+	}
+	for _, result := range results {
+		if result["effects_error"] != nil {
+			return result
+		}
+	}
+	return map[string]any{"class": c.Class, "ctor": c.Ctor, "calls": calls, "results": results}
+}
+
+func prepareScenario(c input) func() {
+	_, _, create := construct(c.Class, c.Ctor)
+	if create == nil {
+		return nil
+	}
+	var todo []func(any) (any, error)
+	for _, call := range c.Calls {
+		_, run := method(c.Class+"."+call.Method, call.Args)
+		if run == nil {
+			return nil
+		}
+		todo = append(todo, run)
+	}
+	return func() {
+		object, err := create()
+		if err != nil {
+			return
+		}
+		for _, run := range todo {
+			run(object)
+		}
+	}
 }
 
 // canon re-encodes a JSON value with exact numbers, so equal values compare equal as text.
@@ -2756,7 +3273,12 @@ func record(inputs, out string) {
 				p.Close()
 			}
 		}
-		result := call(c.Fn, c.Args)
+		var result map[string]any
+		if c.Class != "" {
+			result = recordScenario(c)
+		} else {
+			result = call(c.Fn, c.Args)
+		}
 		if result["invalid"] != nil {
 			// The arguments do not fit the parameter types: tell `record`, which lists it.
 			if progress != "" {
@@ -2769,6 +3291,16 @@ func record(inputs, out string) {
 		}
 		if result["effects_error"] != nil {
 			// An unobservable effect must count as a dropped case.
+			continue
+		}
+		if c.Class != "" {
+			text, err := json.Marshal(result)
+			if err != nil {
+				continue
+			}
+			w.Write(text)
+			w.WriteByte('\n')
+			w.Flush()
 			continue
 		}
 		line := map[string]any{"fn": c.Fn, "args": c.Args}
@@ -2821,6 +3353,99 @@ func argsOf(c map[string]json.RawMessage) (string, []json.RawMessage) {
 	return name, args
 }
 
+func scenarioOf(c map[string]json.RawMessage) input {
+	s := input{Whole: true}
+	json.Unmarshal(c["class"], &s.Class)
+	json.Unmarshal(c["ctor"], &s.Ctor)
+	json.Unmarshal(c["calls"], &s.Calls)
+	return s
+}
+
+func matches(name string, c map[string]json.RawMessage, expected, got map[string]any) (bool, map[string]any, map[string]any) {
+	// This is evidence from record, never a property the port can assert.
+	delete(got, "sentinel_placeholder")
+	if s, ok := got["sentinel"].(string); ok && got["error"] == s && string(c["sentinel_placeholder"]) == "true" {
+		var wantS string
+		if json.Unmarshal(c["sentinel"], &wantS) == nil && wantS == s {
+			got["error"] = c["error"]
+		}
+	}
+	compExpected := rustAnythingCopyDiffCase(expected)
+	compGot := rustAnythingCopyDiffCase(got)
+	rustAnythingNormalizeDiffCase(name, compExpected)
+	rustAnythingNormalizeDiffCase(name, compGot)
+	if e, ok := compGot["error"]; ok && os.Getenv("RUST_ANYTHING_ERROR_TEXT") == "ignore" {
+		if want, ok := compExpected["error"]; ok && !strings.Contains(fmt.Sprint(e), "Rust panic:") {
+			compGot["error"] = want
+			if canon(compExpected) == canon(compGot) {
+				return true, compExpected, compGot
+			}
+			compGot["error"] = e
+		}
+	}
+	if p, panicked := compGot["panic"]; panicked {
+		same := false
+		if want, ok := compExpected["panic"]; ok && !strings.Contains(fmt.Sprint(p), "Rust panic:") {
+			// Ignore panic text for comparison, while keeping it in mismatch reports.
+			compGot["panic"] = want
+			same = canon(compExpected) == canon(compGot)
+			compGot["panic"] = p
+		}
+		return same, compExpected, compGot
+	}
+	return canon(compExpected) == canon(compGot), compExpected, compGot
+}
+
+func diffScenario(c map[string]json.RawMessage, s input) map[string]any {
+	var want []map[string]json.RawMessage
+	json.Unmarshal(c["results"], &want)
+	_, got := scenario(s)
+	same := len(want) == len(got)
+	expected, actual := []any{}, []any{}
+	compExpected, compActual := []any{}, []any{}
+	for i := 0; i < len(want) || i < len(got); i++ {
+		name := s.Class
+		if i > 0 && i <= len(s.Calls) {
+			name += "." + s.Calls[i-1].Method
+		}
+		var recorded map[string]json.RawMessage
+		wanted, have := map[string]any{}, map[string]any{}
+		if i < len(want) {
+			recorded = want[i]
+			for k, v := range recorded {
+				if k != "sentinel_placeholder" {
+					wanted[k] = v
+				}
+			}
+			expected = append(expected, wanted)
+		}
+		if i < len(got) {
+			have = got[i]
+			if _, ok := recorded["sentinel"]; !ok {
+				delete(have, "sentinel")
+			}
+			actual = append(actual, have)
+		}
+		ok, compWanted, compHave := matches(name, recorded, wanted, have)
+		same = same && ok
+		if i < len(want) {
+			compExpected = append(compExpected, compWanted)
+		}
+		if i < len(got) {
+			compActual = append(compActual, compHave)
+		}
+	}
+	if same {
+		return nil
+	}
+	mismatch := map[string]any{"fn": s.Class, "args": []any{s.Ctor, s.Calls}, "expected": expected, "actual": actual}
+	if canon(compExpected) != canon(expected) || canon(compActual) != canon(actual) {
+		mismatch["compare_expected"] = compExpected
+		mismatch["compare_actual"] = compActual
+	}
+	return mismatch
+}
+
 func diff(cases, out string) {
 	summary := map[string]any{"total": 0, "passed": 0, "failed": 0}
 	legacy := 0
@@ -2843,6 +3468,19 @@ func diff(cases, out string) {
 			}
 		}
 		total++
+		if _, ok := c["class"]; ok {
+			s := scenarioOf(c)
+			if known, _, _ := construct(s.Class, s.Ctor); !known {
+				failed++
+				missing = append(missing, s.Class)
+			} else if mismatch := diffScenario(c, s); mismatch != nil {
+				failed++
+				mismatches = append(mismatches, mismatch)
+			} else {
+				passed++
+			}
+			continue
+		}
 		name, args := argsOf(c)
 		got := call(name, args)
 		if got["missing"] != nil {
@@ -2887,39 +3525,7 @@ func diff(cases, out string) {
 			delete(got, "effects_error")
 			legacy++
 		}
-		// This is evidence from record, never a property the port can assert.
-		delete(got, "sentinel_placeholder")
-		if s, ok := got["sentinel"].(string); ok && got["error"] == s && string(c["sentinel_placeholder"]) == "true" {
-			var wantS string
-			if json.Unmarshal(c["sentinel"], &wantS) == nil && wantS == s {
-				got["error"] = c["error"]
-			}
-		}
-		compExpected := rustAnythingCopyDiffCase(expected)
-		compGot := rustAnythingCopyDiffCase(got)
-		rustAnythingNormalizeDiffCase(name, compExpected)
-		rustAnythingNormalizeDiffCase(name, compGot)
-		if e, ok := compGot["error"]; ok && os.Getenv("RUST_ANYTHING_ERROR_TEXT") == "ignore" {
-			if want, ok := compExpected["error"]; ok && !strings.Contains(fmt.Sprint(e), "Rust panic:") {
-				compGot["error"] = want
-				if canon(compExpected) == canon(compGot) {
-					passed++
-					continue
-				}
-				compGot["error"] = e
-			}
-		}
-		same := false
-		if p, panicked := compGot["panic"]; panicked {
-			if want, ok := compExpected["panic"]; ok && !strings.Contains(fmt.Sprint(p), "Rust panic:") {
-				// Ignore panic text for comparison, while keeping it in mismatch reports.
-				compGot["panic"] = want
-				same = canon(compExpected) == canon(compGot)
-				compGot["panic"] = p
-			}
-		} else {
-			same = canon(compExpected) == canon(compGot)
-		}
+		same, compExpected, compGot := matches(name, c, expected, got)
 		if same {
 			passed++
 		} else {
@@ -2944,21 +3550,31 @@ func diff(cases, out string) {
 }
 
 func bench(cases, out string, minMs int) {
-	groups := map[string][][]json.RawMessage{}
+	groups := map[string][]map[string]json.RawMessage{}
 	order := []string{}
 	for _, c := range readCases(cases) {
-		name, args := argsOf(c)
+		name, _ := argsOf(c)
+		if _, ok := c["class"]; ok {
+			name = "class " + scenarioOf(c).Class
+		}
 		if _, ok := groups[name]; !ok {
 			order = append(order, name)
 		}
-		groups[name] = append(groups[name], args)
+		groups[name] = append(groups[name], c)
 	}
 	result := map[string]any{}
 	for _, name := range order {
 		// Arguments are decoded once: only the calls are timed.
 		var calls []func()
-		for _, args := range groups[name] {
-			if f := prepare(name, args); f != nil {
+		for _, c := range groups[name] {
+			var f func()
+			if _, ok := c["class"]; ok {
+				f = prepareScenario(scenarioOf(c))
+			} else {
+				_, args := argsOf(c)
+				f = prepare(name, args)
+			}
+			if f != nil {
 				calls = append(calls, f)
 			}
 		}
@@ -5237,6 +5853,141 @@ func TagWithUint(s string, id uint64) string { return s }
             "{go}"
         );
     }
+    #[test]
+    fn only_types_that_can_never_hold_a_go_string_are_refused() {
+        use GoStringShape::{None, Scalar, Seq};
+        for (shape, ty) in [
+            (Scalar, "Vec<i64>"),
+            (Scalar, "Vec<u16>"),
+            (Scalar, "Vec< i64 >"),
+            (Scalar, "Option<Vec<i64>>"),
+            (Scalar, "i64"),
+            (Scalar, "bool"),
+            (Seq, "Vec<Vec<i64>>"),
+            (Seq, "&mut Vec<Vec<i64>>"),
+            (Seq, "Option<Vec<Vec<i64>>>"),
+            (Seq, "Vec<i64>"),
+            (Seq, "Vec<u8>"),
+            (Seq, "String"),
+        ] {
+            assert!(cannot_hold_go_string(shape, ty), "{shape:?} {ty}");
+        }
+        for (shape, ty) in [
+            (Scalar, "String"),
+            (Scalar, "&str"),
+            (Scalar, "Option<String>"),
+            (Scalar, "Vec<u8>"),
+            (Scalar, "Option<Vec<u8>>"),
+            (Scalar, "serde_json::Value"),
+            (Scalar, "Name"),
+            (Seq, "Vec<String>"),
+            (Seq, "&mut Vec<String>"),
+            (Seq, "Vec<Vec<u8>>"),
+            (Seq, "Option<Vec<Vec<u8>>>"),
+            (Seq, "Vec<serde_json::Value>"),
+            (Seq, "Words"),
+            (None, "Vec<i64>"),
+            (None, "i64"),
+        ] {
+            assert!(!cannot_hold_go_string(shape, ty), "{shape:?} {ty}");
+        }
+    }
+
+    const STORE: &str = "package store\n\
+        import (\"errors\"; \"sync\"; \"time\")\n\
+        type Kind string\n\
+        type Size = int\n\
+        type Timer struct { At time.Time }\n\
+        type Alias = Store\n\
+        var ErrFull = errors.New(\"full\")\n\
+        type inner struct { sync.Mutex }\n\
+        type Store struct { mu sync.Mutex; keep inner; n int }\n\
+        type Stamp struct { text string }\n\
+        func NewStore(name string, start uint64) (*Alias, error) { return &Store{}, nil }\n\
+        func NewStamp(kind Kind) Stamp { return Stamp{string(kind)} }\n\
+        func (s *Alias) Put(sizes []Size) (Kind, error) { return \"\", ErrFull }\n\
+        func (s *Store) Split(text string) (string, []string) { return text, nil }\n\
+        func (s *Store) Timer() int { return s.n }\n\
+        func (s *Store) Reset() { s.n = 0 }\n\
+        func (s Stamp) Text() string { return s.text }\n";
+
+    fn store(dir: &Path) -> Manifest {
+        std::fs::write(dir.join("store.go"), STORE).unwrap();
+        let mut manifest = sentinel_manifest(dir);
+        (manifest.exports, manifest.classes) =
+            crate::lang::go::file_exports("store.go", STORE, &[]);
+        crate::lang::go::settle_functions(&mut manifest.exports, &manifest.classes);
+        assert!(manifest.exports.is_empty(), "{:?}", manifest.exports);
+        manifest.unit = "store.go".into();
+        manifest
+    }
+
+    #[test]
+    fn the_wrapper_keeps_a_go_class_behind_its_original_api() {
+        let dir = crate::app::temp_dir("go-class-wrapper").unwrap();
+        let manifest = store(&dir);
+        let port = crate::codegen::port_rs(&manifest);
+        let mut api = crate::codegen::parse_port(&port);
+        crate::bridge::match_export_names(&manifest, &mut api);
+        let source = wrapper(&manifest, &api);
+        for text in [
+            "type Store struct {\n\t_      [0]func()\n\tobject *rustAnythingObject\n}\n",
+            "\nfunc NewStore(raArg0 string, raArg1 uint64) (*Store, error) {\n\traw, err := rustAnythingCall(\"Store.new\", raArg0, raArg1)\n\tif err != nil {\n\t\treturn nil, err\n\t}\n\treturn &Store{object: rustAnythingKeep(\"Store\", raw)}, nil\n}\n",
+            "\nfunc NewStamp(raArg0 Kind) Stamp {\n\traw, err := rustAnythingCall(\"Stamp.new\", raArg0)\n\trustAnythingMust(err)\n\treturn Stamp{object: rustAnythingKeep(\"Stamp\", raw)}\n}\n",
+            "\nfunc (raSelf *Store) Put(raArg0 []int) (Kind, error) {\n\traw, err := raSelf.object.call(\"Store.Put\", raArg0)\n\tif err != nil {\n",
+            "\nfunc (raSelf *Store) Split(raArg0 string) (string, []string) {\n",
+            "\nfunc (raSelf *Store) Reset() {\n\t_, err := raSelf.object.call(\"Store.Reset\")\n\trustAnythingMust(err)\n}\n",
+            "\nfunc (raSelf Stamp) Text() string {\n",
+            "runtime.SetFinalizer(",
+            "runtime.KeepAlive(",
+            "\ntype Kind string\n",
+            "\ntype Size = int\n",
+            "\ntype Alias = Store\n",
+        ] {
+            assert!(source.contains(text), "{text}\n{source}");
+        }
+        for text in ["sync.Mutex; keep", "type inner", "time.Time"] {
+            assert!(!source.contains(text), "{text}\n{source}");
+        }
+
+        let bytes = port.replace("text: String", "text: Vec<u8>");
+        let mut api = crate::codegen::parse_port(&bytes);
+        crate::bridge::match_export_names(&manifest, &mut api);
+        let source = wrapper(&manifest, &api);
+        assert!(
+            source.contains("raSelf.object.call(\"Store.Split\", rustAnythingEncodeBytes(raArg0))"),
+            "{source}"
+        );
+        assert!(source.contains("func rustAnythingEncodeBytes("), "{source}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_go_class_with_a_type_that_cannot_hold_a_string_is_refused() {
+        let dir = crate::app::temp_dir("go-class-strings").unwrap();
+        let manifest = store(&dir);
+        let port = crate::codegen::port_rs(&manifest);
+        let check = |port: &str| {
+            let mut api = crate::codegen::parse_port(port);
+            crate::bridge::match_export_names(&manifest, &mut api);
+            check_string_types(&manifest, &api)
+        };
+        assert_eq!(check(&port), Ok(()));
+        let wrong = port
+            .replace("text: String", "text: Vec<i64>")
+            .replace("name: String", "name: Vec<i64>")
+            .replace("-> Result<String, String>", "-> Result<Vec<i64>, String>");
+        let error = check(&wrong).unwrap_err();
+        for line in [
+            "`NewStore`: parameter `name` (Go `string`) is `Vec<i64>`: use `String`, or `Vec<u8>` for the exact bytes",
+            "`Store.Split`: parameter `text` (Go `string`) is `Vec<i64>`: use `String`, or `Vec<u8>` for the exact bytes",
+            "`Stamp.Text`: the result (Go `string`) is `Vec<i64>`: use `String`, or `Vec<u8>` for the exact bytes",
+        ] {
+            assert!(error.lines().any(|l| l == line), "{line}\n{error}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn the_driver_reads_cases_saved_with_a_utf8_bom() {
         let d = DRIVER_GO;

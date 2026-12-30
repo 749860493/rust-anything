@@ -106,4 +106,4 @@ No. Figma kept its server in Node and moved only the slow part. You can stop aft
 
 Bun, the fish shell, Vite's bundler, parts of Firefox and WhatsApp, and services at Cloudflare, Grab and PostHog, for example. Here are [21 cases with their numbers](/docs/migrate/rewritten-in-rust). We also ported [Prettier](/docs/real-world/prettier), [json-server](/docs/real-world/json-server) and the search in [Fuse.js](/docs/real-world/fuse-js) to test our own tool. The [full list](/docs/real-world/overview) shows the slow results next to the fast ones.
 
-Next: [From Python](/docs/migrate/python-to-rust) · [From TypeScript](/docs/migrate/typescript-to-rust) · [From Go](/docs/migrate/go-to-rust) · [Quick start](/docs/introduction/quick-start)
+Next: [From Python](/docs/migrate/python-to-rust) · [From TypeScript](/docs/migrate/typescript-to-rust) · [From Go](/docs/migrate/go-to-rust) · [From Java](/docs/migrate/java-to-rust) · [Quick start](/docs/introduction/quick-start)

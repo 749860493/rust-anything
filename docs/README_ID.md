@@ -8,7 +8,7 @@
 
 <p align="center"><b>Periksa port Rust terhadap program yang digantikannya.</b></p>
 
-<p align="center"><a href="https://rustanything.ai/id"><b>rustanything.ai</b></a> · <a href="https://rustanything.ai/docs/introduction/quick-start"><b>Dokumentasi</b></a> · <a href="https://rustanything.ai/blog"><b>Blog</b></a> · <a href="https://rustanything.ai/pro"><b>Pro</b></a> · <a href="https://discord.gg/FXhUEA8eBR"><b>Discord</b></a></p>
+<p align="center"><a href="https://rustanything.ai/id"><b>rustanything.ai</b></a> · <a href="https://rustanything.ai/docs/introduction/quick-start"><b>Dokumentasi</b></a> · <a href="https://rustanything.ai/blog"><b>Blog</b></a> · <a href="https://rustanything.ai/id/pro"><b>Pro</b></a> · <a href="https://discord.gg/FXhUEA8eBR"><b>Discord</b></a></p>
 
 <p align="center">
 <a href="https://crates.io/crates/rust-anything"><img src="https://img.shields.io/crates/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=crates.io" alt="Versi crates.io"></a>
@@ -32,7 +32,7 @@ CLI gratis dan open source. Rekam versi asli, putar ulang terhadap Rust, periksa
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Apakah Rust sepadan untuk kode Anda? Rentang percepatan yang realistis dan biaya token sebelum Anda mulai, plus 52 skill migrasi. $9 per bulan, atau sekali bayar $27 untuk 90 hari.<br>
-<a href="https://rustanything.ai/pro">Lihat Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">Kalkulator gratis</a>
+<a href="https://rustanything.ai/id/pro">Lihat Pro</a> · <a href="https://rustanything.ai/id/pro#speed-budget">Kalkulator gratis</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
@@ -54,6 +54,8 @@ cargo install rust-anything
 rust-anything doctor
 rust-anything analyze .
 ```
+
+**Claude Code plugin:** `claude plugin install rust-anything --marketplace erkamyaman/rust-anything`
 
 `doctor` memeriksa tool Anda. Jika ia hanya melaporkan setup agent yang belum ada, Anda tetap bisa menjalankan `analyze` dan mencoba contoh di bawah. `analyze` [mengurutkan kandidat berdasarkan dependensi runtime](how-it-works.md#reading-a-recommendation) dan menandai risiko tanpa memakai model atau mengubah kode Anda.
 
@@ -81,7 +83,7 @@ at or above the 1.30x target. That is a ceiling: a real port lands below it.
 
 Jika bahkan mem-port seluruh kode milik proyek itu sendiri tidak bisa mencapai target, jawabannya **keep the original** (pertahankan versi asli). Biaya token dihitung dari 32 port oleh agent yang kami rekam. [Cara jawabannya dihitung](https://rustanything.ai/docs/concepts/worth-it)
 
-[Pro](https://rustanything.ai/pro#worth-it) mengubah pengukuran yang sama menjadi rentang percepatan yang realistis, beserta biaya token dan tingkat kelulusan setiap rencana, berdasarkan port yang direkam. Hanya ref, angka, dan nama paket publik yang dikirim; nama fungsi dan file tetap di komputer Anda. [Rustify](https://github.com/erkamyaman/rustify) melakukan keduanya dari halaman Assess-nya.
+[Pro](https://rustanything.ai/id/pro#worth-it) mengubah pengukuran yang sama menjadi rentang percepatan yang realistis, beserta biaya token dan tingkat kelulusan setiap rencana, berdasarkan port yang direkam. Hanya ref, angka, dan nama paket publik yang dikirim; nama fungsi dan file tetap di komputer Anda. [Rustify](https://github.com/erkamyaman/rustify) melakukan keduanya dari halaman Assess-nya.
 
 Panduan (bahasa Inggris): [Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [Menulis ulang selangkah demi selangkah](https://rustanything.ai/docs/migrate/incremental-rewrite) · [Biaya dan percepatan](https://rustanything.ai/docs/migrate/cost-and-speedup) · [Dibandingkan dengan PyO3, napi-rs, Hurl, dan lainnya](https://rustanything.ai/docs/compare/overview)
 

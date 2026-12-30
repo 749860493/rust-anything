@@ -268,7 +268,8 @@ pub fn record(
     let out = crate_dir.join(CASES);
     let pending = crate_dir.join(WORK_DIR).join("recording.jsonl");
     // The lines the cases run in the unit's files, for `recording::python_coverage`.
-    let coverage_files = source_files(crate_dir, &Manifest::load(crate_dir)?, "coverage-sources")?;
+    let manifest = Manifest::load(crate_dir)?;
+    let coverage_files = source_files(crate_dir, &manifest, "coverage-sources")?;
     let coverage_dir = crate_dir.join(WORK_DIR).join(crate::harness::COVERAGE_DIR);
     crate::harness::record_cases(
         cases,
@@ -284,6 +285,7 @@ pub fn record(
                 .arg(part)
                 .env("RUST_ANYTHING_COVERAGE", &coverage_dir)
                 .env("RUST_ANYTHING_COVERAGE_FILES", &coverage_files.0)
+                .env("RUST_ANYTHING_COVERAGE_ROOT", &manifest.root)
                 .env("PYTHONHASHSEED", "0")
                 // Recording must not leave `__pycache__` folders in the source tree.
                 .env("PYTHONDONTWRITEBYTECODE", "1");
@@ -292,7 +294,7 @@ pub fn record(
                 None => cmd.env_remove(crate::reach::ENV),
             };
             crate::pin::apply(&mut cmd, crate_dir)?;
-            crate::enable::original_only(&mut cmd, &Manifest::load(crate_dir)?);
+            crate::enable::original_only(&mut cmd, &manifest);
             Ok(cmd)
         },
     )?;
@@ -1306,42 +1308,90 @@ def code_lines(path):
     return lines - doc_lines
 
 
+NOT_LOCAL = frozenset(("site-packages", "dist-packages", "node_modules", ".rust-anything"))
+NOT_LOCAL_WITH = ("pyvenv.cfg", "rust-anything.json")
+
+
+def local_folders(root):
+    below = os.path.join(root, "")
+    stdlib = getattr(os, "__file__", None)
+    known = {os.path.dirname(os.path.realpath(stdlib)): False} if stdlib else {}
+
+    def local(folder):
+        if folder not in known:
+            known[folder] = folder == root or (
+                folder.startswith(below)
+                and os.path.basename(folder) not in NOT_LOCAL
+                and not any(os.path.isfile(os.path.join(folder, name)) for name in NOT_LOCAL_WITH)
+                and local(os.path.dirname(folder))
+            )
+        return known[folder]
+
+    return local
+
+
+def importing(frame):
+    while frame and not frame.f_code.co_filename.startswith("<frozen importlib._bootstrap"):
+        frame = frame.f_back
+    return frame is not None
+
+
 def coverage_start():
-    """Notes the lines the cases run in the unit's files (`RUST_ANYTHING_COVERAGE_FILES`), with
+    """Notes the lines the cases run in the unit's files (`RUST_ANYTHING_COVERAGE_FILES`), and
+    which modules below `RUST_ANYTHING_COVERAGE_ROOT` were loaded and which ran in a case, with
     the standard library only: `sys.monitoring` from 3.12, `sys.settrace` before. Each line is
     noted once (on 3.12+ its event is then turned off, so a long recording does not slow down).
-    Returns a function that writes the report to `RUST_ANYTHING_COVERAGE` when a line was reached
-    since the last write: `record` calls it after each case, so a driver killed on a case that
+    Returns a function that writes the reports to `RUST_ANYTHING_COVERAGE` when there is more to
+    say since the last write: `record` calls it after each case, so a driver killed on a case that
     timed out keeps what the cases before it reached. Under `--sandbox` that folder is read-only,
-    as it is for Node's V8 coverage, and no report is written."""
+    as it is for Node's V8 coverage, and no report is written. The second function takes whether
+    a case runs now."""
     out_dir = os.environ.get("RUST_ANYTHING_COVERAGE")
     files_path = os.environ.get("RUST_ANYTHING_COVERAGE_FILES")
     if not out_dir or not files_path:
-        return None
+        return None, None
     import atexit
 
     files = {os.path.realpath(f) for f in json.load(open(files_path, encoding="utf-8"))}
     hit = {f: set() for f in files}
+    local = local_folders(os.path.realpath(os.environ["RUST_ANYTHING_COVERAGE_ROOT"]))
     names = {}
+    loaded, ran, rearmed = set(), set(), set()
+    in_case = rearm = False
 
     def watched(filename):
         if filename not in names:
-            real = os.path.realpath(filename) if filename and filename[0] != "<" else None
-            names[filename] = real if real in files else None
+            real = os.path.realpath(filename) if filename and filename[0] != "<" else ""
+            wanted = real in files or (real.endswith(".py") and local(os.path.dirname(real)))
+            names[filename] = real if wanted else None
         return names[filename]
+
+    def note(f, frame):
+        nonlocal rearm
+        loaded.add(f)
+        if in_case and not importing(frame):
+            ran.add(f)
+            if f not in files:
+                names[frame.f_code.co_filename] = None
+        elif f not in rearmed:
+            rearmed.add(f)
+            rearm = True
 
     monitoring = getattr(sys, "monitoring", None)
     if monitoring is not None:
         free = [t for t in range(6) if monitoring.get_tool(t) is None]
         if not free:
-            return None
+            return None, None
         tool = monitoring.COVERAGE_ID if monitoring.COVERAGE_ID in free else free[0]
         monitoring.use_tool_id(tool, "rust-anything")
 
         def line(code, number):
             f = watched(code.co_filename)
             if f is not None:
-                hit[f].add(number)
+                if f in files:
+                    hit[f].add(number)
+                if f not in ran:
+                    note(f, sys._getframe(1))
             return monitoring.DISABLE
 
         monitoring.register_callback(tool, monitoring.events.LINE, line)
@@ -1352,6 +1402,10 @@ def coverage_start():
         def calls(frame, event, arg):
             f = watched(frame.f_code.co_filename)
             if f is None:
+                return None
+            if f not in ran:
+                note(f, frame)
+            if f not in files:
                 return None
 
             def lines(frame, event, arg):
@@ -1364,13 +1418,18 @@ def coverage_start():
         sys.settrace(calls)
         threading.settrace(calls)
 
-    known = {}
-    saved = [-1]
+    def running(case):
+        nonlocal in_case, rearm
+        if case and rearm and monitoring:
+            monitoring.restart_events()
+            rearm = False
+        in_case = case
 
-    def save():
-        count = sum(len(h) for h in hit.values())
-        if count == saved[0]:
-            return
+    known = {}
+    saved = {}
+    modules = 0
+
+    def reached():
         report = {}
         for f in sorted(files):
             if f not in known:
@@ -1378,22 +1437,43 @@ def coverage_start():
             lines = known[f]
             if lines is not None:
                 report[f] = {"lines": sorted(lines), "reached": sorted(hit[f] & lines)}
-        path = os.path.join(out_dir, "python-%d.json" % os.getpid())
+        return report
+
+    def write(name, count, report):
+        if saved.get(name) == count:
+            return True
+        path = os.path.join(out_dir, "%s-%d.json" % (name, os.getpid()))
         try:
             os.makedirs(out_dir, exist_ok=True)
             with open(path + ".tmp", "w", encoding="utf-8") as out:
-                json.dump(report, out)
+                json.dump(report(), out)
             os.replace(path + ".tmp", path)
         except OSError:
+            return False
+        saved[name] = count
+        return True
+
+    def save():
+        nonlocal modules
+        if not write("python", sum(len(h) for h in hit.values()), reached):
             return
-        saved[0] = count
+        if len(sys.modules) != modules:
+            modules = len(sys.modules)
+            for module in list(sys.modules.values()):
+                try:
+                    f = watched(object.__getattribute__(module, "__dict__")["__file__"])
+                except Exception:  # noqa: BLE001
+                    continue
+                if f is not None:
+                    loaded.add(f)
+        write("modules", (len(loaded), len(ran)), lambda: {"loaded": sorted(loaded), "ran": sorted(ran)})
 
     atexit.register(save)
-    return save
+    return save, running
 
 
 def record(inputs_path, out_path):
-    save_coverage = coverage_start()
+    save_coverage, case_running = coverage_start()
     reach = None
     if os.environ.get("RUST_ANYTHING_REACH"):
         reach = importlib.import_module("rust_anything_reach").start(os.environ["RUST_ANYTHING_REACH"])
@@ -1413,7 +1493,11 @@ def record(inputs_path, out_path):
             if PIN_CASE:
                 PIN_CASE(index)
             initialized = {}
+            if case_running:
+                case_running(True)
             result = run_case(modules[c["module"]], c, capture=initialized)
+            if case_running:
+                case_running(False)
             if initialized:
                 result["python_initialized"] = initialized
             line = {k: c[k] for k in ("fn", "class", "ctor", "calls", "args", "kwargs") if k in c}
@@ -2446,6 +2530,78 @@ print(json.dumps(out))
         for (name, ok) in &checks {
             assert_eq!(ok, &Value::Bool(true), "{name}: {checks:?}");
         }
+    }
+
+    #[test]
+    fn only_the_repositorys_own_folders_are_local_to_the_recorder() {
+        if !Command::new(python().unwrap())
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "rust-anything-driver-py-local-{}",
+            std::process::id()
+        ));
+        let root = dir.join("node_modules/repository");
+        for folder in [
+            "src/app/services",
+            "lib/python/site-packages/pkg",
+            "lib/python/dist-packages/pkg",
+            "web/node_modules/pkg",
+            "rust/port/.rust-anything",
+            "env/lib/pkg",
+            "rust/other-rs/python",
+        ] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        for marker in [
+            "pyvenv.cfg",
+            "env/pyvenv.cfg",
+            "rust/other-rs/rust-anything.json",
+        ] {
+            std::fs::write(root.join(marker), "").unwrap();
+        }
+        let driver = dir.join("driver.py");
+        std::fs::write(&driver, DRIVER_PY).unwrap();
+        let script = r#"
+import importlib.util, json, os, sys
+spec = importlib.util.spec_from_file_location("driver", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+root = os.path.realpath(sys.argv[2])
+local = m.local_folders(root)
+folders = [folder for folder, _, _ in os.walk(root) if local(folder)]
+stdlib = os.path.dirname(os.path.realpath(os.__file__))
+print(json.dumps({
+    "local": sorted(os.path.relpath(folder, root).replace(os.sep, "/") for folder in folders),
+    "beside": local(root + "-other") or local(os.path.dirname(root)),
+    "stdlib": m.local_folders(os.path.dirname(stdlib))(stdlib) or m.local_folders(stdlib)(stdlib),
+}))
+"#;
+        let output = Command::new(python().unwrap())
+            .arg("-c")
+            .arg(script)
+            .arg(&driver)
+            .arg(&root)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(output.status.success(), "{output:?}");
+        let found: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            found,
+            serde_json::json!({
+                "local": [
+                    ".", "lib", "lib/python", "rust", "rust/port",
+                    "src", "src/app", "src/app/services", "web",
+                ],
+                "beside": false,
+                "stdlib": false,
+            })
+        );
     }
 
     #[test]

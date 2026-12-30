@@ -85,6 +85,7 @@ export const en = {
       '/docs/introduction/quick-start': 'Quick start',
       '/docs/introduction/install': 'Install',
       '/docs/introduction/agents': 'Set up your agent',
+      '/docs/agents/claude-code': 'Claude Code',
       '/docs/introduction/doctor': 'Doctor',
       '/docs/guides/rustify': 'Rustify for Mac',
       '/docs/migrate/rewrite-in-rust': 'Rewrite in Rust',
@@ -92,6 +93,7 @@ export const en = {
       '/docs/migrate/python-to-rust': 'From Python',
       '/docs/migrate/typescript-to-rust': 'From TypeScript',
       '/docs/migrate/go-to-rust': 'From Go',
+      '/docs/migrate/java-to-rust': 'From Java',
       '/docs/migrate/what-breaks': 'What breaks',
       '/docs/migrate/incremental-rewrite': 'Incremental rewrite',
       '/docs/migrate/cli-parity': 'Check CLI parity',
@@ -237,7 +239,7 @@ export const en = {
     ],
     vsLink: 'How each port on this site was checked',
     vsMore:
-      'Coming from [PyO3](/docs/compare/pyo3), [napi-rs](/docs/compare/napi-rs), [trycmd](/docs/compare/trycmd-snapbox), [Hurl](/docs/compare/hurl) or [GoReplay](/docs/compare/goreplay)? See [how they compare](/docs/compare/overview), or start a migration from [Python](/docs/migrate/python-to-rust), [TypeScript](/docs/migrate/typescript-to-rust) or [Go](/docs/migrate/go-to-rust), [one piece at a time](/docs/migrate/incremental-rewrite). Not sure yet? Read [when a rewrite in Rust pays off](/docs/migrate/rewrite-in-rust) and [what a port costs](/docs/migrate/cost-and-speedup), or try your numbers in the [speedup calculator](/docs/migrate/speedup-calculator).',
+      'Coming from [PyO3](/docs/compare/pyo3), [napi-rs](/docs/compare/napi-rs), [trycmd](/docs/compare/trycmd-snapbox), [Hurl](/docs/compare/hurl) or [GoReplay](/docs/compare/goreplay)? See [how they compare](/docs/compare/overview), or start a migration from [Python](/docs/migrate/python-to-rust), [TypeScript](/docs/migrate/typescript-to-rust), [Go](/docs/migrate/go-to-rust) or [Java](/docs/migrate/java-to-rust), [one piece at a time](/docs/migrate/incremental-rewrite). Not sure yet? Read [when a rewrite in Rust pays off](/docs/migrate/rewrite-in-rust) and [what a port costs](/docs/migrate/cost-and-speedup), or try your numbers in the [speedup calculator](/docs/migrate/speedup-calculator).',
 
     demoTitle: 'Where the first port went wrong',
     demoDesc: "A first port of x18n's `fuzzyScore` indexed by Rust `char`. It passed simple tests, and failed `diff`.",

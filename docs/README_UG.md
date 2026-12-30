@@ -57,6 +57,8 @@ rust-anything doctor
 rust-anything analyze .
 ```
 
+**Claude Code plugin:** `claude plugin install rust-anything --marketplace erkamyaman/rust-anything`
+
 `doctor` قوراللىرىڭىزنى تەكشۈرىدۇ. ئەگەر ئۇ پەقەت ۋاكالەتچى تەڭشىكىنىڭ كەملىكىنىلا دوكلات قىلسا، سىز يەنىلا `analyze` نى ئىجرا قىلىپ، تۆۋەندىكى مىسالنى سىناپ باقالايسىز. `analyze` [نامزاتلارنى ئىجرا ۋاقتىدىكى بېقىنىش بويىچە تەرتىپلەيدۇ](how-it-works.md#reading-a-recommendation) ۋە مودېل ئىشلەتمەي ياكى كودىڭىزنى ئۆزگەرتمەي خەتەرلەرنى بەلگىلەيدۇ.
 
 [npm، Homebrew، Scoop، Debian ۋە Nix](install.md) · [كود ۋاكالەتچىڭىزنى ئۇلاڭ](install.md#agents) · [قوللانما](https://rustanything.ai/) · [ۋاكالەتچى پايدىلىنىشى](https://rustanything.ai/llms.txt)

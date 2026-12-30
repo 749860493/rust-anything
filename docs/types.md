@@ -160,6 +160,43 @@ With `--float-tolerance`, `diff` and `shadow` still distinguish the Python dicts
 `{"$float": "1.0"}` and `{"$float": "1.00"}`. Their values are strings. A float under
 the same key, as in `{"$float": 1.0}`, gets the usual tolerance.
 
+### Dataclass and pydantic results
+
+What a port returns reaches Python as plain data, never as an instance of a class. So `bridge`
+keeps a function in Python when its return hint names a class of the same file, and when the class
+comes from another file, `diff` reports a mismatch at `$object`. Put a small module next to the
+originals that returns their results as plain data, and bridge that module as the unit:
+
+```python
+# app/services/_units.py
+from dataclasses import asdict
+
+from app.services.plan import compute_plan
+
+
+def plan_data(size: int) -> dict:
+    return asdict(compute_plan(size))
+```
+
+For a pydantic model, return `compute_plan(size).model_dump()`. The function your app calls then
+rebuilds its object from that data:
+
+```python
+# app/services/plan.py, where compute_plan holds the original code
+def build_plan(size: int) -> Plan:
+    from app.services._units import plan_data
+
+    return Plan(**plan_data(size))
+```
+
+`enable` switches `plan_data`, so `build_plan` gets its data from the port, and from `compute_plan`
+again after `disable`. The import is inside the function because the two modules import each other.
+`Plan(**data)` is enough for a flat dataclass: build nested ones from their own dicts, and use
+`Plan.model_validate(data)` for a pydantic model.
+
+`gate`'s `size` compares the port with the files the recorded cases ran, here `plan.py` with the
+small module, not with the few lines of the small module alone.
+
 ## Go
 
 | Source type | Port type | Notes |
@@ -198,7 +235,8 @@ the call, including floats inside structs, maps, slices and arrays.
 
 A trailing `error` result is dropped from the port type: the Rust function returns `Err` where the
 Go one returns an error. Two or more other results cross as one `serde_json::Value` array. An
-`error` parameter, a generic function and a variadic one are refused.
+`error` parameter, a generic function and a variadic one are refused. A pointer can cross in one
+place only: as the result of the function that makes a [struct with methods](#structs-with-methods).
 
 When two exported sentinel errors have the same message, return the intended name from Rust,
 for example `Err("ErrNotFound".into())`. The Go shadow compares the message and which exported
@@ -220,10 +258,81 @@ Go strings can hold arbitrary non-UTF-8 bytes. A port that keeps `String` receiv
 invalid byte (matching Go's `range` and `utf8.DecodeRune`); a port that needs byte-exact string
 round-trips can declare a Go `string` parameter or result as `Vec<u8>` (or `Vec<Vec<u8>>` for
 `[]string` / `[N]string`) in `src/port.rs` and run `rust-anything refresh`. The same `Vec<Vec<u8>>`
-works for a named slice such as `type Words []string` and its aliases. A string inside a struct,
-a map or another `serde_json::Value` argument arrives as text, with one U+FFFD per invalid byte; a
-`serde_json::Value` result can hold bytes as `{"$bytes": [...]}`. Batch item and result types still
-use `String`, while fixed Go batch `string` parameters accept `Vec<u8>`.
+works for a named slice such as `type Words []string` and its aliases. No other list of numbers can
+hold a Go string: `refresh` and `build` refuse `Vec<i64>` there, and name the function, the parameter
+or result, and the type to use. A string inside a struct, a map or another `serde_json::Value`
+argument arrives as text, with one U+FFFD per invalid byte; a `serde_json::Value` result can hold
+bytes as `{"$bytes": [...]}`. Batch item and result types still use `String`, while fixed Go batch
+`string` parameters accept `Vec<u8>`.
+
+### Structs with methods
+
+A struct that callers make with `New<Type>` (or `New`) and use through its methods is ported as a
+whole, with its state:
+
+```go
+type Store struct {
+	mu    sync.Mutex
+	items map[string]int
+	limit int
+}
+
+func NewStore(limit int) (*Store, error)
+func (s *Store) Put(key string, n int) error
+func (s *Store) Count() int
+```
+
+```rust
+/// Port of class `Store` (`store/store.go:5`).
+pub struct Store {
+    items: HashMap<String, i64>,
+    limit: i64,
+}
+
+impl Store {
+    pub fn new(limit: i64) -> Result<Self, String>
+    pub fn put(&mut self, key: String, n: i64) -> Result<(), String>
+    pub fn count(&self) -> i64
+}
+```
+
+Keep the line `/// Port of class ...` above the struct, `refresh` finds the port by it. Unexported
+fields can have any type, because they stay inside the port. Parameters and results follow the table
+above.
+
+The Go wrapper has the same type, constructor and methods, with the same signatures and errors. A
+value of it is a number for the Rust value, which is freed when Go's garbage collector drops the
+last copy. Calls on one value run one after another, and calls on two values can run at the same
+time. A panic in one call does not stop the calls after it.
+
+A type stays in Go with all its methods, and `bridge` says why, when:
+
+- it has an exported field, an embedded type or a type parameter
+- its constructor or one of its exported methods is refused by the table above, changes an argument
+  or prints
+- one of them, or a function of the package that it calls, reads the clock, random numbers or the
+  environment, or starts a goroutine that goes on after the call
+- a method compares its receiver with `nil`: the wrapper has no Rust value to ask then
+- its constructor can return nil without an error
+- its constructor returns the value itself (`T`, not `*T`) and a method has a pointer receiver
+- a method waits for another goroutine, on a channel, `sync.Cond` or `sync.WaitGroup` of the struct,
+  or returns with a mutex locked
+- none of its methods returns anything, so there is nothing to compare
+
+What is different from the original in the wrapper:
+
+- `Store{}` and `new(Store)` have no Rust value: their first method call panics and says so.
+- A copy of a value is the same value, and two values cannot be compared with `==`.
+- Slices and maps cross as copies. A later change to one is not seen on the other side.
+- A method that waits for another call on the same value, in a way `bridge` does not see, waits
+  forever.
+- Go's garbage collector does not see how much memory a Rust value holds, so it can free dropped
+  values late. A program that makes many large ones needs more memory than with the original.
+
+The port's struct must be `Send`, because Go can call it from any goroutine: no `Rc` in it.
+
+A method can read and write files. As for every Go port, `gate` then says that nothing looked for
+files: check those by hand.
 
 ## C
 

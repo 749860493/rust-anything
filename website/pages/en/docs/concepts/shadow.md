@@ -9,7 +9,7 @@ description: Shadow testing for one module. A drop-in runs the original and the 
 rust-anything shadow <crate>
 ```
 
-`shadow` generates a drop-in with the original's API: a TS or Python module, a Go package, a Ruby file, Java classes (for Java and Kotlin) or a C file. Load it where the app loaded the original; a C shadow is compiled and linked into the build instead. It runs both, returns the original's result, and reports Rust mismatches while you build confidence in production.
+`shadow` generates a drop-in with the original's API: a TS or Python module, a Go package, a Ruby file, Java classes (for Java and Kotlin) or a C file. Load it where the app loaded the original; a C shadow is compiled and linked into the build instead. It runs both, returns the original's result, and reports Rust mismatches while you build confidence in production. In Go it compares functions, and leaves out structs with methods.
 
 Four languages have no shadow module yet, and `shadow` stops with what to do instead once `diff` passes:
 

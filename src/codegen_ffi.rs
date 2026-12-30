@@ -13,6 +13,7 @@ use crate::bridge::Manifest;
 use crate::codegen::{PortApi, PortFn};
 use crate::codegen_go::{GoStringShape, go_string_shape};
 use crate::lang::Lang;
+use crate::ts::exports::ExportedFn;
 
 /// The Cargo feature that owns the process-global native bridge symbols. It is on by default for
 /// a standalone bridge; crates used as Rust dependencies disable default features so only the
@@ -133,9 +134,13 @@ fn param_shapes(m: &Manifest, f: &PortFn) -> (Vec<GoStringShape>, GoStringShape)
     if m.language != Lang::Go {
         return (Vec::new(), GoStringShape::None);
     }
-    let Some(export) = m.exports.iter().find(|e| e.name == f.js_name) else {
-        return (Vec::new(), GoStringShape::None);
-    };
+    m.exports
+        .iter()
+        .find(|e| e.name == f.js_name)
+        .map_or((Vec::new(), GoStringShape::None), export_shapes)
+}
+
+fn export_shapes(export: &ExportedFn) -> (Vec<GoStringShape>, GoStringShape) {
     let params = export
         .params
         .iter()
@@ -143,6 +148,112 @@ fn param_shapes(m: &Manifest, f: &PortFn) -> (Vec<GoStringShape>, GoStringShape)
         .collect();
     (params, go_string_shape(&export.returns))
 }
+
+fn read_args(shapes: &[GoStringShape], f: &PortFn) -> String {
+    let args: Vec<String> = f
+        .params
+        .iter()
+        .enumerate()
+        .map(|(i, (_, t))| {
+            let shape = shapes.get(i).copied().unwrap_or(GoStringShape::None);
+            arg_expr_for(shape, t, i)
+        })
+        .collect();
+    args.join(", ")
+}
+
+fn class_arms(m: &Manifest, api: &PortApi) -> String {
+    let mut arms = String::new();
+    for class in m.classes.iter().filter(|_| m.language == Lang::Go) {
+        let Some(port) = api.classes.iter().find(|p| p.js_name == class.name) else {
+            continue;
+        };
+        let shapes = class.made_by.as_ref().map(|f| export_shapes(f).0);
+        let _ = writeln!(
+            arms,
+            "        \"{}.new\" => Ok(json!(keep(port::{}::new({}){}))),",
+            class.name,
+            port.rust_name,
+            read_args(&shapes.unwrap_or_default(), &port.constructor),
+            if port.constructor.fallible { "?" } else { "" }
+        );
+        for method in &class.methods {
+            let Some((f, mutable)) = port.methods.iter().find(|(f, _)| f.js_name == method.name)
+            else {
+                continue;
+            };
+            let mutable = if *mutable { "mut " } else { "" };
+            let (shapes, ret) = export_shapes(method);
+            let given = [format!("&{mutable}object"), read_args(&shapes, f)];
+            let _ = writeln!(
+                arms,
+                "        \"{class}.{name}\" => {{\n            let (object, {args}) = kept::<port::{rust}>(name, args)?;\n            let {mutable}object = lock(&object);\n            let {out} = port::{rust}::{f}({given}){fallible};\n            Ok({ok})\n        }}",
+                class = class.name,
+                name = method.name,
+                args = if f.params.is_empty() { "_" } else { "args" },
+                rust = port.rust_name,
+                out = if f.ret == "()" { "()" } else { "out" },
+                f = f.rust_name,
+                given = given.join(if f.params.is_empty() { "" } else { ", " }),
+                fallible = if f.fallible { "?" } else { "" },
+                ok = out_expr_for(ret, f),
+            );
+        }
+    }
+    if !arms.is_empty() {
+        arms.push_str("        \"rust_anything.drop\" => forget(args),\n");
+    }
+    arms
+}
+
+const OBJECT_IMPORTS_RS: &str = "use std::any::Any;
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+";
+
+const OBJECTS_RS: &str = r#"
+/// The live values of the port's classes. Go holds only their numbers, which are never used twice.
+static OBJECTS: RwLock<BTreeMap<u64, Arc<dyn Any + Send + Sync>>> = RwLock::new(BTreeMap::new());
+static NEXT_OBJECT: AtomicU64 = AtomicU64::new(1);
+
+fn keep<T: Send + 'static>(value: T) -> u64 {
+    let number = NEXT_OBJECT.fetch_add(1, Ordering::Relaxed);
+    let mut objects = OBJECTS.write().unwrap_or_else(PoisonError::into_inner);
+    objects.insert(number, Arc::new(Mutex::new(value)));
+    number
+}
+
+/// The value whose number is the first argument, and the arguments after it.
+fn kept<'a, T: Send + 'static>(
+    name: &str,
+    args: &'a [Value],
+) -> Result<(Arc<Mutex<T>>, &'a [Value]), String> {
+    let number: u64 = arg(args, 0)?;
+    let objects = OBJECTS.read().unwrap_or_else(PoisonError::into_inner);
+    let object = objects.get(&number).cloned();
+    drop(objects);
+    object
+        .and_then(|object| object.downcast::<Mutex<T>>().ok())
+        .map(|object| (object, &args[1..]))
+        .ok_or_else(|| format!("`{name}`: no live value has the number {number}"))
+}
+
+/// One call at a time on one value. After a panic the value goes on as the call left it, as in Go.
+fn lock<T>(object: &Mutex<T>) -> MutexGuard<'_, T> {
+    object.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn forget(args: &[Value]) -> Result<Value, String> {
+    let number: u64 = arg(args, 0)?;
+    let mut objects = OBJECTS.write().unwrap_or_else(PoisonError::into_inner);
+    let object = objects.remove(&number);
+    drop(objects);
+    object
+        .map(|_| Value::Null)
+        .ok_or_else(|| format!("no live value has the number {number}"))
+}
+"#;
 
 /// The arm of a function whose port changes arguments or prints: it answers
 /// `{"ret", "after": [changed arguments], "error", "stdout"}` as one value, so the wrapper can
@@ -297,16 +408,7 @@ pub fn lib_rs(m: &Manifest, api: &PortApi) -> String {
             arms.push_str(&effects_arm_for(&p_shapes, ret_shape, f));
             continue;
         }
-        let args: Vec<String> = f
-            .params
-            .iter()
-            .enumerate()
-            .map(|(i, (_, t))| {
-                let shape = p_shapes.get(i).copied().unwrap_or(GoStringShape::None);
-                arg_expr_for(shape, t, i)
-            })
-            .collect();
-        let call = format!("port::{}({})", f.rust_name, args.join(", "));
+        let call = format!("port::{}({})", f.rust_name, read_args(&p_shapes, f));
         let call = if f.fallible { format!("{call}?") } else { call };
         let binding = if f.ret == "()" {
             "let () ="
@@ -320,12 +422,20 @@ pub fn lib_rs(m: &Manifest, api: &PortApi) -> String {
             out = out_expr_for(ret_shape, f),
         );
     }
-    // With no argument to read in any arm, a plain `args` fails the gate's `clippy -D warnings`.
-    let dispatch_args = if api.functions.iter().all(|f| f.visible().is_empty()) {
-        "_args"
+    let class_arms = class_arms(m, api);
+    arms.push_str(&class_arms);
+    let (object_imports, objects) = if class_arms.is_empty() {
+        ("", "")
     } else {
-        "args"
+        (OBJECT_IMPORTS_RS, OBJECTS_RS)
     };
+    // With no argument to read in any arm, a plain `args` fails the gate's `clippy -D warnings`.
+    let dispatch_args =
+        if class_arms.is_empty() && api.functions.iter().all(|f| f.visible().is_empty()) {
+            "_args"
+        } else {
+            "args"
+        };
     let entry = if matches!(m.language, Lang::Java | Lang::Kotlin) {
         format!(
             r#"
@@ -412,7 +522,7 @@ pub unsafe extern "C" fn rust_anything_free(ptr: *mut c_char) {
 //! dispatcher over the port, and its entry point. Regenerate with `rust-anything refresh`.
 
 #[cfg_attr(not(feature = "bridge-exports"), allow(unused_imports))]
-{imports}
+{imports}{object_imports}
 pub mod port;
 
 /// Argument `i`, decoded from JSON into the port's parameter type.
@@ -473,7 +583,7 @@ fn out_num(x: f64) -> Value {{
         json!(x)
     }}
 }}
-{go_helpers}
+{go_helpers}{objects}
 #[cfg_attr(not(feature = "bridge-exports"), allow(dead_code))]
 fn dispatch(name: &str, {dispatch_args}: &[Value]) -> Result<Value, String> {{
     match name {{
@@ -747,6 +857,58 @@ mod tests {
             "{arm}"
         );
         assert!(!arm.contains("serde_json::to_value"), "{arm}");
+    }
+
+    fn go_class(port: &str) -> String {
+        let mut go = manifest("store-rs");
+        go.language = Lang::Go;
+        go.classes = crate::lang::go::file_exports(
+            "store.go",
+            "package store\ntype Store struct { n int }\nfunc NewStore(name string) (*Store, error) { return &Store{}, nil }\nfunc (s *Store) Put(key string, n int) error { return nil }\nfunc (s *Store) Len() int { return s.n }\nfunc (s *Store) Keys() []string { return nil }\nfunc (s *Store) Mean() float64 { return 0 }\n",
+            &[],
+        )
+        .1;
+        let mut api = crate::codegen::parse_port(port);
+        crate::bridge::match_export_names(&go, &mut api);
+        lib_rs(&go, &api)
+    }
+
+    #[test]
+    fn a_go_class_is_made_called_and_dropped_by_number() {
+        let lib = go_class(
+            "/// Port of class `Store`.\npub struct Store {}\n\nimpl Store {\n\
+             \x20   pub fn new(name: Vec<u8>) -> Result<Self, String> {\n    }\n\n\
+             \x20   pub fn put(&mut self, key: String, n: i64) -> Result<(), String> {\n    }\n\n\
+             \x20   pub fn len(&self) -> i64 {\n    }\n\n\
+             \x20   pub fn keys(&self) -> Result<Vec<Vec<u8>>, String> {\n    }\n\n\
+             \x20   pub fn mean(&self) -> f64 {\n    }\n\n\
+             \x20   pub fn helper(&self) -> i64 {\n    }\n}\n",
+        );
+        for arm in [
+            "        \"Store.new\" => Ok(json!(keep(port::Store::new(go_bytes_arg(args, 0)?)?))),\n",
+            "        \"Store.Put\" => {\n            let (object, args) = kept::<port::Store>(name, args)?;\n            let mut object = lock(&object);\n            let () = port::Store::put(&mut object, arg(args, 0)?, arg(args, 1)?)?;\n            Ok(Value::Null)\n        }\n",
+            "        \"Store.Len\" => {\n            let (object, _) = kept::<port::Store>(name, args)?;\n            let object = lock(&object);\n            let out = port::Store::len(&object);\n            Ok(serde_json::to_value(out).map_err(|e| e.to_string())?)\n        }\n",
+            "            Ok(Value::Array(out.iter().map(Vec::as_slice).map(out_go_bytes).collect()))\n",
+            "            let out = port::Store::mean(&object);\n            Ok(out_num(out))\n",
+            "        \"rust_anything.drop\" => forget(args),\n",
+        ] {
+            assert!(lib.contains(arm), "{arm}\n{lib}");
+        }
+        assert!(!lib.contains("helper"), "{lib}");
+        assert!(lib.contains("static OBJECTS: RwLock<"), "{lib}");
+        assert!(
+            lib.contains("fn dispatch(name: &str, args: &[Value])"),
+            "{lib}"
+        );
+    }
+
+    #[test]
+    fn a_unit_without_a_class_has_no_object_table() {
+        let mut go = manifest("unit-rs");
+        go.language = Lang::Go;
+        let lib = lib_rs(&go, &PortApi::default());
+        assert!(!lib.contains("OBJECTS"), "{lib}");
+        assert!(!lib.contains("rust_anything.drop"), "{lib}");
     }
 
     #[test]

@@ -5,11 +5,11 @@ import { docPages } from '../scripts/pages.mjs'
 
 const guides = docPages('en')
   .map((p) => p.route)
-  .filter((route) => /^\/docs\/(migrate|compare)\//.test(route))
+  .filter((route) => /^\/docs\/(agents|migrate|compare)\//.test(route))
 type Node = { '@type': string; mainEntity?: { name: string; acceptedAnswer: { text: string } }[] }
 
 test('guides publish the questions readers can see', async ({ page }) => {
-  expect(guides).toHaveLength(17)
+  expect(guides).toHaveLength(19)
   for (const path of guides) {
     await page.goto(path)
     const graph = await page

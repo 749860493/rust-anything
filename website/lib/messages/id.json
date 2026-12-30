@@ -42,7 +42,27 @@
     "status": "Status",
     "sponsor": "Sponsor",
     "footerBrand": "Merek",
-    "madeBy": "Dibuat oleh"
+    "madeBy": "Dibuat oleh",
+    "closeSearch": "Tutup pencarian",
+    "searchLoading": "Memuat dokumentasi…",
+    "searchError": "Pencarian sedang tidak tersedia. Buka dokumentasi atau coba lagi.",
+    "footerTagline": "Tulis ulang aplikasimu dalam Rust, diperiksa terhadap aslinya di setiap langkah.",
+    "footerProduct": "Produk",
+    "footerProject": "Proyek",
+    "footerCommunity": "Komunitas",
+    "footerLanguages": "Bahasa",
+    "footerPorts": "Port dunia nyata",
+    "footerChangelog": "Catatan perubahan",
+    "footerDecisions": "Keputusan desain",
+    "footerLicense": "MIT",
+    "footerVerification": "Cara verifikasi",
+    "footerProSetup": "Penyiapan Pro",
+    "footerContact": "Kontak",
+    "footerPrivacy": "Privasi dan cookie",
+    "footerTerms": "Ketentuan",
+    "rustify": "Aplikasi desktop Rustify",
+    "copyFailed": "Pilih perintahnya, lalu salin secara manual.",
+    "footerEmail": "Kirim email ke kami"
   },
   "nav": {
     "groups": {
@@ -52,13 +72,18 @@
       "wholeApps": "Aplikasi utuh",
       "reference": "Referensi",
       "realWorld": "Port dunia nyata",
-      "project": "Proyek"
+      "project": "Proyek",
+      "desktop": "Aplikasi desktop",
+      "migrate": "Migrasi ke Rust",
+      "guides": "Panduan",
+      "compare": "Bandingkan alat"
     },
     "items": {
       "/docs/introduction/what-is-rust-anything": "Apa itu Rust Anything",
       "/docs/introduction/quick-start": "Mulai cepat",
       "/docs/introduction/install": "Instalasi",
       "/docs/introduction/agents": "Menyiapkan agen",
+      "/docs/agents/claude-code": "Claude Code",
       "/docs/introduction/doctor": "Doctor",
       "/docs/concepts/the-loop": "Alurnya",
       "/docs/concepts/analyze": "Profil dan analisis",
@@ -91,6 +116,7 @@
       "/docs/reference/cli": "CLI",
       "/docs/reference/mcp-tools": "Alat MCP",
       "/docs/real-world/overview": "Ikhtisar",
+      "/docs/real-world/by-others": "Port dari orang lain",
       "/docs/real-world/json-server": "json-server",
       "/docs/real-world/fuse-js": "Fuse.js",
       "/docs/real-world/vercel-ms": "vercel/ms",
@@ -99,7 +125,37 @@
       "/docs/real-world/fixtures": "Fixture dan eksekusi statis",
       "/docs/project/status": "Status",
       "/docs/project/faq": "FAQ",
-      "/docs/project/contributing": "Berkontribusi"
+      "/docs/project/contributing": "Berkontribusi",
+      "/docs/guides/rustify": "Rustify untuk Mac",
+      "/docs/migrate/rewrite-in-rust": "Tulis ulang dalam Rust",
+      "/docs/migrate/rewritten-in-rust": "Program yang ditulis ulang dalam Rust",
+      "/docs/migrate/python-to-rust": "Dari Python",
+      "/docs/migrate/typescript-to-rust": "Dari TypeScript",
+      "/docs/migrate/go-to-rust": "Dari Go",
+      "/docs/migrate/java-to-rust": "Dari Java",
+      "/docs/migrate/what-breaks": "Apa yang sering rusak",
+      "/docs/migrate/incremental-rewrite": "Tulis ulang bertahap",
+      "/docs/migrate/cli-parity": "Periksa kesamaan CLI",
+      "/docs/migrate/http-server-parity": "Periksa kesamaan HTTP",
+      "/docs/guides/neon-test-database": "Basis data tes Neon",
+      "/docs/migrate/cost-and-speedup": "Biaya dan percepatan",
+      "/docs/migrate/speedup-calculator": "Kalkulator speedup",
+      "/docs/concepts/worth-it": "Layakkah memakai Rust?",
+      "/docs/concepts/go": "Hanya bagian yang lambat",
+      "/docs/concepts/switch": "Aktifkan dan nonaktifkan",
+      "/docs/languages/kotlin": "Kotlin",
+      "/docs/languages/powershell": "PowerShell",
+      "/docs/languages/swift": "Swift",
+      "/docs/guides/porting": "Panduan porting",
+      "/docs/guides/rollout": "Rilis bertahap",
+      "/docs/compare/overview": "Alat mana yang kamu butuhkan?",
+      "/docs/compare/pyo3": "PyO3",
+      "/docs/compare/napi-rs": "napi-rs",
+      "/docs/compare/trycmd-snapbox": "trycmd dan snapbox",
+      "/docs/compare/hurl": "Hurl",
+      "/docs/compare/goreplay": "GoReplay",
+      "/docs/real-world/prettier": "Prettier",
+      "/docs/project/batch-2026-12": "Audit bridge Desember 2026"
     }
   },
   "hero": {
@@ -111,7 +167,24 @@
     "sourceLanguage": "Bahasa sumber",
     "bridge": "Bridge",
     "verified": "Port {lang} terverifikasi, {what}: {count} kasus rekaman cocok",
-    "wholeApp": "Aplikasi {lang} sudah direkam dan diputar ulang terhadap aslinya hari ini, dari front door."
+    "wholeApp": "Aplikasi {lang} sudah direkam dan diputar ulang terhadap aslinya hari ini, dari front door.",
+    "announce": "Lihat contoh estimasi percepatan",
+    "offer": {
+      "title": "Pro 90 hari {price}",
+      "text": "Sekali bayar, tanpa langganan"
+    },
+    "rustify": "Aplikasi desktop untuk Mac",
+    "rustifyText": "Pindahkan CLI atau server HTTP ke Rust.",
+    "replay": "Lihat pemutaran ulang HTTP yang gagal dan perbaikannya",
+    "copyFailed": "Pilih prompt ini, lalu salin secara manual.",
+    "discord": "Gabung Discord",
+    "match": "cocok",
+    "fixture": "fixture",
+    "tested": "Port {lang} diuji dari ujung ke ujung terhadap rekaman aslinya.",
+    "agentLabel": "Atau tempel ini ke agenmu",
+    "agentPrompt": "Instal Rust Anything dengan npm i -g rust-anything, lalu jalankan rust-anything setup. Jalankan rust-anything go -- <perintah lambat di aplikasi ini> dan selesaikan port-nya sampai rust-anything gate lulus.",
+    "copy": "Salin",
+    "copied": "Tersalin"
   },
   "home": {
     "stats": [
@@ -268,7 +341,12 @@
       "c": "extern \"C\". Fasad glibc: 1,859/1,859",
       "go": "cgo dan wire biner. Go path: 2,642/2,642",
       "ruby": "magnus. shellwords: 1,617/1,617",
-      "java": "JNI dan wire biner. Fasad JDK: 4,492/4,492"
+      "java": "JNI dan wire biner. Fasad JDK: 4,492/4,492",
+      "php": "ext-ffi. PEAR XML_Util: 1,838/1,838",
+      "csharp": "P/Invoke. Google.Protobuf: 2,941/2,941",
+      "kotlin": "JNI lewat bridge Java. Diuji pada fixture Gradle",
+      "powershell": "P/Invoke, pwsh 7.4+. Diuji pada fixture .psm1",
+      "swift": "Dispatcher JSON lewat C ABI. Diuji pada fixture SwiftPM"
     },
     "sponsorsTitle": "Sponsor",
     "sponsorsDesc": "Rust Anything gratis dan sumber terbuka. Jika membantu pekerjaanmu, pertimbangkan untuk menjadi sponsor. Dukunganmu menjaga pengembangan tetap berjalan.",
@@ -277,6 +355,159 @@
     "domainSponsor": "Sponsor domain",
     "peopleSponsors": "Sponsor perorangan",
     "buyCoffee": "Traktir saya kopi",
-    "becomeSponsor": "Jadilah sponsor"
+    "becomeSponsor": "Jadilah sponsor",
+    "vsMore": "Sudah memakai [PyO3](/docs/compare/pyo3), [napi-rs](/docs/compare/napi-rs), [trycmd](/docs/compare/trycmd-snapbox), [Hurl](/docs/compare/hurl), atau [GoReplay](/docs/compare/goreplay)? Lihat [perbandingannya](/docs/compare/overview), atau mulai migrasi dari [Python](/docs/migrate/python-to-rust), [TypeScript](/docs/migrate/typescript-to-rust), [Go](/docs/migrate/go-to-rust), atau [Java](/docs/migrate/java-to-rust), [sepotong demi sepotong](/docs/migrate/incremental-rewrite). Belum yakin? Baca [kapan menulis ulang dalam Rust itu layak](/docs/migrate/rewrite-in-rust) dan [berapa biaya sebuah port](/docs/migrate/cost-and-speedup), atau coba angkamu di [kalkulator speedup](/docs/migrate/speedup-calculator). Semua halaman ini berbahasa Inggris.",
+    "portsMore": "Bisakah satu fungsi membuat aplikasimu dua kali lebih cepat? [Cek targetmu gratis](/pro#speed-budget) atau [lakukan profiling proyekmu secara lokal (bahasa Inggris)](/docs/concepts/worth-it).",
+    "prettierNote": "Waktunya diukur pada sampel 59 berkas. Dari 17,224 kasus CLI rekaman, 7.9% memakai Prettier asli.",
+    "ctaTitle1": "Coba langsung di",
+    "ctaTitle2": "kodemu yang lambat.",
+    "ctaSub": "Ukur satu fungsi secara lokal dengan CLI sumber terbuka yang gratis. Pro memperkirakan berapa kali lebih cepat aplikasimu bisa berjalan dan berapa token yang mungkin dibutuhkan untuk memportingnya.",
+    "ctaDocs": "Baca dokumentasi (bahasa Inggris)",
+    "ctaPro": "Bandingkan paket Pro",
+    "plans": {
+      "title": "Mulai gratis. Tambah Pro saat kamu butuh.",
+      "text": "CLI sumber terbuka ini gratis dengan lisensi MIT. Pro memberi tahu apakah kodemu layak dipindahkan ke Rust: rentang percepatan yang realistis dan biaya token, ditambah {skills} skill migrasi. Harganya {launch} per bulan dengan kode {code}, sekali bayar {days90} untuk 90 hari, atau {yearly} per tahun. Paket Tim {seat} per pengguna per bulan, minta penawaran lewat email.",
+      "link": "Bandingkan paket →"
+    },
+    "vsTitle": "Tes sudah lulus, apa belum cukup?",
+    "vsDesc": "Tes yang lulus hanya menunjukkan bahwa port melakukan apa yang diperiksa tes. Rust Anything memeriksa apa yang benar-benar dilakukan aslinya: setiap nilai yang dikembalikan atau dilemparkannya direkam, dari panggilan di dalam tes, input yang dihasilkan, dan input nyata, lalu semuanya diputar ulang terhadap Rust.",
+    "vsHead": [
+      "Yang diperiksa",
+      "Port sampai tes lulus",
+      "Rust Anything"
+    ],
+    "vsRows": [
+      [
+        "Apa yang dibandingkan",
+        "Assertion yang ditulis seseorang",
+        "Setiap nilai yang dikembalikan aslinya dan jenis setiap error yang dilemparkannya, untuk setiap input rekaman"
+      ],
+      [
+        "Input",
+        "Kumpulan tes",
+        "Panggilan di dalam tes, kasus tepi yang dihasilkan, jebakan (UTF-16, -0, NaN, overflow 32-bit), dan input nyatamu"
+      ],
+      [
+        "Input yang tidak terpikir oleh siapa pun",
+        "Tidak diperiksa",
+        "Port yang didukung bisa dibandingkan lagi dengan input baru"
+      ],
+      [
+        "Port yang menulis jawabannya langsung di kode (hard-code)",
+        "Bisa lolos",
+        "`gate` mencari salinan nilai rekaman yang mencurigakan"
+      ],
+      [
+        "Port yang memanggil aslinya",
+        "Bisa lolos",
+        "`gate` memindai panggilan ke aslinya dan kode yang menjalankan proses lain"
+      ],
+      [
+        "Kapan dianggap selesai",
+        "Semua tes lulus",
+        "Semua pemeriksaan `gate` yang dikonfigurasi lulus dan kamu meninjau setiap pengecualian"
+      ]
+    ],
+    "vsLink": "Bagaimana setiap port di situs ini diperiksa (bahasa Inggris)",
+    "slowLegend": "Baris oranye adalah kasus saat Rust hanya unggul tipis atau malah kalah. Kami sengaja menampilkannya.",
+    "tested": "Sudah diuji",
+    "sponsoredBy": "Disponsori oleh",
+    "prettierTitle": "Prettier versi Rust",
+    "prettierDesc": "Prettier dan port Rust-nya memformat 59 berkas nyata yang sama, satu proses per berkas: Prettier butuh 3.63 detik, port Rust 0.20 detik, dengan keluaran yang sama byte demi byte.",
+    "prettierAlt": "Prettier dan port Rust-nya memformat 59 berkas yang sama; pada sampel ini port Rust sekitar 18x lebih cepat dengan keluaran identik.",
+    "sponsorWallAlt": "Orang-orang yang mensponsori Rust Anything di GitHub",
+    "contributorsTitle": "Dibangun oleh {n} kontributor",
+    "contributorsDesc": "Port, perbaikan parser, terjemahan, dan laporan bug dari orang-orang yang memakainya. Cara termudah untuk ikut adalah mengambil good first issue.",
+    "contributorsAll": "Lihat semua {n} kontributor",
+    "bandText": "Gratis dan sumber terbuka, lisensi MIT. Kamu memakainya untuk kerja?",
+    "bandLink": "Sponsori proyek ini",
+    "racePort": "port",
+    "raceBinary": "satu biner",
+    "raceMatch": "cocok",
+    "raceFiles": "berkas diformat",
+    "raceSame": "Keluaran sama, byte demi byte",
+    "raceFaster": "lebih cepat untuk kumpulan berkas ini",
+    "raceHow": "Cara mengukurnya (bahasa Inggris)",
+    "sponsorEmail": "Mau mensponsori sebagai perusahaan? Kirim email ke",
+    "howTabs": [
+      "Rekam",
+      "Port",
+      "Periksa",
+      "Lift"
+    ],
+    "howYourCode": "Kodemu",
+    "howYourCodeSub": "Node, Python, Go, Ruby, Java, C, dan lainnya",
+    "howPort": "Port Rust",
+    "howPortSub": "API sama, diperiksa kasus demi kasus",
+    "howDocs": "Selengkapnya (bahasa Inggris)",
+    "howBullets": [
+      [
+        "Menjalankan aslinya dengan kasus tepi yang dihasilkan",
+        "Menambahkan panggilan dari eksekusi nyatamu",
+        "Menyimpan setiap nilai kembalian, error, dan efek samping"
+      ],
+      [
+        "Menghasilkan crate dan pembungkusnya",
+        "Pemanggil tetap memakai API aslinya",
+        "Agenmu yang menulis src/port.rs"
+      ],
+      [
+        "Memutar ulang setiap kasus rekaman",
+        "Menunjukkan titik saat keluarannya berbeda",
+        "Gate memblokir jawaban salinan"
+      ],
+      [
+        "Mengaktifkan setiap port di balik pembungkusnya",
+        "Satu perintah mengembalikan port TS/JS, Python, atau PowerShell ke aslinya",
+        "Aplikasi utuh menjadi satu biner Rust"
+      ]
+    ],
+    "howExample": [
+      "{\"fn\":\"wordCount\",\"args\":[\"a\\u00a0b\"],\"ok\":1}",
+      "rust-anything bridge . src/words.ts",
+      "3,414 / 3,414 kasus identik, gate lulus",
+      "Sisa JavaScript di json-server: dari 99.8% ke 22.6%, lalu 0%"
+    ],
+    "installSteps": [
+      {
+        "title": "Instal CLI",
+        "text": "Satu biner dari cargo atau npm."
+      },
+      {
+        "title": "Daftarkan ke agenmu",
+        "text": "`rust-anything setup` menambahkan server MCP dan skill ke Claude Code, Codex, Cursor, Gemini CLI, OpenCode, dan AtomCode."
+      },
+      {
+        "title": "Minta bagian yang lambat dipindahkan",
+        "text": "Katakan \"pindahkan loop yang paling lambat ke Rust\". Agen melakukan profiling, merekam, memporting, dan berhenti saat semua kasus cocok."
+      }
+    ],
+    "commands": [
+      {
+        "cmd": "rust-anything go",
+        "tag": "Port",
+        "text": "Melakukan profiling pada satu eksekusi nyata, lalu memporting bagian yang lambat sampai selesai"
+      },
+      {
+        "cmd": "rust-anything record",
+        "tag": "Rekam",
+        "text": "Menyimpan apa yang dikembalikan, dilemparkan, dan dilakukan aslinya"
+      },
+      {
+        "cmd": "rust-anything diff",
+        "tag": "Periksa",
+        "text": "Memutar ulang setiap kasus terhadap port"
+      },
+      {
+        "cmd": "rust-anything gate",
+        "tag": "Blokir",
+        "text": "Menggagalkan port yang berbeda dari aslinya, berisi jawaban salinan, memakai kode unsafe tanpa penjelasan, atau kehilangan tes"
+      },
+      {
+        "cmd": "rust-anything app lift",
+        "tag": "Rilis",
+        "text": "Mengubah seluruh server menjadi satu biner Rust"
+      }
+    ]
   }
 }

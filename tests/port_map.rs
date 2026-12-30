@@ -151,6 +151,7 @@ fn map_markdown_shows_the_last_gate_and_whether_it_matches_the_port() {
                 behavior: None,
                 at: "2026-12-01T00:00:00Z".into(),
                 port: port.into(),
+                sandboxed: false,
             },
         );
         let map = port_map::map(&repo, &[]).unwrap();
@@ -796,6 +797,7 @@ fn the_written_map_reads_as_progress_a_status_table_and_a_section_per_port() {
             behavior: None,
             at: "2026-12-06T09:00:00Z".into(),
             port: port.clone(),
+            sandboxed: false,
         },
     );
     rust_anything::state::save(

@@ -1,3 +1,4 @@
+import { PRO_LOCALES } from './locales.ts'
 import { CHECKOUT_URL } from './pro.ts'
 
 export const EVENT_TARGETS = [
@@ -11,7 +12,7 @@ var n=navigator;if(n.globalPrivacyControl||n.doNotTrack==="1"||!n.sendBeacon)ret
 var checkout=${JSON.stringify({ [CHECKOUT_URL.monthly]: 'checkout-monthly', [CHECKOUT_URL.days90]: 'checkout-90-days', [CHECKOUT_URL.yearly]: 'checkout-yearly' })};
 var sections={"#sample-answer":"sample","#pricing":"pricing","#speed-budget":"calculator","#case-study":"review"};
 var used=false,fixed=false;
-function english(path){return path.replace(/^\\/zh(?=\\/)/,"")}
+function english(path){return path.replace(/^\\/(?:${PRO_LOCALES.join('|')})(?=\\/)/,"")}
 function send(to){
   var page=location.pathname;
   if(to&&/^\\/[a-z0-9/-]{0,100}$/.test(page))n.sendBeacon("/api/event",JSON.stringify({page:page,to:to}));

@@ -642,6 +642,7 @@ pub fn inspect(dir: &Path, intervals: &[coverage::Interval]) -> Result<Report> {
     let verifier = (id.is_some() || inputs.is_some())
         .then(|| crate::verifier::id(dir))
         .flatten();
+    let mut replay_sandboxed = false;
     let mut r = Report {
         schema: state::schema("confidence"),
         scope: "One bridge and the recorded cases. Saved local observations only. No inference about production traffic, fallbacks, untested inputs or other modules.",
@@ -661,7 +662,10 @@ pub fn inspect(dir: &Path, intervals: &[coverage::Interval]) -> Result<Report> {
             &port,
             id.as_deref(),
             verifier.as_deref(),
-            |value| replay(value, v.cases),
+            |value| {
+                replay_sandboxed = value["sandboxed"] == true;
+                replay(value, v.cases)
+            },
         ),
         gate: if lifted {
             lifted_gate(dir, &port, v.cases)
@@ -697,6 +701,8 @@ pub fn inspect(dir: &Path, intervals: &[coverage::Interval]) -> Result<Report> {
             true,
         ),
     };
+    r.comparison.sandboxed =
+        replay_sandboxed || (r.gate.data.is_some() && gate::last_ran_in_sandbox(dir));
     ensure!(
         r.port == state::port_version(dir),
         "port changed during inspection"

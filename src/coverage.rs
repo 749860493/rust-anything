@@ -468,7 +468,7 @@ fn pair_indices(len: usize) -> impl Iterator<Item = (usize, usize)> {
 impl Class {
     fn observe(&mut self, row: &Value) {
         self.cases += 1;
-        if row["results"][0].get("error").is_some() {
+        if row["results"][0].get("ok").is_none() {
             self.constructor_errors += 1;
             return;
         }

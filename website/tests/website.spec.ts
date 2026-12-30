@@ -188,15 +188,47 @@ for (const width of [320, 1360]) {
   })
 }
 
-test('Chinese words find the Chinese Pro page and its skills', async ({ page }) => {
-  await page.goto('/zh')
-  for (const [query, href] of [['支付宝', '/zh/pro'], ['价格', '/zh/pro'], ['verify-json-ids', '/zh/pro#verify-json-ids']]) {
-    await page.getByRole('button', { name: '搜索文档' }).first().click()
-    await page.getByRole('combobox').fill(query)
-    await expect(page.getByRole('option').first()).toHaveAttribute('href', href)
-    await page.keyboard.press('Escape')
+for (const locale of ['vi', 'id']) {
+  for (const width of [320, 390, 1360]) {
+    test(`the ${locale} Pro page starts with monthly and offers 90 days next to it at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 850 })
+      await page.goto('/' + locale)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+      await page.locator(`header a[href="/${locale}/pro"]:visible`).click()
+      await expect(page).toHaveURL(new RegExp(`/${locale}/pro$`))
+      await expect(page.locator('html')).toHaveAttribute('lang', locale)
+      const pricing = page.locator('#pricing')
+      await expect(pricing.locator('#monthly')).toBeChecked()
+      await expect(pricing.locator(`a[href="${CHECKOUT_URL.monthly}"]`)).toBeVisible()
+      await expect(pricing.locator(`a[href="${CHECKOUT_URL.days90}"]:visible`)).toContainText(`$${PRO.days90}`)
+      await expect(pricing).not.toContainText(/Alipay|WeChat/)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+      await page.locator(`main a[href="/${locale}/pro/setup"]`).first().click()
+      await expect(page).toHaveURL(new RegExp(`/${locale}/pro/setup$`))
+      await expect(page.locator('main summary').filter({ hasText: 'Claude Code' })).toBeVisible()
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+    })
   }
-})
+}
+
+const SEARCH: Record<string, string> = { zh: '搜索文档', vi: 'Tìm trong tài liệu', id: 'Cari dokumentasi' }
+
+for (const [locale, ...words] of [
+  ['zh', '支付宝', '价格'],
+  ['vi', 'thanh toán', 'bang gia'],
+  ['id', 'pembayaran', 'harga'],
+]) {
+  test(`${locale} words find the ${locale} Pro page and its skills`, async ({ page }) => {
+    const pro = `/${locale}/pro`
+    await page.goto('/' + locale)
+    for (const [query, href] of [...words.map((word) => [word, pro]), ['verify-json-ids', pro + '#verify-json-ids']]) {
+      await page.getByRole('button', { name: SEARCH[locale] }).first().click()
+      await page.getByRole('combobox').fill(query)
+      await expect(page.getByRole('option').first()).toHaveAttribute('href', href)
+      await page.keyboard.press('Escape')
+    }
+  })
+}
 
 test('setup never asks for a key or copies one into a prompt', async ({ page }) => {
   await page.goto('/pro/setup')
@@ -282,7 +314,7 @@ test('a manual mobile selection stops following system changes', async ({ page }
 
 test('the menu stays in reach on narrow LTR and RTL pages', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 800 })
-  for (const path of ['/', '/ar', '/tr', '/docs/introduction/quick-start']) {
+  for (const path of ['/', '/ar', '/tr', '/vi/pro', '/id/pro', '/docs/introduction/quick-start']) {
     await page.goto(path)
     await page.evaluate(() => document.fonts.ready)
     await expect(page.locator('header button[aria-expanded]')).toBeInViewport({ ratio: 1 })
@@ -343,10 +375,10 @@ test('plans, setup and replay evidence are usable without client JavaScript', as
 for (const theme of ['light', 'dark']) {
   test(`accessible buyer pages in ${theme} mode`, async ({ page }) => {
     await page.addInitScript((value) => localStorage.setItem('theme', value), theme)
-    for (const path of ['/', '/pro', '/pro/setup', '/verify', '/docs/introduction/quick-start', '/zh', '/zh/pro', '/zh/pro/setup', ...OFFER_PAGES.map((entry) => entry.path)]) {
+    for (const path of ['/', '/pro', '/pro/setup', '/verify', '/docs/introduction/quick-start', '/zh', '/zh/pro', '/zh/pro/setup', '/vi', '/vi/pro', '/vi/pro/setup', '/id', '/id/pro', '/id/pro/setup', ...OFFER_PAGES.map((entry) => entry.path)]) {
       await page.goto(path)
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
-      const search = path.startsWith('/zh') ? '搜索文档' : 'Search the docs'
+      const search = SEARCH[path.split('/')[1]] ?? 'Search the docs'
       await expect(page.getByRole('button', { name: search })).toBeEnabled()
       await page.evaluate(() => document.fonts.ready)
       await page.addScriptTag({ path: require.resolve('axe-core/axe.min.js') })
@@ -425,6 +457,7 @@ test('the install guide links to a supported verified release inventory', async 
   expect(isSupportedReleaseDownloadInventory(files)).toBe(true)
   expect(new Set(files.map(url => url.slice(releaseDownloadBase.length).split('/')[0])).size).toBe(1)
   expect(files.filter(url => url.endsWith('/SHA256SUMS'))).toHaveLength(1)
+  await page.waitForLoadState()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
 

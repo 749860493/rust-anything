@@ -656,7 +656,10 @@ fn recording(crate_dir: &Path, m: &Manifest) -> String {
     let _ = writeln!(out, "recording state: {state}");
     match rust_anything::recording::last_diff(crate_dir) {
         Some((passed, all)) => {
-            let _ = writeln!(out, "last diff: {passed}/{all}");
+            let limits = rust_anything::recording::in_sandbox(
+                rust_anything::recording::last_diff_sandboxed(crate_dir),
+            );
+            let _ = writeln!(out, "last diff: {passed}/{all}{limits}");
         }
         None => out.push_str("last diff: none yet\n"),
     }

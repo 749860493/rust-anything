@@ -2889,6 +2889,44 @@ fn php_returns_text(args: &str) -> bool {
         })
 }
 
+pub(super) fn go_type_reason(code: &str) -> Option<String> {
+    const TIMERS: &[&str] = &[
+        "time.After(",
+        "time.AfterFunc(",
+        "time.NewTicker(",
+        "time.NewTimer(",
+        "time.Tick(",
+    ];
+    const SEEDED: [&str; 6] = ["New", "Rand", "Source", "Zipf", "PCG", "ChaCha8"];
+    let code = blank(Lang::Go, code);
+    let used = |calls: &'static [&'static str]| {
+        calls
+            .iter()
+            .map(|call| call.trim_end_matches('('))
+            .find(|name| {
+                find_all(Lang::Go, &code, name).any(|at| {
+                    let after = &code[at + name.len()..];
+                    if name.ends_with('.') {
+                        !SEEDED.iter().any(|seeded| after.starts_with(seeded))
+                    } else {
+                        !after.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                    }
+                })
+            })
+            .map(|name| name.trim_end_matches('.'))
+    };
+    if let Some(what) = used(environment(Lang::Go)) {
+        return Some(format!(
+            "reads the environment (`{what}`): the recording would hold this machine's value"
+        ));
+    }
+    used(clock_and_random(Lang::Go))
+        .or_else(|| used(TIMERS))
+        .map(|what| {
+            format!("reads the clock or randomness (`{what}`): one recorded case is one moment")
+        })
+}
+
 /// Why an export with these parameters and this body cannot be checked by its return value:
 /// it prints, or changes an argument in place. `None` when it does neither as far as a text
 /// scan of the body can tell (comments and string contents are ignored).

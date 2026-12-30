@@ -25,6 +25,7 @@ const crates: ProCta = {
 }
 
 const CTAS: Record<string, ProCta> = {
+  '/docs/agents/claude-code': estimate,
   '/docs/concepts/analyze': estimate,
   '/docs/concepts/go': estimate,
   '/docs/concepts/worth-it': plans,

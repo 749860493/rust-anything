@@ -388,7 +388,10 @@ impl<'a> Index<'a> {
         }
 
         let Some(method) = member else {
-            return self.class(o, &covering, &file);
+            return match class_made_by(&covering, &file, &o.name) {
+                Some(class) => self.class(&class.name, o, &covering, &class.file),
+                None => self.class(&o.name, o, &covering, &file),
+            };
         };
         if method == "constructor" {
             return Verdict::uncovered(
@@ -435,21 +438,21 @@ impl<'a> Index<'a> {
     }
 
     /// A name without a dot that is not a function: a class.
-    fn class(&self, o: &Obligation, covering: &[&UnitCrate], file: &str) -> Verdict {
-        let classes = classes_of(covering, file, &o.name);
+    fn class(&self, name: &str, o: &Obligation, covering: &[&UnitCrate], file: &str) -> Verdict {
+        let classes = classes_of(covering, file, name);
         if classes.is_empty() {
             return self.nowhere(o);
         }
         let mut cases = BTreeSet::new();
         for (c, _) in &classes {
-            for line in class_case_lines(&c.cases, &o.name) {
+            for line in class_case_lines(&c.cases, name) {
                 cases.insert(c.reference(line));
             }
         }
         if cases.is_empty() {
             Verdict::uncovered(
-                format!("no recorded case constructs `{}`", o.name),
-                Some(class_candidate(&o.name, "<method>")),
+                format!("no recorded case constructs `{name}`"),
+                Some(class_candidate(name, "<method>")),
             )
         } else {
             Verdict::matched("unit-class", cases)
@@ -473,7 +476,11 @@ impl<'a> Index<'a> {
         let covering: Vec<&UnitCrate> = self.covering(&file, o.unit.as_deref()).collect();
         let names = self.called_as(&covering, &file, owner);
         let called = names.first().map_or(owner, String::as_str);
-        let candidate = (owner != "(module)").then(|| error_candidate(called, statement));
+        let candidate =
+            (owner != "(module)").then(|| match class_made_by(&covering, &file, owner) {
+                Some(class) => constructor_candidate(&class.name, statement),
+                None => error_candidate(called, statement),
+            });
         let uncovered = |note: String| Verdict::uncovered(note, candidate.clone());
         if owner == "(module)" {
             return uncovered(
@@ -746,10 +753,7 @@ impl Index<'_> {
             return Reach::Unknown(note);
         }
         Reach::Missed(match o.name.split_once('.') {
-            Some((class, _)) if ctor => {
-                let hint = format!("<input that reaches: {statement}>");
-                json!({ "class": class, "ctor": [hint], "calls": [] }).to_string()
-            }
+            Some((class, _)) if ctor => constructor_candidate(class, statement),
             _ => verdict.candidate.unwrap_or_default(),
         })
     }
@@ -934,7 +938,12 @@ pub(crate) fn exports_without_case(manifest: &Manifest, cases: &[UnitCase]) -> V
                 .0
                 .is_empty()
             {
-                push(&class.file, &format!("{}.{method}", class.name));
+                let file = if m.file.is_empty() {
+                    &class.file
+                } else {
+                    &m.file
+                };
+                push(file, &format!("{}.{method}", class.name));
             }
         }
     }
@@ -962,6 +971,18 @@ fn calls(value: &Value, method: &str, full: &str) -> bool {
 /// constructor failed, the calls did not happen) it is not known which result is which.
 fn aligned(value: &Value) -> bool {
     crate::recording::outcome_problem(value).is_none() && value["results"][0].get("ok").is_some()
+}
+
+fn class_made_by<'a>(
+    covering: &[&'a UnitCrate],
+    file: &str,
+    name: &str,
+) -> Option<&'a ExportedClass> {
+    let classes = covering.iter().flat_map(|c| &c.manifest.classes);
+    classes.into_iter().find(|class| {
+        let made_by = class.made_by.as_ref();
+        made_by.is_some_and(|f| f.name == name && same_file(&f.file, file))
+    })
 }
 
 /// The classes of the file that the crates list under this name.
@@ -1024,6 +1045,11 @@ fn class_candidate(class: &str, method: &str) -> String {
         "calls": [{ "method": method, "args": ["<arg>"] }],
     })
     .to_string()
+}
+
+fn constructor_candidate(class: &str, statement: &str) -> String {
+    let hint = format!("<input that reaches: {statement}>");
+    json!({ "class": class, "ctor": [hint], "calls": [] }).to_string()
 }
 
 fn error_candidate(owner: &str, statement: &str) -> String {

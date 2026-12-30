@@ -4,10 +4,15 @@
 
 - `obligations` now recognizes Python CLI scripts declared in nested `pyproject.toml` files, including Poetry scripts.
 
+- The skill says how to go on when nobody can answer, such as in a headless or background run: keep every check, take the recommended answers and write them to `rust/DECISIONS.md` as assumed. Agents used to skip `record` and `gate` there, because the skill waited for the user.
+
 - `app record` now reads `printf '%s\n' one two | mytool` from documented examples. It also records CRLF, escaped backslashes and `%%` correctly in `printf` formats. Record again to update the saved input.
 
-- `gate --sandbox` replays recorded behavior with the same network and file write limits as `record --sandbox` on supported host drivers, also as `sandbox` in the MCP tool `gate` (#2930). Builds, batch checks and held-out inputs stay outside the sandbox. The first line of the verdict says so, and the result is not the default replay receipt.
+- `gate --sandbox` replays recorded behavior with the same network and file write limits as `record --sandbox` on supported host drivers, also as `sandbox` in the MCP tool `gate` (#2930). Builds and batch checks stay outside the sandbox. The first line of the verdict says so.
+- `gate --sandbox` also tries its held-out inputs in the sandbox, on the original and the port, and a pass counts as the unit's gate. `record --sandbox` now saves that it was used and `gate --sandbox` needs that, so an older sandboxed recording has to be made again. `map`, `confidence`, `gate --history`, the audit log and JUnit say that a gate ran in the sandbox, and `enable` and `report` replay the port as the last gate did. When a plain `diff` or `gate` fails on such a recording, it says to add `--sandbox` (reported in #2930 by @DragonJAR).
 - `app record` now recognizes the checkout in local file URLs such as those in Node stack traces. After a move, `app replay` also distinguishes parallel workspaces such as `app@2` from the checkout `app`.
+
+- A second `gate` of a unit that is the whole repository, such as a Go package next to `go.mod`, no longer says that the original changed. The line the first run wrote to `rust/audit.jsonl` counted as one of the unit's files, and so did the port map and the port rules.
 
 - `app front-door` never starts the original server on the port the front door serves on. When the system happened to pick that number, requests went straight to the original.
 
@@ -37,7 +42,17 @@
 
 - Python: `bridge` preserves `/` in PyO3 signatures. The bindings used to accept positional-only arguments by keyword.
 
+- Go: a struct that `New<Type>` or `New` makes, such as `NewVerifier(...) *Verifier`, is now ported with its methods and its state: `record` and `diff` run sequences of calls, and the Go wrapper keeps the type, the constructor, the methods and the errors. A type that cannot cross stays in Go with the reason, and for a function that reads the environment `bridge` now says to export one that takes the values as parameters (reported in #2927 by @DragonJAR).
+
 - Go: `bridge` names the exported methods, declared on an exported type name, that stay in Go, and explains how to expose them through top-level functions.
+
+- Go: `refresh` and `build` now refuse a port that declares a Go `string` or `[]string` as another type, such as `Vec<i64>`, and name the function, the parameter or result, and the type to use (`Vec<u8>` for the exact bytes). `record` worked with such a port, and `diff` then failed every case with `invalid type: string "a", expected a sequence` (reported in #2925 by @DragonJAR).
+
+- Go: a ported function that takes nothing and prints no longer panics with `invalid type: null, expected a sequence`. The wrapper sent `null` in place of an empty argument list.
+
+- Go: `gate` no longer asks for a recorded failing case of a function that never returns an error, such as `Close() error { return nil }` or a `Write` that never sets its `err` result. No input could make it fail. When a failing case is missing, the suggested command is now `record --inputs`, no longer `diff`.
+
+- A class or Go type with a method such as `len()`, `next()` or `toString()` no longer fails `gate`'s clippy check: `bridge` writes the matching `#[allow(...)]` above the port's `impl`. A class named `Self` becomes `SelfClass` in Rust.
 
 - Go: `record` preserves invalid UTF-8 bytes in stdout, including output before a panic. Previously a port printing replacement characters could pass `diff`. Record affected cases again to recover the original bytes.
 
@@ -66,6 +81,10 @@
 - Go ports using `Vec<Vec<u8>>` now round-trip named string slices such as `type Words []string` byte for byte. The JSON bridge used to reject even plain text in these slices.
 
 - Go: the JSON wrapper sends `[]byte` and `[]uint8` arguments as lists of numbers. A port that changed the slice in place or took a `uint64` alongside it used to receive a base64 string that Rust could not decode as `Vec<i64>`. The wrapper rejects overlapping byte slice arguments before calling Rust if the port can write to either one.
+
+- Python: `gate`'s `size` counts the files the recorded cases ran, not the unit's file alone. A small module that calls the originals next to it, such as one that returns `model_dump()` of a pydantic result, used to fail for a port of the real code. Record again to get the new count. [docs/types.md](docs/types.md#dataclass-and-pydantic-results) shows this pattern for functions that return a dataclass or pydantic object (#2961, reported by @jags111).
+
+- Python: a recording now covers every module of the repository that Python loaded for it, and `gate` recognizes the values those modules spell out. In a `src/` layout, for `from . import values` with the table in `__init__.py`, and for a computed import, such a module could change without the recording getting stale, and its values were called recorded answers. Recordings made before stay valid; record again to cover those modules. `gate --base` looks up a file that only the new recording names in the base commit, and reports it only when it changed since (#2934, reported by @jags111).
 
 - On Windows, `record` and `gate` now follow absolute TypeScript and JavaScript imports with a drive letter. Changing a helper loaded by `require` could leave a recording looking current if none of the recorded cases ran the helper.
 - On Windows, `record` now watches conditions in JavaScript, TypeScript and Python files so it can find inputs that trigger rare exceptions.

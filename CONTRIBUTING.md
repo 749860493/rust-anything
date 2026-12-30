@@ -186,6 +186,8 @@ container. While you work, and when a port you are making needs a fix in rust-an
     for its original's repository, and the agent prompt `go` writes carries the rules.
   - `tests/recording.rs`, `tests/record_cwd.rs` and `tests/record_timeout.rs`: `record` flags a
     stale recording, leaves the working directory alone, and stops a case that never returns.
+  - `tests/python_loaded.rs`: which modules of the repository a Python recording loaded and ran, and
+    what the fingerprint, `literals` and `size` read from that.
   - `tests/non_utf8_args.rs`: an argument that is not UTF-8 reaches the parser, which refuses it
     where a command reads text, instead of the CLI panicking.
   - `tests/reach.rs`: `record` searches for inputs that reach the original's rare conditions, and
@@ -208,6 +210,8 @@ container. While you work, and when a port you are making needs a fix in rust-an
   - `tests/go_maps.rs`: nil and empty Go maps reach the port as empty maps.
   - `tests/go_unsigned.rs`: Go `uint64`, `uint` and `uintptr` keep their range in the port.
   - `tests/go_names.rs`: Go functions whose names are not ASCII build and reach the port.
+  - `tests/go_classes.rs`: a Go struct with methods is ported with its state, and an app uses the
+    wrapper from several goroutines.
   - `tests/go_zero_arg_wire_clippy.rs`: a zero-argument Go export generates a crate that passes clippy, also when no
     export of the unit takes an argument.
   - `tests/go_invalid_utf8.rs`: Go strings with invalid UTF-8 decode as one U+FFFD per invalid byte in `String` ports and round-trip untouched when a port opts into `Vec<u8>` or `{"$bytes": [...]}`.

@@ -235,30 +235,39 @@ pub fn port_rs(m: &Manifest) -> String {
     for c in &m.classes {
         let _ = writeln!(
             out,
-            "\n/// Port of class `{}` (`{}:{}`): holds the instance state.",
-            c.name, c.file, c.line
+            "\n/// Port of class `{}` (`{}:{}`): holds the instance state.{}",
+            c.name,
+            c.file,
+            c.line,
+            if c.made_by.is_some() {
+                " Go may call it from\n/// any goroutine, one call at a time, so it must be `Send` (no `Rc`)."
+            } else {
+                ""
+            }
         );
         let rust = class_rust_name(m, &c.name);
         let _ = writeln!(out, "pub struct {rust} {{}}\n");
-        let _ = writeln!(out, "impl {rust} {{");
+        let names: Vec<String> = c.methods.iter().map(|f| snake_case(&f.name)).collect();
+        let _ = writeln!(out, "{}impl {rust} {{", allowed_names(&names));
         let ctor = stub_params(m, &c.constructor);
-        let _ = writeln!(
-            out,
-            "    /// Port of `{}` constructor (`{}:{}`).",
-            c.name, c.file, c.line
-        );
+        let (original, file, line) = match &c.made_by {
+            Some(f) => (format!("`{}`", f.name), &f.file, f.line),
+            None => (format!("`{}` constructor", c.name), &c.file, c.line),
+        };
+        let _ = writeln!(out, "    /// Port of {original} (`{file}:{line}`).");
         let _ = writeln!(out, "    pub fn new({}) -> Result<Self, String> {{", ctor.0);
         let _ = write!(out, "{}", ctor.1);
         let _ = writeln!(
             out,
-            "        unimplemented!(\"port the `{}` constructor\")\n    }}",
-            c.name
+            "        unimplemented!(\"port {}{original}\")\n    }}",
+            if c.made_by.is_some() { "" } else { "the " }
         );
         for f in &c.methods {
             let (params, unused) = stub_params(m, &f.params);
-            let ret = match RType::from_ts(&f.returns) {
-                RType::Unit => "()".to_string(),
-                t => t.rust(),
+            let ret = match (go_unsigned_result(m, f), RType::from_ts(&f.returns)) {
+                (Some(unsigned), _) => unsigned,
+                (None, RType::Unit) => "()".to_string(),
+                (None, t) => t.rust(),
             };
             let receiver = if params.is_empty() {
                 "&mut self".to_string()
@@ -335,7 +344,11 @@ fn port_param_type(m: &Manifest, p: &crate::ts::exports::Param) -> RType {
 fn stub_params(m: &Manifest, params: &[crate::ts::exports::Param]) -> (String, String) {
     let list = params
         .iter()
-        .map(|p| format!("{}: {}", snake_case(&p.name), port_param_type(m, p).rust()))
+        .map(|p| {
+            let ty = go_unsigned(m, p.native_type.as_deref())
+                .unwrap_or_else(|| port_param_type(m, p).rust());
+            format!("{}: {ty}", snake_case(&p.name))
+        })
         .collect::<Vec<_>>()
         .join(", ");
     let names: Vec<String> = params
@@ -677,7 +690,7 @@ fn class_rust_name(m: &Manifest, js: &str) -> String {
     let mut rust = js.to_string();
     if matches!(
         js,
-        "Box" | "String" | "Result" | "Vec" | "Option" | "JsError" | "JsValue"
+        "Box" | "String" | "Result" | "Vec" | "Option" | "Self" | "JsError" | "JsValue"
     ) {
         rust.push_str("Class");
         while m.classes.iter().any(|o| o.name == rust) {
@@ -685,6 +698,45 @@ fn class_rust_name(m: &Manifest, js: &str) -> String {
         }
     }
     rust
+}
+
+fn allowed_names(methods: &[String]) -> String {
+    const OF_TRAITS: [&str; 14] = [
+        "as_mut",
+        "as_ref",
+        "borrow",
+        "borrow_mut",
+        "clone",
+        "cmp",
+        "deref",
+        "deref_mut",
+        "drop",
+        "eq",
+        "hash",
+        "index",
+        "index_mut",
+        "next",
+    ];
+    let has = |name: &str| methods.iter().any(|m| m == name);
+    let lints: Vec<&str> = [
+        (has("to_string"), "clippy::inherent_to_string"),
+        (
+            has("len") && !has("is_empty"),
+            "clippy::len_without_is_empty",
+        ),
+        (
+            OF_TRAITS.iter().any(|name| has(name)),
+            "clippy::should_implement_trait",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(needed, lint)| needed.then_some(lint))
+    .collect();
+    if lints.is_empty() {
+        String::new()
+    } else {
+        format!("#[allow({})]\n", lints.join(", "))
+    }
 }
 
 /// The `fn`s `lib.rs` defines next to the bindings: the panic and run helpers `codegen.rs` writes
@@ -956,13 +1008,15 @@ fn bind_class(out: &mut String, api: &PortApi, kind: Kind, c: &PortClass) {
         .iter()
         .map(|(n, _)| n.as_str())
         .collect();
+    let names: Vec<String> = c.methods.iter().map(|(m, _)| m.rust_name.clone()).collect();
+    let allowed = allowed_names(&names);
     match kind {
         Kind::Napi => {
             let _ = writeln!(
                 out,
                 "\n/// Class `{js}`.\n#[napi(js_name = \"{js}\")]\npub struct {name} {{\n    inner: port::{name},\n}}\n"
             );
-            let _ = writeln!(out, "#[napi]\nimpl {name} {{");
+            let _ = writeln!(out, "#[napi]\n{allowed}impl {name} {{");
             let _ = writeln!(
                 out,
                 "    #[napi(constructor)]\n    pub fn new({ctor_params}) -> napi::Result<Self> {{"
@@ -1074,7 +1128,10 @@ fn bind_class(out: &mut String, api: &PortApi, kind: Kind, c: &PortClass) {
                 out,
                 "\n/// Class `{js}`.\n#[wasm_bindgen(js_name = \"{js}\")]\npub struct {name} {{\n    inner: port::{name},\n}}\n"
             );
-            let _ = writeln!(out, "#[wasm_bindgen(js_class = \"{js}\")]\nimpl {name} {{");
+            let _ = writeln!(
+                out,
+                "#[wasm_bindgen(js_class = \"{js}\")]\n{allowed}impl {name} {{"
+            );
             let _ = writeln!(
                 out,
                 "    #[wasm_bindgen(constructor)]\n    pub fn new({ctor_params}) -> Result<{name}, JsError> {{"
@@ -2662,6 +2719,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_go_class_stub_names_its_constructor_function_and_keeps_unsigned_types() {
+        let (_, classes) = crate::lang::go::file_exports(
+            "store.go",
+            "package store\ntype Store struct { n uint64 }\nfunc NewStore(start uint64, name string) (*Store, error) { return &Store{start}, nil }\nfunc (s *Store) Add(by uint64, tag string) (uint64, error) { s.n += by; return s.n, nil }\nfunc (s *Store) All() []uint { return nil }\nfunc (s *Store) Reset() { s.n = 0 }\n",
+            &[],
+        );
+        let mut go = manifest(Kind::Ffi, Vec::new(), classes);
+        go.language = crate::lang::Lang::Go;
+        let port = port_rs(&go);
+        for line in [
+            "/// Port of class `Store` (`store.go:2`): holds the instance state. Go may call it from",
+            "pub struct Store {}",
+            "    /// Port of `NewStore` (`store.go:3`).",
+            "    pub fn new(start: u64, name: String) -> Result<Self, String> {",
+            "        unimplemented!(\"port `NewStore`\")",
+            "    /// Port of `Store.Add` (`store.go:4`).",
+            "    pub fn add(&mut self, by: u64, tag: String) -> Result<u64, String> {",
+            "    pub fn all(&mut self) -> Result<Vec<u64>, String> {",
+            "    pub fn reset(&mut self) -> Result<(), String> {",
+        ] {
+            assert!(port.lines().any(|l| l == line), "{line}\n{port}");
+        }
+        let api = parse_port(&port);
+        assert_eq!(api.classes[0].js_name, "Store");
+        let methods: Vec<&str> = api.classes[0]
+            .methods
+            .iter()
+            .map(|(f, _)| f.js_name.as_str())
+            .collect();
+        assert_eq!(methods, ["Add", "All", "Reset"]);
+    }
+
     fn fn_manifest(kind: Kind, names: &[&str]) -> Manifest {
         let exports = names
             .iter()
@@ -2762,7 +2852,7 @@ mod tests {
     #[test]
     fn a_class_named_like_a_standard_type_gets_another_rust_name() {
         for js in [
-            "Box", "String", "Result", "Vec", "Option", "JsError", "JsValue",
+            "Box", "String", "Result", "Vec", "Option", "Self", "JsError", "JsValue",
         ] {
             let class = ExportedClass {
                 name: js.into(),
@@ -2771,6 +2861,7 @@ mod tests {
                 constructor: Vec::new(),
                 methods: Vec::new(),
                 blocker: None,
+                made_by: None,
             };
             for kind in [Kind::Napi, Kind::Wasm] {
                 let m = manifest(kind, Vec::new(), vec![class.clone()]);
@@ -2790,6 +2881,54 @@ mod tests {
                     "{port}"
                 );
                 assert!(lib.contains(&format!("js_name = \"{js}\"")), "{lib}");
+            }
+        }
+    }
+
+    #[test]
+    fn method_names_that_clippy_reads_as_a_trait_are_allowed_where_they_occur() {
+        let method = |name: &str| ExportedFn {
+            params: Vec::new(),
+            ..fn_manifest(Kind::Napi, &[name]).exports.remove(0)
+        };
+        for (names, allowed) in [
+            (&["add"][..], ""),
+            (&["len", "isEmpty"], ""),
+            (&["len"], "clippy::len_without_is_empty"),
+            (&["next"], "clippy::should_implement_trait"),
+            (
+                &["toString", "len", "asRef"],
+                "clippy::inherent_to_string, clippy::len_without_is_empty, clippy::should_implement_trait",
+            ),
+        ] {
+            let class = ExportedClass {
+                name: "List".into(),
+                file: "a.ts".into(),
+                line: 1,
+                constructor: Vec::new(),
+                methods: names.iter().map(|name| method(name)).collect(),
+                blocker: None,
+                made_by: None,
+            };
+            for kind in [Kind::Napi, Kind::Wasm] {
+                let m = manifest(kind, Vec::new(), vec![class.clone()]);
+                let port = port_rs(&m);
+                let modules = Modules {
+                    utf16: false,
+                    js: false,
+                };
+                let api = parse_port(&port);
+                assert_eq!(api.classes[0].methods.len(), names.len(), "{port}");
+                for text in [&port, &lib_rs(&m, &api, &modules)] {
+                    if allowed.is_empty() {
+                        assert!(!text.contains("allow(clippy"), "{text}");
+                    } else {
+                        assert!(
+                            text.contains(&format!("#[allow({allowed})]\nimpl List {{")),
+                            "{text}"
+                        );
+                    }
+                }
             }
         }
     }
@@ -2845,6 +2984,7 @@ mod tests {
                 ..Default::default()
             }],
             blocker: None,
+            made_by: None,
         };
         let m = manifest(Kind::Wasm, Vec::new(), vec![class]);
         let api = parse_port(&port_rs(&m));
@@ -3060,6 +3200,7 @@ mod tests {
             constructor: Vec::new(),
             methods: Vec::new(),
             blocker: None,
+            made_by: None,
         };
         let m = manifest(
             Kind::Napi,
@@ -3098,6 +3239,7 @@ mod tests {
             constructor: Vec::new(),
             methods: Vec::new(),
             blocker: None,
+            made_by: None,
         };
         let m = manifest(Kind::Napi, exports, vec![class]);
         let api = parse_port(&port_rs(&m));

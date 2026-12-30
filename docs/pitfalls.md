@@ -466,9 +466,11 @@ rerun `rust-anything gate <dependency-dir>` on the dependency first, then gate i
 
 **`size` and the fingerprint counted what the import walk found, not what ran.** A walk that missed
 tsconfig `paths` made `size` fail a correct port at 21.3x and left 175 files out of the
-fingerprint, and the `size` line gave no way to tell. `record` now saves the files V8 coverage shows
-the cases ran (`ran`), the fingerprint covers them with the walk's, `size` counts them, and its
-line names the files and lines of both sides. A check's line says what it counted.
+fingerprint, and the `size` line gave no way to tell. `record` now saves the files the cases ran
+(`ran`, from V8 coverage), the fingerprint covers them with the walk's, `size` counts them, and its
+line names the files and lines of both sides. Python had the same gap in a `src/` layout and for a
+unit that only calls the originals next to it: the recorder now notes the files the cases ran and
+the modules Python loaded (`loaded`). A check's line says what it counted.
 
 **`enable` said "On" for a module that did not load.** The block falls back to the original on any
 load error, by design, so a unit shipped without its `.node`, or on a Node without
