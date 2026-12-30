@@ -333,6 +333,10 @@ pub fn diff_updating(
         progress.listed -= n;
         progress.fixed.clear();
     }
+    if outcome.failed > 0 {
+        let hint = crate::harness::sandbox_hint(opts.crate_dir);
+        outcome.notes.extend(hint.map(Into::into));
+    }
     Ok((outcome, progress, said))
 }
 
@@ -436,6 +440,8 @@ pub struct Run {
     pub total: usize,
     /// The gate's verdict.
     pub passed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandboxed: bool,
 }
 
 impl Run {
@@ -447,6 +453,7 @@ impl Run {
             self.failing,
             self.total,
             self.passed,
+            self.sandboxed,
         ) == (
             &other.commit,
             other.passing,
@@ -454,6 +461,7 @@ impl Run {
             other.failing,
             other.total,
             other.passed,
+            other.sandboxed,
         )
     }
 }
@@ -547,14 +555,15 @@ pub fn history_text(h: &History) -> String {
             .map_or_else(|| "-".to_string(), |c| c.chars().take(7).collect());
         let _ = writeln!(
             out,
-            "{:<20}  {:<7}  {:>7}  {:>13}  {:>7}  {:>5}  {}",
+            "{:<20}  {:<7}  {:>7}  {:>13}  {:>7}  {:>5}  {}{}",
             r.at,
             commit,
             r.passing,
             r.known_failing,
             r.failing,
             r.total,
-            if r.passed { "passed" } else { "failed" }
+            if r.passed { "passed" } else { "failed" },
+            crate::recording::in_sandbox(r.sandboxed)
         );
     }
     if let (Some(first), Some(last)) = (h.runs.first(), h.runs.last())
@@ -800,6 +809,7 @@ mod tests {
             failing: 0,
             total: 10,
             passed: true,
+            sandboxed: false,
         }
     }
 
@@ -874,6 +884,25 @@ mod tests {
         }
         assert_eq!(history(&dir).unwrap().len(), HISTORY_RUNS);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_sandboxed_run_is_a_line_of_its_own_in_the_history() {
+        let dir = temp("history-sandbox");
+        let sandboxed = Run {
+            sandboxed: true,
+            ..run(2, "a")
+        };
+        append(&dir, run(2, "a")).unwrap();
+        append(&dir, sandboxed.clone()).unwrap();
+        let report = history_report(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(report.runs, [run(2, "a"), sandboxed]);
+        let text = history_text(&report);
+        assert!(
+            text.contains("  passed\n") && text.contains("  passed in the sandbox\n"),
+            "{text}"
+        );
     }
 
     #[test]

@@ -900,8 +900,8 @@ checks for each of these.
 Some flags make a green result weaker than an exact match. None is silent: the first line of
 `diff`, `gate`, `enable`, `report` and the card (and `comparison` in `--json` and MCP results) is
 `comparison: exact` or `comparison loosened:` with the float tolerance, ignored key order, the
-number of known differences, the number of known failures and the number of inputs `record` left
-out. A smaller recording and
+number of known differences, the number of known failures, the number of inputs `record` left
+out and a port that ran in the sandbox. A smaller recording and
 `enable --force` are named in the `recording` check and the audit log instead, and a dependency
 proved by a test in a `note:` line, the audit log and the checks that leave something of it out.
 
@@ -924,6 +924,14 @@ saying how many and the two ways out: copy the original's text into the port, or
 `Err("RangeError: text")` the glue throws a `RangeError` whose message is `text`, and a Python
 error is compared as its `Type: message` text.
 
+A unit recorded with `record --sandbox` is gated with `gate --sandbox`: the port, and the original
+on the held-out inputs, then have no network and a read-only repository too. A pass counts as the
+unit's gate. `enable` and `report` replay the same way after it, and `map`, `brief`, `confidence`,
+`gate --history`, the audit log and the JUnit suite name say that it ran in the sandbox. `record`
+saves `"sandbox": true` in `recorded-from.json`, and `gate --sandbox` refuses a recording without
+it: one made by an older version has to be made again, and `fuzz --keep` without `--sandbox` takes
+the mark off.
+
 | What | How | Why it needs asking |
 | --- | --- | --- |
 | Floats match within a share | `record --float-tolerance X` or `app record --float-tolerance X`; above `1e-6` also `--allow-large-tolerance` | A tolerance of 0.9 passes a port that is 50% off |
@@ -932,6 +940,7 @@ error is compared as its `Type: message` text.
 | Known differences | lines in `known-diffs.jsonl`; `gate --accept-known-diffs N` for new ones | Every failing case could be listed as "known" |
 | Known failures | lines in `known-failures.txt`; `gate --accept-known-failures N` for new ones | A listed case that fails does not fail `diff` or `gate` |
 | Inputs `record` could not record | `record --allow-dropped N`; `gate --accept-dropped N` | A case whose result cannot be encoded (a byte-slicing trap) is not tested |
+| The port ran in the sandbox | `gate --sandbox`, `diff --sandbox` | What it does with a network, or when it can write to the repository, is not compared |
 | A smaller recording | `gate --accept-smaller-recording` | Re-recording fewer cases passes more easily |
 | Past `enable`'s checks | `enable --force` | Printed and written to `rust/audit.jsonl` with each check it skipped |
 | Few recorded cases | `go --min-cases N` (default 20 cases where the original did not throw) | A thin recording proves little |

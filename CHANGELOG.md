@@ -5,6 +5,8 @@
 - `app record` now reads `printf '%s\n' one two | mytool` from documented examples. It also records CRLF, escaped backslashes and `%%` correctly in `printf` formats. Record again to update the saved input.
 
 - `gate --sandbox` replays recorded behavior with the same network and file write limits as `record --sandbox` on supported host drivers, also as `sandbox` in the MCP tool `gate` (#2930). Builds, batch checks and held-out inputs stay outside the sandbox. The first line of the verdict says so, and the result is not the default replay receipt.
+- `gate --sandbox` replays recorded behavior with the same network and file write limits as `record --sandbox` on supported host drivers, also as `sandbox` in the MCP tool `gate` (#2930). Builds and batch checks stay outside the sandbox. The first line of the verdict says so.
+- `gate --sandbox` also tries its held-out inputs in the sandbox, on the original and the port, and a pass counts as the unit's gate. `record --sandbox` now saves that it was used and `gate --sandbox` needs that, so an older sandboxed recording has to be made again. `map`, `confidence`, `gate --history`, the audit log and JUnit say that a gate ran in the sandbox, and `enable` and `report` replay the port as the last gate did. When a plain `diff` or `gate` fails on such a recording, it says to add `--sandbox` (reported in #2930 by @DragonJAR).
 - `app record` now recognizes the checkout in local file URLs such as those in Node stack traces. After a move, `app replay` also distinguishes parallel workspaces such as `app@2` from the checkout `app`.
 
 - `app front-door` never starts the original server on the port the front door serves on. When the system happened to pick that number, requests went straight to the original.

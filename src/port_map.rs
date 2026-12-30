@@ -106,6 +106,8 @@ pub struct Port {
 pub struct Saved {
     pub at: String,
     pub port: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandboxed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq)]
@@ -117,6 +119,8 @@ pub struct LastGate {
     pub behavior: Option<crate::audit::Count>,
     pub at: String,
     pub port: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandboxed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -455,7 +459,10 @@ fn port(
         .as_ref()
         .map(|d| (d.passed, d.total))
         .or_else(|| recording::last_diff(dir));
-    let last_gate: Option<LastGate> = crate::state::load(dir, crate::state::LAST_GATE);
+    let mut last_gate: Option<LastGate> = crate::state::load(dir, crate::state::LAST_GATE);
+    if let Some(gate) = &mut last_gate {
+        gate.sandboxed = crate::gate::last_ran_in_sandbox(dir);
+    }
     Port {
         unit: m.unit.clone(),
         logged_gate: crate::audit::last_gate(log, &logged_dir)
@@ -481,9 +488,12 @@ fn port(
         can_enable: crate::enable::is_supported(m),
         files,
         last_diff,
-        last_diff_at: default
-            .map(|d| d.saved)
-            .or_else(|| crate::state::load(dir, crate::state::LAST_DIFF)),
+        last_diff_at: default.map(|d| d.saved).or_else(|| {
+            Some(Saved {
+                sandboxed: recording::last_diff_sandboxed(dir),
+                ..crate::state::load(dir, crate::state::LAST_DIFF)?
+            })
+        }),
         last_gate,
         last_bench: last_bench(dir),
         changed_upstream: recording::stale(dir, m),
@@ -1039,8 +1049,9 @@ fn age(saved_port: &str, status: Option<Standing>, p: &Port) -> &'static str {
 fn logged(p: &Port) -> Option<String> {
     p.logged_gate.as_ref().map(|g| {
         format!(
-            "{} on {} in the log{}",
+            "{}{} on {} in the log{}",
             g.word(),
+            recording::in_sandbox(g.sandboxed),
             g.day(),
             match previous(&g.port, p) {
                 "" => ", not checked on this machine",
@@ -1069,10 +1080,9 @@ fn diff_cell(p: &Port) -> String {
     p.last_diff.map_or_else(
         || "not run".into(),
         |(m, t)| {
-            let prev = p
-                .last_diff_at
-                .as_ref()
-                .map_or("", |s| age(&s.port, p.last_diff_status, p));
+            let prev = p.last_diff_at.as_ref().map_or(String::new(), |s| {
+                recording::in_sandbox(s.sandboxed).to_owned() + age(&s.port, p.last_diff_status, p)
+            });
             format!("{m}/{t}{prev}")
         },
     )
@@ -1086,7 +1096,11 @@ fn gate_cell(p: &Port) -> String {
         || "not run".into(),
         |gate| {
             let outcome = if gate.passed { "passed" } else { "failed" };
-            format!("{outcome}{}", age(&gate.port, p.last_gate_status, p))
+            format!(
+                "{outcome}{}{}",
+                recording::in_sandbox(gate.sandboxed),
+                age(&gate.port, p.last_gate_status, p)
+            )
         },
     )
 }
@@ -1325,8 +1339,9 @@ fn details(out: &mut String, map: &PortMap, links: &Links) -> std::fmt::Result {
             (None, _) => "not run".to_string(),
             (Some((m, t)), None) => matched_cases(m, t),
             (Some((m, t)), Some(at)) => format!(
-                "{}, {}{}",
+                "{}{}, {}{}",
                 matched_cases(m, t),
+                recording::in_sandbox(at.sandboxed),
                 date(&at.at),
                 age(&at.port, p.last_diff_status, p)
             ),
@@ -1342,6 +1357,7 @@ fn details(out: &mut String, map: &PortMap, links: &Links) -> std::fmt::Result {
                 } else {
                     format!("failed ({})", list(&g.failed))
                 };
+                s.push_str(recording::in_sandbox(g.sandboxed));
                 if let Some(b) = &g.behavior {
                     let _ = write!(s, ", {}", matched_cases(b.matched, b.total));
                 }
@@ -1552,11 +1568,8 @@ mod tests {
                 "at": "2026-12-06T08:00:00Z", "passed": 1, "total": 1, "uses_default_receipt": true,
             }),
         );
-        std::fs::write(
-            dir.join(".rust-anything/diff-history.jsonl"),
-            "{\"passed\":1,\"total\":1}\n",
-        )
-        .unwrap();
+        let history = dir.join(".rust-anything/diff-history.jsonl");
+        std::fs::write(&history, "{\"passed\":1,\"total\":1}\n").unwrap();
         let gated = |built: bool| {
             save(
                 crate::state::LAST_GATE,
@@ -1569,6 +1582,16 @@ mod tests {
         };
         let ran = gated(true);
         let unbuilt = gated(false);
+        save(
+            crate::state::LAST_DIFF,
+            serde_json::json!({"at": "2026-12-06T08:00:00Z", "sandboxed": true}),
+        );
+        let named = |run: &str| {
+            std::fs::write(&history, run).unwrap();
+            gated(true).last_diff_at.unwrap().sandboxed
+        };
+        assert!(!named("{\"passed\":1,\"total\":1}\n"));
+        assert!(named("{\"passed\":1,\"total\":1,\"sandboxed\":true}\n"));
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(ran.last_diff, Some((0, 1)));
         assert_eq!(
@@ -1845,6 +1868,7 @@ mod tests {
         Saved {
             at: "2026-12-05T08:00:00Z".into(),
             port: port.into(),
+            sandboxed: false,
         }
     }
 
@@ -1858,6 +1882,7 @@ mod tests {
             }),
             at: "2026-12-06T09:00:00Z".into(),
             port: port.into(),
+            sandboxed: false,
         }
     }
 
@@ -1985,6 +2010,31 @@ mod tests {
     }
 
     #[test]
+    fn a_port_checked_in_the_sandbox_says_so_in_its_row_and_its_details() {
+        let mut map = empty_map();
+        map.ports = vec![Port {
+            last_diff: Some((40, 40)),
+            last_diff_at: Some(Saved {
+                sandboxed: true,
+                ..saved("now")
+            }),
+            last_gate: Some(LastGate {
+                sandboxed: true,
+                ..gate(true, &[], "now")
+            }),
+            ..sample_port("src/a.ts", "rust/a-rs")
+        }];
+        let text = markdown(&map);
+        for shown in [
+            "| 40/40 in the sandbox | passed in the sandbox |",
+            "- **Last diff:** 40/40 cases match in the sandbox, 2026-12-05\n",
+            "- **Last gate:** passed in the sandbox, 40/40 cases match, 2026-12-06\n",
+        ] {
+            assert!(text.contains(shown), "{shown}\n{text}");
+        }
+    }
+
+    #[test]
     fn a_result_from_a_previous_port_does_not_count_as_matching() {
         let mut map = empty_map();
         map.ports = vec![Port {
@@ -2058,6 +2108,7 @@ mod tests {
                 }),
                 at: "2026-12-06T09:00:00Z".into(),
                 port: "now".into(),
+                sandboxed: false,
             }),
             ..sample_port("src/a.ts", "rust/a-rs")
         }];

@@ -172,6 +172,7 @@ pub fn report(opts: &Options) -> Result<Card> {
         dir.canonical()
             .with_context(|| format!("resolving {}", dir.display()))?;
     }
+    let _limits = crate::gate::last_limits(&crate_dir)?;
     let measured = harness::build(&crate_dir).and_then(|_| {
         let diff = harness::diff(&harness::DiffOptions {
             crate_dir: &crate_dir,

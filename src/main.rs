@@ -814,9 +814,9 @@ enum Cmd {
         /// Extra arguments for node, e.g. `--node-arg=--import=tsx`.
         #[arg(long = "node-arg", allow_hyphen_values = true)]
         node_args: Vec<String>,
-        /// Run the behavior replay with the network and write limits of `record --sandbox`.
-        /// Builds, batch checks and held-out inputs run outside the sandbox. The result is not
-        /// the default replay receipt.
+        /// Run the behavior replay and the held-out inputs with the network and write limits of
+        /// `record --sandbox`, for a recording made with them. Builds and batch checks run
+        /// outside the sandbox.
         #[arg(long)]
         sandbox: bool,
         /// Number of entries added to known-diffs.jsonl since the last passing gate, or, when
@@ -3434,6 +3434,11 @@ fn run() -> Result<ExitCode> {
             rust_anything::enable::supported_in(&crate_dir, &manifest)?;
             let _lock = rust_anything::fuzz::RecordingLock::take_recovered(&crate_dir)?;
             let manifest = bridge::Manifest::load(&crate_dir)?;
+            let _limits = if force {
+                None
+            } else {
+                gate::last_limits(&crate_dir)?
+            };
             // The recording and the cheat guard first, as `gate` reads them: a switch-on must not
             // be easier to get than a passing gate.
             let mut notes = rust_anything::enable::guard(
@@ -3470,11 +3475,12 @@ fn run() -> Result<ExitCode> {
                     let d = harness::diff(&diff_opts)?;
                     if d.failed > 0 || d.batches.iter().any(|b| !b.ok()) || !d.missing.is_empty() {
                         anyhow::bail!(
-                            "{}/{} recorded cases match{}; switch it on once they all do (`rust-anything diff {}` shows them), or pass --partial / --only / --force",
+                            "{}/{} recorded cases match{}; switch it on once they all do (`rust-anything diff {}{}` shows them), or pass --partial / --only / --force",
                             d.passed,
                             d.total,
                             rust_anything::batch_check::failure_summary_suffix(&d.batches),
-                            rust_anything::app::cli_path(&crate_dir)
+                            rust_anything::app::cli_path(&crate_dir),
+                            harness::sandbox_flag()
                         );
                     }
                     rust_anything::enable::guard_cases(

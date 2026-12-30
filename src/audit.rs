@@ -103,6 +103,8 @@ pub struct GateResult {
     pub failed: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_run: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sandboxed: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -354,6 +356,7 @@ pub fn gate(crate_dir: &Path, outcome: &GateOutcome) {
                 .filter(|c| c.outcome().skipped())
                 .map(|c| c.name.to_string())
                 .collect(),
+            sandboxed: outcome.comparison.sandboxed,
         }),
         port: Some(outcome.stamp.port.clone()).filter(|p| !p.is_empty()),
         inputs: outcome.gate_input_id.clone(),
@@ -589,6 +592,8 @@ pub struct LoggedGate {
     pub not_run: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub behavior: Option<Count>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub sandboxed: bool,
     pub at: String,
     pub port: String,
     pub version: String,
@@ -611,9 +616,10 @@ impl LoggedGate {
 
     pub fn sentence(&self, port: &str) -> String {
         format!(
-            "The audit log says the gate {} on {} for {} version of the port. That was not \
+            "The audit log says the gate {}{} on {} for {} version of the port. That was not \
              checked on this machine.",
             self.word(),
+            crate::recording::in_sandbox(self.sandboxed),
             self.day(),
             if self.port == port {
                 "this"
@@ -636,6 +642,7 @@ pub fn last_gate(entries: &[Entry], crate_dir: &str) -> Option<LoggedGate> {
         failed: gate.failed.clone(),
         not_run: gate.not_run.clone(),
         behavior: entry.cases,
+        sandboxed: gate.sandboxed,
         at: entry.time.clone(),
         port: entry.port.clone().unwrap_or_default(),
         version: entry.version.clone(),
@@ -831,6 +838,26 @@ mod tests {
             serde_json::json!({ "matched": 880, "total": 900 })
         );
         assert!(json.get("forced").is_none());
+    }
+
+    #[test]
+    fn a_logged_gate_says_that_it_ran_in_the_sandbox() {
+        let entry = Entry {
+            time: "2026-12-30T08:00:00Z".into(),
+            change: "gate".into(),
+            crate_dir: Some("rust/a".into()),
+            gate: Some(GateResult {
+                passed: true,
+                sandboxed: true,
+                ..GateResult::default()
+            }),
+            ..Entry::default()
+        };
+        let said = last_gate(&[entry], "rust/a").unwrap().sentence("");
+        assert!(
+            said.contains("the gate passed in the sandbox on 2026-12-30 for this version"),
+            "{said}"
+        );
     }
 
     #[test]

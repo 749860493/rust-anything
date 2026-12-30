@@ -90,14 +90,15 @@ pub(crate) fn step(
 ) -> Option<Next> {
     let dir = std::path::absolute(crate_dir).unwrap_or_else(|_| crate_dir.to_path_buf());
     let run = |command: &str, why: &str| {
-        Next::run(
-            vec![
-                "rust-anything".into(),
-                command.into(),
-                dir.to_string_lossy().into_owned(),
-            ],
-            why,
-        )
+        let mut argv = vec![
+            "rust-anything".into(),
+            command.into(),
+            dir.to_string_lossy().into_owned(),
+        ];
+        if command == "gate" && crate::recording::sandboxed(&dir) {
+            argv.push("--sandbox".into());
+        }
+        Next::run(argv, why)
     };
     let record = |flag: Option<&str>, why: &str| match crate::recording::record_again(&dir, flag) {
         Some(argv) => Next::run(argv, format!("{why}, {THEN_GATE}")),
@@ -900,6 +901,22 @@ mod tests {
         ] {
             assert!(!shown.contains("Not shown"), "{shown}");
         }
+    }
+
+    #[test]
+    fn the_next_gate_of_a_sandboxed_recording_runs_in_the_sandbox() {
+        let dir = crate::app::temp_dir("answer-sandbox").unwrap();
+        let next = |saved: &str| {
+            std::fs::write(dir.join("recorded-from.json"), saved).unwrap();
+            step("held-out", "new inputs", "turned off", &dir, None)
+                .and_then(|next| next.argv)
+                .unwrap()
+        };
+        let plain = next("{}");
+        let limited = next("{\"sandbox\":true}");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(plain[1..], ["gate".to_string(), plain[2].clone()]);
+        assert_eq!(limited[3..], ["--sandbox"]);
     }
 
     #[test]

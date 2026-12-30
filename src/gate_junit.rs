@@ -18,8 +18,7 @@ struct Report<'a> {
     failed: Vec<String>,
     #[serde(rename = "notes")]
     _notes: Vec<String>,
-    #[serde(rename = "comparison")]
-    _comparison: serde_json::Map<String, serde_json::Value>,
+    comparison: serde_json::Map<String, serde_json::Value>,
     #[serde(borrow)]
     checks: Vec<&'a RawValue>,
     #[serde(borrow)]
@@ -67,6 +66,15 @@ fn object<'a, T: Deserialize<'a>>(input: &'a str) -> Result<T> {
         "expected a gate JSON object"
     );
     serde_json::from_str(input).map_err(|_| anyhow::anyhow!("invalid or incomplete gate JSON"))
+}
+
+fn suite(input: &str) -> Result<&'static str> {
+    let report: Report<'_> = object(input)?;
+    match report.comparison.get("sandboxed") {
+        None | Some(serde_json::Value::Bool(false)) => Ok("rust-anything gate"),
+        Some(serde_json::Value::Bool(true)) => Ok("rust-anything gate --sandbox"),
+        Some(_) => anyhow::bail!("invalid gate comparison"),
+    }
 }
 
 fn checks(input: &str) -> Result<Vec<Check>> {
@@ -235,7 +243,8 @@ pub(crate) fn write(path: &Path) -> Result<()> {
     ensure!(input.len() as u64 <= LIMIT, "gate JSON exceeds 8 MiB");
 
     // Validate the entire report before emitting even a partial test suite.
-    let checks = checks(rust_anything::lang::without_bom(&input))?;
+    let input = rust_anything::lang::without_bom(&input);
+    let (checks, suite) = (checks(input)?, suite(input)?);
     let failures = checks.iter().filter(|c| !c.passed).count();
     let skipped = |c: &Check| c.outcome.is_some_and(Outcome::skipped);
     let skips = checks.iter().filter(|c| skipped(c)).count();
@@ -243,7 +252,7 @@ pub(crate) fn write(path: &Path) -> Result<()> {
     writeln!(out, r#"<?xml version="1.0" encoding="UTF-8"?>"#)?;
     writeln!(
         out,
-        r#"<testsuite name="rust-anything gate" tests="{}" failures="{failures}" errors="0" skipped="{skips}">"#,
+        r#"<testsuite name="{suite}" tests="{}" failures="{failures}" errors="0" skipped="{skips}">"#,
         checks.len()
     )?;
     for check in checks {
@@ -360,6 +369,21 @@ mod tests {
         let mut value: Value = serde_json::from_str(&app_report(true)).unwrap();
         value["behavior"]["matched"] = json!(0);
         assert!(checks(&value.to_string()).is_err());
+    }
+
+    #[test]
+    fn gate_junit_names_a_sandboxed_run_and_refuses_a_mark_it_cannot_read() {
+        let progress = json!({ "passing": 2, "known_failing": 0, "failing": 0, "total": 2 });
+        let mut value: Value = serde_json::from_str(&report(progress)).unwrap();
+        for (comparison, name) in [
+            (json!({}), "rust-anything gate"),
+            (json!({ "sandboxed": true }), "rust-anything gate --sandbox"),
+        ] {
+            value["comparison"] = comparison;
+            assert_eq!(suite(&value.to_string()).unwrap(), name);
+        }
+        value["comparison"] = json!({ "sandboxed": "yes" });
+        assert!(suite(&value.to_string()).is_err());
     }
 
     #[test]

@@ -1371,9 +1371,23 @@ fn folder_from(base: &Path, to: &Path) -> String {
     }
 }
 
+pub(crate) const SANDBOX: &str = "sandbox";
+
+pub(crate) fn sandboxed(crate_dir: &Path) -> bool {
+    saved_from(crate_dir).is_some_and(|saved| saved[SANDBOX] == true)
+}
+
+pub fn in_sandbox(sandboxed: bool) -> &'static str {
+    if sandboxed { " in the sandbox" } else { "" }
+}
+
 /// Remove the saved flags from `recorded-from.json`, for a recording whose flags could not be
 /// saved: an earlier recording's flags left there would be what `record --again` runs.
 pub fn forget_invocation(crate_dir: &Path) -> Result<()> {
+    forget(crate_dir, "invocation")
+}
+
+pub(crate) fn forget(crate_dir: &Path, key: &str) -> Result<()> {
     let path = crate_dir.join(RECORDED_FROM);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -1383,9 +1397,7 @@ pub fn forget_invocation(crate_dir: &Path) -> Result<()> {
     };
     let mut saved: Value = serde_json::from_str(crate::lang::without_bom(&text))
         .with_context(|| format!("reading {}", path.display()))?;
-    let removed = saved
-        .as_object_mut()
-        .and_then(|object| object.remove("invocation"));
+    let removed = saved.as_object_mut().and_then(|object| object.remove(key));
     match removed {
         Some(_) => write_recorded_from(crate_dir, &path, &saved),
         None => Ok(()),
@@ -2633,7 +2645,7 @@ impl Loosening {
             dropped: saved_from(crate_dir)
                 .and_then(|v| v["dropped"].as_u64())
                 .map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX)),
-            sandboxed: false,
+            sandboxed: crate::harness::diff_sandboxed(),
         }
     }
 
@@ -2849,6 +2861,7 @@ pub(crate) fn track_in(path: &Path, hash: &str, passed: usize, total: usize) -> 
 }
 
 fn track_run(path: &Path, hash: &str, passed: usize, total: usize, profile: Option<&str>) -> Trend {
+    let sandboxed = crate::harness::diff_sandboxed();
     // Take a contiguous suffix. Never bridge an incompatible or malformed run,
     // even if an older recording had the same number of cases.
     let saved = std::fs::read_to_string(path).unwrap_or_default();
@@ -2860,6 +2873,7 @@ fn track_run(path: &Path, hash: &str, passed: usize, total: usize, profile: Opti
         .take_while(|r: &Value| {
             r["total"].as_u64() == Some(total as u64)
                 && r["profile"].as_str() == profile
+                && (r["sandboxed"] == true) == sandboxed
                 && r["port"].is_string()
                 && r["passed"].as_u64().is_some_and(|p| p <= total as u64)
         })
@@ -2868,6 +2882,9 @@ fn track_run(path: &Path, hash: &str, passed: usize, total: usize, profile: Opti
     let mut entry = json!({ "port": hash, "passed": passed, "total": total });
     if let Some(profile) = profile {
         entry["profile"] = Value::from(profile);
+    }
+    if sandboxed {
+        entry["sandboxed"] = true.into();
     }
     match runs.last_mut() {
         Some(last) if last["port"] == entry["port"] => *last = entry,
@@ -2892,12 +2909,20 @@ fn track_run(path: &Path, hash: &str, passed: usize, total: usize, profile: Opti
 }
 
 pub fn last_diff(crate_dir: &Path) -> Option<(usize, usize)> {
-    let text = std::fs::read_to_string(crate_dir.join(HISTORY)).ok()?;
-    let last: Value = serde_json::from_str(crate::lang::without_bom(&text).lines().last()?).ok()?;
+    let last = last_tracked(crate_dir)?;
     Some((
         usize::try_from(last["passed"].as_u64()?).ok()?,
         usize::try_from(last["total"].as_u64()?).ok()?,
     ))
+}
+
+pub fn last_diff_sandboxed(crate_dir: &Path) -> bool {
+    last_tracked(crate_dir).is_some_and(|last| last["sandboxed"] == true)
+}
+
+fn last_tracked(crate_dir: &Path) -> Option<Value> {
+    let text = std::fs::read_to_string(crate_dir.join(HISTORY)).ok()?;
+    serde_json::from_str(crate::lang::without_bom(&text).lines().last()?).ok()
 }
 
 fn trend(passed: Vec<usize>, total: usize) -> Trend {
@@ -3877,6 +3902,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
         assert_eq!(trend.passed, [2, 3]);
         assert_eq!(persisted, [2, 3]);
+    }
+
+    #[test]
+    fn a_sandboxed_replay_has_a_trend_of_its_own() {
+        let dir = crate::app::temp_dir("trend-sandbox").unwrap();
+        let path = dir.join(HISTORY);
+        let m: Manifest = serde_json::from_value(json!({
+            "schema": crate::bridge::SCHEMA, "root": dir, "unit": "lib.ts",
+            "crate_name": "demo", "kind": "napi", "exports": [],
+        }))
+        .unwrap();
+        track_in(&path, "a", 1, 3);
+        let limits = crate::harness::enter_diff_sandbox(&m).unwrap();
+        assert_eq!(track_in(&path, "a", 2, 3).passed, [2]);
+        assert_eq!(track_in(&path, "b", 3, 3).passed, [2, 3]);
+        drop(limits);
+        assert!(last_diff_sandboxed(&dir));
+        assert_eq!(track_in(&path, "b", 0, 3).passed, [0]);
+        assert!(!last_diff_sandboxed(&dir));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

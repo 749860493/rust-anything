@@ -1575,7 +1575,7 @@ fn tool_schemas() -> Value {
             "inputSchema": { "type": "object", "properties": {
                 "crate": crate_dir,
                 "node_args": { "type": "array", "items": { "type": "string" }, "description": "Extra arguments for node, e.g. [\"--import=tsx\"]." },
-                "sandbox": { "type": "boolean", "description": "Limit network access and writes for the behavior replay. Builds, batch checks and held-out inputs run outside the sandbox. The result is not the default replay receipt." },
+                "sandbox": { "type": "boolean", "description": "Limit network access and writes for the behavior replay and the held-out inputs, for a recording made with `record --sandbox`. Builds and batch checks run outside the sandbox." },
                 "accept_known_diffs": { "type": "integer", "description": "Number of entries added to known-diffs.jsonl since the last passing gate, or, when the entries accept more than a tenth of the cases, the number of cases they accept. Without it, those fail the gate." },
                 "accept_smaller_recording": { "type": "boolean", "description": "The recording has fewer cases than at the last passing gate, and that is meant." },
                 "accept_dropped": { "type": "integer", "description": "record could not record this many generated cases and you have looked at them." },
@@ -2679,6 +2679,11 @@ fn call(name: &str, args: &Value) -> Result<Value> {
             crate::enable::supported_in(&crate_dir, &manifest)?;
             let _lock = crate::fuzz::RecordingLock::take_recovered(&crate_dir)?;
             let manifest = bridge::Manifest::load(&crate_dir)?;
+            let _limits = if force {
+                None
+            } else {
+                gate::last_limits(&crate_dir)?
+            };
             // The recording and the cheat guard first, as `gate` reads them.
             let mut notes = crate::enable::guard_as(
                 &crate_dir,
