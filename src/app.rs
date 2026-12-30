@@ -590,12 +590,17 @@ impl Normalizers {
             };
             let mut masked = String::with_capacity(text.len());
             let mut pos = 0;
-            let mut through = |end: usize, in_key: bool| {
+            let mut through = |end: usize, key_start: Option<usize>| {
+                // A match from the previous value can consume the opening
+                // quote and leave an escaped quote looking like a new key.
+                let mut intact = key_start.is_none_or(|start| pos == start);
                 while let Some(m) = matches.next_if(|m| m.start() < end) {
-                    // Masking just the digits of \u0627 would break the key.
-                    // Keep other matches in that same key.
-                    if in_key && (splits_escape(m.start()) || splits_escape(m.end())) {
-                        continue;
+                    if let Some(start) = key_start {
+                        // Masking just the digits of \u0627 would break the key.
+                        if splits_escape(m.start()) || splits_escape(m.end()) {
+                            continue;
+                        }
+                        intact &= m.start() > start && m.end() < end;
                     }
                     masked.push_str(&text[pos..m.start()]);
                     masked.push_str("[..]");
@@ -607,17 +612,20 @@ impl Normalizers {
                     masked.push_str(&text[pos..end]);
                     pos = end;
                 }
-                masked.len()
+                (masked.len(), intact)
             };
-            for (_, key) in &mut keys {
-                *key = through(key.start, false)..through(key.end, true);
-            }
-            through(text.len(), false);
+            // Only rewrite keys whose original quotes survived every pattern.
+            keys.retain_mut(|(_, key)| {
+                let (start, _) = through(key.start, None);
+                let (end, intact) = through(key.end, Some(key.start));
+                *key = start..end;
+                intact
+            });
+            through(text.len(), None);
             text = masked;
         }
 
-        // Only copy complete JSON strings back. A match spanning a key
-        // boundary removed a quote, so that key keeps its raw spelling.
+        // Only copy complete JSON strings back.
         let mut retry = String::new();
         let mut pos = 0;
         for (key, masked) in keys {
@@ -7882,6 +7890,33 @@ mod tests {
                 assert_eq!(replay(7), None);
                 assert!(replay(8).is_some());
             }
+        }
+    }
+
+    #[test]
+    fn key_order_retry_does_not_turn_an_escaped_quote_into_a_key_delimiter() {
+        let mut norm = norm_with_tolerance(None);
+        norm.key_order = true;
+        norm.patterns
+            .push(Regex::new(r#"1700000001,"prefix\\"#).unwrap());
+        for suffix in ["", "\n{}\n"] {
+            let output = |row: &str| format!("{row}{suffix}").into_bytes();
+            let a = output(r#"{"a":1,"other":7}"#);
+            let b = output(r#"{"a":2,"other":7}"#);
+            let (recorded, _, _) = settle_text(&norm, &a, &b);
+            let changed = output(r#"{"a":1700000001,"prefix\"other":7}"#);
+            assert!(compare(&norm, &recorded, &changed, false, false).is_some());
+        }
+
+        // Keep the full key and still apply a later mask to its neighbor.
+        norm.patterns.push(Regex::new("time[0-9]+").unwrap());
+        for suffix in ["", "\n{}\n"] {
+            let output = |row: &str| format!("{row}{suffix}").into_bytes();
+            let a = output(r#"{"a":1,"prefix\"other":7,"time1":8}"#);
+            let b = output(r#"{"a":2,"prefix\"other":7,"time1":8}"#);
+            let (recorded, _, _) = settle_text(&norm, &a, &b);
+            let actual = output(r#"{"a":1700000001,"prefix\"other":7,"time2":8}"#);
+            assert_eq!(compare(&norm, &recorded, &actual, false, false), None);
         }
     }
 
