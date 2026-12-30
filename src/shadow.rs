@@ -1971,6 +1971,7 @@ assert.equal(s.shadowStats.calls, 3)"#,
         let source = "export function enc(s: string): string { return s.split('').reverse().join('') }\n\
                       export function same(a: string, b: string): boolean { return a.toLowerCase() === b.toLowerCase() }\n\
                       export function check(s: string): boolean { return s.length > 0 }\n\
+                      export function WeakSet(x: number): number { return x + 1 }\n\
                       export function raShadow(s: string): string { return s.toUpperCase() }\n";
         let (root, crate_dir) = bridged("codec-ts", "codec.ts", source);
         let shadow = super::shadow(&crate_dir, None).unwrap();
@@ -1979,7 +1980,7 @@ assert.equal(s.shadowStats.calls, 3)"#,
             .arg(
                 "import { pathToFileURL } from 'node:url'\n\
                  const mod = await import(pathToFileURL(process.argv[1]).href)\n\
-                 console.log(mod.enc('abc'), mod.same('A', 'a'), mod.check('x'), mod.raShadow('ok'))",
+                 console.log(mod.enc('abc'), mod.same('A', 'a'), mod.check('x'), mod.raShadow('ok'), mod.WeakSet(14))",
             )
             .arg(&shadow.path)
             .current_dir(&root)
@@ -1993,7 +1994,7 @@ assert.equal(s.shadowStats.calls, 3)"#,
         );
         assert_eq!(
             String::from_utf8_lossy(&out.stdout).trim(),
-            "cba true true OK"
+            "cba true true OK 15"
         );
         let _ = std::fs::remove_dir_all(root);
     }

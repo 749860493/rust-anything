@@ -6641,7 +6641,6 @@ export async function resolve(specifier, context, next) {
 /// Encoding shared by the record, diff and shadow scripts. Lossless for what a JS caller
 /// can observe: `undefined`, `NaN`, `-0`, BigInt, Map/Set order, key order, lone surrogates.
 pub const CODEC_JS: &str = r#"
-const snapshotCycles = new WeakSet()
 const enc = (v, stack = []) => {
   if (v === undefined) return { $undefined: true }
   if (typeof v === 'number') {
@@ -6656,7 +6655,7 @@ const enc = (v, stack = []) => {
   if (typeof v === 'function') return { $function: v.name }
   if (typeof v === 'symbol') return { $symbol: String(v.description) }
   if (v === null || typeof v !== 'object') return v
-  if (stack.includes(v) || snapshotCycles.has(v)) return { $cycle: true }
+  if (stack.includes(v)) return { $cycle: true }
   const next = [...stack, v]
   if (Array.isArray(v)) return v.map(x => enc(x, next))
   if (typeof Buffer !== 'undefined' && Buffer.isBuffer(v)) return { $buffer: [...v] }
@@ -6808,23 +6807,33 @@ const exported = (mod, name) => {
 "#;
 
 const SNAPSHOT_JS: &str = r#"
-const withoutAccessors = (v, stack = []) => {
+// Keep references intact in the copy. The regular encoder can then tell a cycle
+// from literal { $cycle: true } data, even with several ancestors in a Map or Set.
+const withoutAccessors = (v, copies = new Map()) => {
   if (v === null || typeof v !== 'object') return v
-  if (stack.includes(v)) {
-    // Different ancestors can be keys in the same Map or members of the same Set.
-    const ref = {}
-    snapshotCycles.add(ref)
-    return ref
-  }
-  const next = [...stack, v]
-  if (Array.isArray(v)) return v.map(x => withoutAccessors(x, next))
-  if (v instanceof Map) return new Map([...v].map(([k, x]) => [withoutAccessors(k, next), withoutAccessors(x, next)]))
-  if (v instanceof Set) return new Set([...v].map(x => withoutAccessors(x, next)))
+  if (copies.has(v)) return copies.get(v)
   if (ArrayBuffer.isView(v) || v instanceof Date || v instanceof RegExp || v instanceof Error) return v
-  return Object.fromEntries(Object.keys(v).map(k => {
-    const d = Object.getOwnPropertyDescriptor(v, k)
-    return [k, d && 'value' in d ? withoutAccessors(d.value, next) : { $accessor: true }]
-  }))
+  const out = v instanceof Map ? new Map()
+    : v instanceof Set ? new Set()
+    : Array.isArray(v) ? new Array(v.length) : {}
+  copies.set(v, out)
+  const copy = x => withoutAccessors(x, copies)
+  if (out instanceof Map) {
+    for (const [k, x] of v) out.set(copy(k), copy(x))
+  } else if (out instanceof Set) {
+    for (const x of v) out.add(copy(x))
+  } else {
+    // Arrays encode indices, even non-enumerable ones, and leave holes in place.
+    const keys = Array.isArray(v)
+      ? Object.getOwnPropertyNames(v).filter(k => /^(0|[1-9]\d*)$/.test(k) && +k < v.length)
+      : Object.keys(v)
+    for (const k of keys) {
+      const d = Object.getOwnPropertyDescriptor(v, k)
+      const value = d && 'value' in d ? copy(d.value) : { $accessor: true }
+      Object.defineProperty(out, k, { value, enumerable: true, configurable: true })
+    }
+  }
+  return out
 }
 const snapshot = (instance, ignore = []) => {
   const fields = withoutAccessors(instance)
@@ -8671,6 +8680,16 @@ const saved = snapshot(root).child
 const cycle = { $cycle: true }
 assert(same(saved.refs, { $map: [[cycle, 'first'], [cycle, 'second']] }), 'lost an ancestor key')
 assert(same(saved.members, { $set: [cycle, cycle] }), 'lost an ancestor member')
+const shared = { n: 1 }
+const list = [shared, shared]
+list.push(list)
+Object.defineProperty(shared, '__proto__', { value: 'data', enumerable: true })
+const item = { n: 1, ['__proto__']: 'data' }
+assert(same(snapshot({ list, skip: 1 }, ['skip']), { list: [item, item, cycle] }), 'shared fields or array cycle')
+const array = []
+Object.defineProperty(array, '0', { value: 7 })
+Object.defineProperty(array, '1', { get: () => ++reads })
+assert(same(snapshot(array), [7, { $accessor: true }]) && reads === 0, 'array descriptors')
 assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
 "#
         );
