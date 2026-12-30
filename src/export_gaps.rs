@@ -214,7 +214,10 @@ pub fn account(root: &Path, lang: Lang, named: &[(&str, &str)], files: &[String]
                 line: export.line,
                 reason,
                 constant: constant || export.detail.as_deref() == Some("enum"),
-                conditional: export.detail.as_deref() == Some("conditional value"),
+                conditional: matches!(
+                    export.detail.as_deref(),
+                    Some("conditional value" | "conditional definition")
+                ),
             });
         }
         for (line, module) in read.stars {
@@ -407,7 +410,9 @@ pub fn kept_reason(left: &LeftOut) -> String {
 fn unread(detail: Option<&str>) -> String {
     match detail {
         Some("class") => "a class `bridge` does not read".into(),
-        Some("conditional value") => "defined only under a condition".into(),
+        Some("conditional value" | "conditional definition") => {
+            "defined only under a condition".into()
+        }
         Some("listed in __all__") => "listed in `__all__`, and not defined in the file".into(),
         Some(detail) if detail.starts_with("re-export") => detail.to_string(),
         _ => "exported in a way `bridge` does not read".into(),
@@ -995,6 +1000,29 @@ mod tests {
                 ("Alias", false),
                 ("short", false)
             ]
+        );
+    }
+
+    #[test]
+    fn a_conditional_definition_is_not_taken_for_a_plain_function() {
+        let account = crate_of(
+            "gaps-conditional",
+            "a.py",
+            "import sys\nif sys.platform == 'win32':\n    def win():\n        return 1\n    LIMIT = 3\n",
+            serde_json::json!({ "language": "python", "kind": "pyo3" }),
+        );
+        let conditional = |name: &str| {
+            let found = account.left_out.iter().find(|l| l.name == name).unwrap();
+            (found.reason.as_str(), found.conditional)
+        };
+        assert_eq!(
+            conditional("win"),
+            ("defined only under a condition", true),
+            "{account:?}"
+        );
+        assert_eq!(
+            conditional("LIMIT"),
+            ("defined only under a condition", true)
         );
     }
 
