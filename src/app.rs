@@ -1394,6 +1394,38 @@ fn redact_cwd(mut text: String, forms: &[String]) -> String {
     text
 }
 
+/// Match the spelling Node prints in stack frames and import.meta.url. Its
+/// pathToFileURL leaves characters such as @, + and parentheses unescaped.
+fn node_file_url(path: &str) -> String {
+    use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
+
+    const ESCAPE: &AsciiSet = &CONTROLS
+        .add(b' ')
+        .add(b'"')
+        .add(b'#')
+        .add(b'%')
+        .add(b'<')
+        .add(b'>')
+        .add(b'?')
+        .add(b'[')
+        .add(b'\\')
+        .add(b']')
+        .add(b'^')
+        .add(b'`')
+        .add(b'{')
+        .add(b'|')
+        .add(b'}')
+        .add(b'~');
+    #[cfg(windows)]
+    let path = &path.replace('\\', "/");
+    let prefix = if path.starts_with('/') {
+        "file://"
+    } else {
+        "file:///"
+    };
+    format!("{prefix}{}", utf8_percent_encode(path, ESCAPE))
+}
+
 /// The spellings of the repository's root that become `[REPO]`, resolved and as given when absolute.
 pub(crate) fn repo_forms(repo: &Path) -> Vec<String> {
     let mut forms = Vec::new();
@@ -1406,6 +1438,11 @@ pub(crate) fn repo_forms(repo: &Path) -> Vec<String> {
     // A filesystem root would match every path on it. A Windows drive root
     // has two components (prefix and separator) but still has no parent.
     forms.retain(|f| Path::new(f).parent().is_some());
+    forms.dedup();
+    // Match the complete local URL. Accepting a slash before a bare path
+    // would also replace it inside unrelated URLs and longer paths.
+    let urls: Vec<_> = forms.iter().map(|f| node_file_url(f)).collect();
+    forms.extend(urls);
     printed_path_forms(forms)
 }
 
@@ -1420,22 +1457,35 @@ pub(crate) fn redact_repo(text: &str, forms: &[String]) -> String {
         }
         let mut out = String::with_capacity(text.len());
         let mut rest = text.as_str();
+        let file_url = form.starts_with("file:///");
+        let replacement = if file_url { "file:///[REPO]" } else { "[REPO]" };
         while let Some(at) = rest.find(form.as_str()) {
             let before = rest[..at].chars().last().or_else(|| out.chars().last());
             let tail = &rest[at + form.len()..];
             out.push_str(&rest[..at]);
-            // An ellipsis can introduce progress text ("app...done"). A separator
-            // after the same name still identifies a sibling ("app...backup/x").
-            let continues_name = if let Some(suffix) = tail.strip_prefix("...") {
+            let continues_name = if file_url {
+                // A URL can continue a directory name with escaped bytes (app%20copy).
+                !tail.is_empty()
+                    && !tail.starts_with(['/', '?', '#', '"'])
+                    && !tail.starts_with(char::is_whitespace)
+            } else if let Some(suffix) = tail.strip_prefix("...") {
+                // An ellipsis can introduce progress text ("app...done"). A separator
+                // after the same name still identifies a sibling ("app...backup/x").
                 suffix
-                    .trim_start_matches(|c| name_char(c) || c == '.')
+                    .trim_start_matches(|c| name_char(c) || matches!(c, '.' | '@'))
                     .starts_with(['/', '\\'])
             } else {
-                tail.trim_start_matches('.').starts_with(name_char)
+                // A parallel workspace such as app@2 is a sibling too.
+                tail.trim_start_matches(['.', '@']).starts_with(name_char)
             };
-            let whole = !before.is_some_and(|c| name_char(c) || matches!(c, '.' | '/' | '\\'))
-                && !continues_name;
-            out.push_str(if whole { "[REPO]" } else { form });
+            let embedded = before.is_some_and(|c| {
+                name_char(c) || matches!(c, '.' | '/' | '\\') || (file_url && c == '+')
+            });
+            out.push_str(if embedded || continues_name {
+                form
+            } else {
+                replacement
+            });
             rest = tail;
         }
         out.push_str(rest);
@@ -8707,6 +8757,50 @@ mod tests {
             paths.clone()
         };
         assert_eq!(redact_repo(&paths, &forms), expected);
+    }
+
+    #[test]
+    fn repository_paths_in_node_file_urls_keep_the_url_prefix() {
+        let (root, url) = if cfg!(windows) {
+            (r"C:\work\app", "file:///C:/work/app")
+        } else {
+            ("/work/app", "file:///work/app")
+        };
+        let forms = repo_forms(Path::new(root));
+        let stack = format!("at main ({url}/cli.mjs:1:2)\n{url}/index.mjs");
+        assert_eq!(
+            redact_repo(&stack, &forms),
+            "at main (file:///[REPO]/cli.mjs:1:2)\nfile:///[REPO]/index.mjs"
+        );
+        for other in ["pro", "git+", "https://example.org/"] {
+            let other = format!("{other}{url}/cli.mjs");
+            assert_eq!(redact_repo(&other, &forms), other);
+        }
+        for suffix in ["@2", "%20copy", "%232", ".backup", "+test"] {
+            let sibling = format!("{url}{suffix}/cli.mjs");
+            assert_eq!(redact_repo(&sibling, &forms), sibling);
+        }
+        for (suffix, encoded) in [
+            (" copy", "%20copy"),
+            ("@2", "@2"),
+            (" (1)+#2", "%20(1)+%232"),
+        ] {
+            let moved = repo_forms(Path::new(&format!("{root}{suffix}")));
+            assert_eq!(
+                redact_repo(&format!("{url}{encoded}/cli.mjs"), &moved),
+                "file:///[REPO]/cli.mjs"
+            );
+        }
+    }
+
+    #[test]
+    fn parallel_workspace_names_keep_their_own_paths() {
+        let forms = vec!["C:/work/app".to_string()];
+        for sibling in ["app@2", "app@tmp"] {
+            let path = format!("C:/work/{sibling}/config.json");
+            assert_eq!(redact_repo(&path, &forms), path);
+        }
+        assert_eq!(redact_repo("@C:/work/app/params", &forms), "@[REPO]/params");
     }
 
     #[test]

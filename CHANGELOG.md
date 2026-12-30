@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `app record` now recognizes the checkout in local file URLs such as those in Node stack traces. After a move, `app replay` also distinguishes parallel workspaces such as `app@2` from the checkout `app`.
+
 - `app front-door` never starts the original server on the port the front door serves on. When the system happened to pick that number, requests went straight to the original.
 
 - `app record --normalize key-order` now marks changing JSON values in the same layout that `app replay` compares. A changing number could make the original app fail its own recording.
