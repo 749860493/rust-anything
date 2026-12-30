@@ -15,9 +15,9 @@
 
 - `app record --http` no longer skips curl examples that group `-G` with other short flags, such as `curl -sG` or `curl -GsS`.
 
-- TS/JS recordings and the JSON path of `index.cjs` now treat sparse array holes as `undefined`. A port returning `null` at a missing index could pass replay. Record again and regenerate wrappers and shadows to pick up the fix.
-
 - TS/JS: when a port replaces a nested `Uint8Array` with a `Buffer` of the same length or vice versa, `index.cjs` now gives the caller the new type. It used to overwrite the old array's bytes and keep its type.
+
+- TS/JS recordings and the JSON path of `index.cjs` now treat sparse array holes as `undefined`. A port returning `null` at a missing index could pass replay. Record again and regenerate wrappers and shadows to pick up the fix.
 
 - Python: `diff`, custom batch checks and `shadow` now catch a changed or missing `OSError` filename, second filename or Windows error code without `--messages`. Python keeps those fields outside `args`.
 
