@@ -1040,7 +1040,16 @@ public final class RustAnythingDriver {
     @SuppressWarnings("unchecked")
     private static List<Map<String, Object>> lines(String path) throws Exception {
         List<Map<String, Object>> out = new ArrayList<>();
-        for (String line : Files.readAllLines(Paths.get(path), StandardCharsets.UTF_8)) {
+        byte[] bytes = Files.readAllBytes(Paths.get(path));
+        if (bytes.length >= 3 && (bytes[0] & 0xFF) == 0xEF && (bytes[1] & 0xFF) == 0xBB
+            && (bytes[2] & 0xFF) == 0xBF) {
+            bytes = java.util.Arrays.copyOfRange(bytes, 3, bytes.length);
+        }
+        String text = StandardCharsets.UTF_8.newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+            .decode(java.nio.ByteBuffer.wrap(bytes)).toString();
+        for (String line : text.split("\r\n|\r|\n", -1)) {
             if (!line.isBlank()) {
                 out.add((Map<String, Object>) RustAnythingJson.parse(line));
             }
@@ -3608,5 +3617,76 @@ public class Opts {
             }
         }
         assert_eq!(lines[4]["ok"].as_i64(), Some(9_007_199_254_740_993));
+    }
+
+    #[test]
+    fn bench_cases_saved_with_a_utf8_bom_are_read() {
+        if !(crate::setup::on_path("javac") && crate::setup::on_path("java")) {
+            return;
+        }
+        let dir = crate::app::temp_dir("java-bench-bom").unwrap();
+        std::fs::create_dir_all(dir.join("rustanything")).unwrap();
+        std::fs::create_dir_all(dir.join("acme")).unwrap();
+        std::fs::write(dir.join("rustanything/RustAnythingJson.java"), JSON_JAVA).unwrap();
+        std::fs::write(
+            dir.join("rustanything/RustAnythingDriver.java"),
+            DRIVER_JAVA,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("acme/Calc.java"),
+            "package acme;\npublic class Calc { public static int twice(int x) { return x * 2; } }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("targets.json"),
+            r#"{"twice":["acme.Calc","twice"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("cases.jsonl"),
+            "\u{feff}{\"fn\":\"twice\",\"args\":[2],\"ok\":4}\r{\"fn\":\"twice\",\"args\":[3],\"ok\":6}\n",
+        )
+        .unwrap();
+        let out = std::process::Command::new("javac")
+            .current_dir(&dir)
+            .args([
+                "-d",
+                "out",
+                "rustanything/RustAnythingJson.java",
+                "rustanything/RustAnythingDriver.java",
+                "acme/Calc.java",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let ran = std::process::Command::new("java")
+            .current_dir(&dir)
+            .args([
+                "-cp",
+                "out",
+                "rustanything.RustAnythingDriver",
+                "bench",
+                "targets.json",
+                "cases.jsonl",
+                "bench.json",
+                "1",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            ran.status.success(),
+            "{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        let report: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("bench.json")).unwrap())
+                .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(report["twice"]["cases"].as_u64(), Some(2), "{report}");
     }
 }
