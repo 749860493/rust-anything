@@ -1889,6 +1889,7 @@ fn record_node(
 ) -> Result<PathBuf> {
     let work = opts.crate_dir.join(WORK_DIR);
     std::fs::create_dir_all(&work)?;
+    clear_ts_transforms(&work)?;
     let script = work.join("record.mjs");
     std::fs::write(
         &script,
@@ -1899,9 +1900,18 @@ fn record_node(
         ),
     )?;
     let out = opts.crate_dir.join(CASES);
+    let transform_map = if transform_flag().is_none() {
+        Some(reset_ts_transforms(&work)?)
+    } else {
+        None
+    };
     // TS sources often import the way bundlers resolve (`./errors`, `./types`): a resolve hook
     // lets Node follow them, so the original runs as it is.
-    let load = reach.map_or("", |_| crate::reach::LOAD_JS);
+    let load = if reach.is_some() || transform_map.is_some() {
+        crate::reach::LOAD_JS
+    } else {
+        ""
+    };
     std::fs::write(work.join("resolve.mjs"), format!("{RESOLVE_JS}{load}"))?;
     std::fs::write(work.join("register.mjs"), REGISTER_JS)?;
     let register = work.canonical()?.join("register.mjs");
@@ -1938,6 +1948,10 @@ fn record_node(
                 Some(copies) => cmd.env(crate::reach::ENV, copies),
                 None => cmd.env_remove(crate::reach::ENV),
             };
+            match &transform_map {
+                Some(map) => cmd.env(TS_TRANSFORMS_ENV, map),
+                None => cmd.env_remove(TS_TRANSFORMS_ENV),
+            };
             crate::pin::apply(&mut cmd, opts.crate_dir)?;
             crate::enable::original_only(&mut cmd, &Manifest::load(opts.crate_dir)?);
             Ok(cmd)
@@ -1947,9 +1961,118 @@ fn record_node(
         if !format!("{error:#}").contains("ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX") {
             return Err(error);
         }
-        record(true)?;
+        if transform_flag().is_some() {
+            record(true)?;
+        } else {
+            prepare_ts_transforms(&work, manifest, module_entries(manifest, cases), reach)?;
+            record(false)?;
+        }
     }
     Ok(out)
+}
+
+const TS_TRANSFORMS_ENV: &str = "RUST_ANYTHING_TS_TRANSFORMS";
+
+fn clear_ts_transforms(work: &Path) -> Result<()> {
+    let map = work.join("ts-transformed.json");
+    if map.exists() {
+        std::fs::remove_file(&map).with_context(|| format!("removing {}", map.display()))?;
+    }
+    let dir = work.join("ts-transformed");
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).with_context(|| format!("removing {}", dir.display()))?;
+    }
+    Ok(())
+}
+
+fn reset_ts_transforms(work: &Path) -> Result<PathBuf> {
+    let map = work.join("ts-transformed.json");
+    std::fs::write(&map, "{}")?;
+    Ok(map)
+}
+
+fn module_entries(manifest: &Manifest, cases: &[Value]) -> Vec<PathBuf> {
+    let mut files: std::collections::BTreeSet<PathBuf> = manifest
+        .exports
+        .iter()
+        .map(|f| &f.file)
+        .chain(manifest.classes.iter().map(|c| &c.file))
+        .map(|f| manifest.root.join(f))
+        .collect();
+    files.extend(
+        cases
+            .iter()
+            .filter_map(|case| case["module"].as_str())
+            .map(PathBuf::from),
+    );
+    files.into_iter().collect()
+}
+
+fn is_ts_file(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|ext| ext.to_str()),
+        Some("ts" | "mts" | "cts")
+    )
+}
+
+fn add_ts_transform(
+    dir: &Path,
+    n: &mut usize,
+    key: String,
+    source: &str,
+    map: &mut serde_json::Map<String, Value>,
+) -> Result<()> {
+    let path = Path::new(&key);
+    let Some(js) = crate::ts::transform::transform(path, source)
+        .with_context(|| format!("making {} runnable on this Node", path.display()))?
+    else {
+        return Ok(());
+    };
+    let out = dir.join(format!("{}.js", *n));
+    std::fs::write(&out, js).with_context(|| format!("writing {}", out.display()))?;
+    *n += 1;
+    map.insert(key, Value::String(out.to_string_lossy().into_owned()));
+    Ok(())
+}
+
+fn prepare_ts_transforms(
+    work: &Path,
+    manifest: &Manifest,
+    entries: Vec<PathBuf>,
+    reach: Option<&Path>,
+) -> Result<()> {
+    let dir = work.join("ts-transformed");
+    std::fs::create_dir_all(&dir)?;
+    let mut map = serde_json::Map::new();
+    let mut n = 0;
+    for file in imported_closure(manifest, entries) {
+        if !is_ts_file(&file) {
+            continue;
+        }
+        let bytes = std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+        let source = String::from_utf8_lossy(&bytes);
+        add_ts_transform(
+            &dir,
+            &mut n,
+            file.to_string_lossy().into_owned(),
+            &source,
+            &mut map,
+        )?;
+    }
+    if let Some(reach) = reach {
+        let text = std::fs::read_to_string(reach)
+            .with_context(|| format!("reading {}", reach.display()))?;
+        let copies: BTreeMap<String, String> =
+            serde_json::from_str(&text).with_context(|| format!("parsing {}", reach.display()))?;
+        for (key, source) in copies {
+            if is_ts_file(Path::new(&key)) {
+                add_ts_transform(&dir, &mut n, key, &source, &mut map)?;
+            }
+        }
+    }
+    let path = work.join("ts-transformed.json");
+    std::fs::write(&path, serde_json::to_string(&map)?)
+        .with_context(|| format!("writing {}", path.display()))
 }
 
 /// The flags Node needs to load `.ts` sources: none from 22.18 and 23.6, which strip types by

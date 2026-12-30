@@ -1929,6 +1929,66 @@ fn classes_are_bridged_recorded_and_replayed() {
 }
 
 #[test]
+fn recording_transforms_runtime_typescript_in_imported_files() {
+    if !common::have("node") {
+        return;
+    }
+    let root =
+        std::env::temp_dir().join(format!("rust-anything-ts-transform-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("dep.mts"),
+        "enum Kind { One = 1, Two }\nnamespace Pad { export const gap = 10 }\nexport function extra(n: number): number { return Kind.Two + n + Pad.gap }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("main.mts"),
+        "import { extra } from './dep.mjs'\nexport function describe(n: number): number { return extra(n) }\n",
+    )
+    .unwrap();
+    let inputs = root.join("inputs.jsonl");
+    std::fs::write(&inputs, "{\"fn\":\"describe\",\"args\":[2]}\n").unwrap();
+    let dir = root.join("bridge");
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit: "main.mts",
+        kind: Some(Kind::Napi),
+        out: Some(dir.clone()),
+        name: None,
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    harness::record(&RecordOptions {
+        crate_dir: &dir,
+        count: 0,
+        inputs: Some(&inputs),
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .unwrap();
+    let cases = std::fs::read_to_string(dir.join(harness::CASES)).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(
+        cases.lines().any(|line| {
+            serde_json::from_str::<serde_json::Value>(line).is_ok_and(|case| {
+                case["fn"] == "describe"
+                    && case["args"] == serde_json::json!([2])
+                    && case["ok"] == 14
+            })
+        }),
+        "{cases}"
+    );
+}
+
+#[test]
 fn recording_substitutes_typescript_extensions_from_emitted_module_imports() {
     if !common::have("node") {
         return;
@@ -1942,7 +2002,7 @@ fn recording_substitutes_typescript_extensions_from_emitted_module_imports() {
     std::fs::write(root.join("esm.mts"), "export const value: number = 2;").unwrap();
     std::fs::write(
         root.join("common.cts"),
-        "module.exports = 40 satisfies number;",
+        "enum Four { x = 40 } module.exports = Four.x satisfies number;",
     )
     .unwrap();
     std::fs::write(
@@ -1965,6 +2025,15 @@ fn recording_substitutes_typescript_extensions_from_emitted_module_imports() {
         allocator: Default::default(),
     })
     .unwrap();
+    let work = dir.join(".rust-anything");
+    let old_transforms = work.join("ts-transformed");
+    std::fs::create_dir_all(&old_transforms).unwrap();
+    std::fs::write(old_transforms.join("stale.js"), "stale").unwrap();
+    std::fs::write(
+        work.join("ts-transformed.json"),
+        serde_json::json!({ "/stale.ts": "/stale.js" }).to_string(),
+    )
+    .unwrap();
     let result = harness::record(&RecordOptions {
         crate_dir: &dir,
         count: 1,
@@ -1974,6 +2043,14 @@ fn recording_substitutes_typescript_extensions_from_emitted_module_imports() {
         node_args: &[],
         sandbox: false,
     });
+    let stale_map = std::fs::read_to_string(work.join("ts-transformed.json")).unwrap_or_default();
+    assert!(!stale_map.contains("/stale.ts"), "{stale_map}");
+    assert!(!old_transforms.join("stale.js").exists());
+    if !stale_map.is_empty() && stale_map != "{}" {
+        assert!(stale_map.contains("common.cts"), "{stale_map}");
+        assert!(!stale_map.contains("esm.mts"), "{stale_map}");
+        assert!(!stale_map.contains("main.mts"), "{stale_map}");
+    }
     let evidence = std::fs::read_to_string(dir.join(harness::CASES));
     std::fs::remove_dir_all(root).unwrap();
     result.unwrap();

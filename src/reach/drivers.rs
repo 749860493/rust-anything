@@ -83,11 +83,17 @@ if (reachFiles) {
 /// Added to Node's resolve hook: the copy's text for a file that has one.
 pub const LOAD_JS: &str = r#"
 import { readFileSync } from 'node:fs'
-const reachFiles = JSON.parse(readFileSync(process.env.RUST_ANYTHING_REACH, 'utf8'))
+const jsonMap = (env) => env ? JSON.parse(readFileSync(env, 'utf8')) : {}
+const reachFiles = jsonMap(process.env.RUST_ANYTHING_REACH)
+const transformedFiles = jsonMap(process.env.RUST_ANYTHING_TS_TRANSFORMS)
 export async function load(url, context, next) {
   const loaded = await next(url, context)
-  const copy = url.startsWith('file:') ? reachFiles[fileURLToPath(url)] : undefined
-  return copy !== undefined && loaded.source != null ? { ...loaded, source: copy } : loaded
+  if (!url.startsWith('file:') || loaded.source == null) return loaded
+  const file = fileURLToPath(url)
+  const transformed = transformedFiles[file]
+  if (transformed !== undefined) return { ...loaded, source: readFileSync(transformed, 'utf8') }
+  const copy = reachFiles[file]
+  return copy !== undefined ? { ...loaded, source: copy } : loaded
 }
 "#;
 
