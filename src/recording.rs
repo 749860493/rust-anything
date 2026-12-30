@@ -2243,7 +2243,7 @@ fn inspect_cases(
 fn legacy_marked(crate_dir: &Path) -> bool {
     std::fs::read_to_string(crate_dir.join(crate::bridge::MANIFEST))
         .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|t| serde_json::from_str::<Value>(crate::lang::without_bom(&t)).ok())
         .is_some_and(|m| m["legacy_recording"].as_bool() == Some(true))
 }
 
@@ -5031,6 +5031,31 @@ mod verify_tests {
         std::fs::write(
             dir.join(crate::bridge::MANIFEST),
             "{\"legacy_recording\": true}\n",
+        )
+        .unwrap();
+        let v = verify(&dir, &m, per_export());
+        assert!(v.ok(), "{:?}", v.problems);
+        assert!(v.legacy);
+        assert!(
+            v.notes.iter().any(|n| n.contains("legacy recording")),
+            "{:?}",
+            v.notes
+        );
+    }
+
+    #[test]
+    fn a_legacy_manifest_saved_with_a_bom_still_marks_the_recording_legacy() {
+        let (dir, m) = recorded("verify-legacy-bom");
+        let mut saved: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join(RECORDED_FROM)).unwrap())
+                .unwrap();
+        saved.as_object_mut().unwrap().remove("cases_hash");
+        std::fs::write(dir.join(RECORDED_FROM), saved.to_string()).unwrap();
+        // An editor's BOM, which the manifest loader drops; the legacy mark is read from the
+        // same file and must see it too.
+        std::fs::write(
+            dir.join(crate::bridge::MANIFEST),
+            "\u{feff}{\"legacy_recording\": true}\n",
         )
         .unwrap();
         let v = verify(&dir, &m, per_export());
