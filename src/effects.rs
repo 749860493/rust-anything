@@ -839,8 +839,10 @@ enum HeadLine {
     TooLong,
 }
 
-/// One line with its ending, taken from `budget`, which it reduces by the bytes read.
-fn read_head_line(reader: &mut impl BufRead, budget: &mut usize) -> HeadLine {
+/// One line with its ending, taken from `budget`, which it reduces by the bytes read. HTTP/1.1
+/// fields and chunk extensions may hold obs-text bytes (RFC 9110 5.5), so `obs_text` reads such a
+/// line lossily instead of taking it for the end of the head.
+fn read_head_line(reader: &mut impl BufRead, budget: &mut usize, obs_text: bool) -> HeadLine {
     let mut buf = Vec::new();
     let n = reader
         .by_ref()
@@ -856,6 +858,9 @@ fn read_head_line(reader: &mut impl BufRead, budget: &mut usize) -> HeadLine {
     *budget -= n;
     match String::from_utf8(buf) {
         Ok(text) => HeadLine::Text(text),
+        Err(error) if obs_text => {
+            HeadLine::Text(String::from_utf8_lossy(error.as_bytes()).into_owned())
+        }
         Err(_) => HeadLine::End,
     }
 }
@@ -872,7 +877,7 @@ fn serve_http(mut stream: TcpStream, events: &Mutex<Vec<String>>, rules: &[HttpR
             b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
         );
     };
-    let line = match read_head_line(&mut reader, &mut head_budget) {
+    let line = match read_head_line(&mut reader, &mut head_budget, false) {
         HeadLine::Text(line) => line,
         HeadLine::End => return,
         HeadLine::TooLong => return too_large(&mut stream),
@@ -882,7 +887,7 @@ fn serve_http(mut stream: TcpStream, events: &Mutex<Vec<String>>, rules: &[HttpR
     let target = parts.next().unwrap_or_default().to_string();
     let mut headers: Vec<(String, String)> = Vec::new();
     loop {
-        let h = match read_head_line(&mut reader, &mut head_budget) {
+        let h = match read_head_line(&mut reader, &mut head_budget, true) {
             HeadLine::Text(h) => h,
             HeadLine::End => break,
             HeadLine::TooLong => return too_large(&mut stream),
@@ -916,7 +921,7 @@ fn serve_http(mut stream: TcpStream, events: &Mutex<Vec<String>>, rules: &[HttpR
     if header("transfer-encoding").is_some_and(|t| t.eq_ignore_ascii_case("chunked")) {
         loop {
             // Each size line has the whole budget: many small chunks are allowed, a long line is not.
-            let HeadLine::Text(size) = read_head_line(&mut reader, &mut { MAX_HEAD }) else {
+            let HeadLine::Text(size) = read_head_line(&mut reader, &mut { MAX_HEAD }, true) else {
                 complete = false;
                 break;
             };
@@ -1710,6 +1715,26 @@ mod tests {
         assert_eq!(
             text.trim_end().len(),
             "http POST http://sink/upload\n\n".len() + MAX_BODY
+        );
+    }
+
+    /// RFC 9110 5.5 lets an HTTP field value hold bytes 0x80-0xFF (obs-text). Such a field is
+    /// still one header line: the header block ends at its empty line, and the body announced
+    /// by `Content-Length` is the bytes after it, not the header lines that follow the field.
+    #[test]
+    fn an_obs_text_header_does_not_end_the_request_head() {
+        let (sinks, http) = http_sink();
+        let mut request =
+            b"POST http://sink/upload HTTP/1.1\r\nHost: sink\r\nContent-Length: 5\r\nX-Note: caf"
+                .to_vec();
+        request.push(0xe9);
+        request.extend_from_slice(b"\r\nContent-Type: text/plain\r\n\r\nhello");
+        let reply = send_ignoring_reset(http, &request);
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        let text = String::from_utf8(sinks.take(Path::new("."), Path::new("."))).unwrap();
+        assert_eq!(
+            text,
+            "http POST http://sink/upload\ncontent-type: text/plain\n\nhello\n"
         );
     }
 
