@@ -114,7 +114,7 @@ fn framework_pattern(lang: Lang) -> Option<&'static str> {
         Lang::Java | Lang::Kotlin => {
             r"\b(?:Javalin\.create\(|Micronaut\.run\(|Quarkus\.(?:run\(\s*(?:\*?\w+\s*)?\)|waitForExit\()|Jooby\.runApp\(|\bextends Jooby\b|spark\.Spark\b|\bSpark\.(?:get|post|put|delete|port)\(|RatpackServer\.(?:start|of)\(|WebServer\.builder\(|Vertx\.vertx\()"
         }
-        Lang::Php => r"Swoole\\Http\\Server",
+        Lang::Php => r"Swoole\\Http\\Server|AppFactory::create",
         _ => return None,
     })
 }
@@ -2619,6 +2619,23 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
         ] {
             let dir = repo(&[("app.py", text)]);
             let report = crate::analyze::analyze_lang(&dir, Lang::Python).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{text}: {:?}", plan.entry_points);
+        }
+    }
+
+    #[test]
+    fn a_slim_app_is_a_server() {
+        for (text, shape) in [
+            (
+                "<?php\n$app = Slim\\Factory\\AppFactory::create();\n$app->run();\n",
+                "server",
+            ),
+            ("<?php\necho \"ok\";\n", "library"),
+        ] {
+            let dir = repo(&[("src/app.php", text)]);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Php).unwrap();
             let plan = whole_app(&dir, &report);
             std::fs::remove_dir_all(&dir).unwrap();
             assert_eq!(plan.shape, shape, "{text}: {:?}", plan.entry_points);
