@@ -365,19 +365,21 @@ fn fit<S: AsRef<str>>(route: &Route, parts: &[S], broad: bool) -> Fit {
         if parts.len() < head.len() + tail.len() {
             return Fit::No;
         }
-        let after = &parts[parts.len() - tail.len()..];
-        if !head
-            .iter()
-            .zip(parts)
-            .all(|(s, p)| seg_fits(s, p.as_ref(), broad))
-            || !tail
-                .iter()
-                .zip(after)
+        let fits_at = |segs: &[Seg], at: usize| {
+            segs.iter()
+                .zip(&parts[at..])
                 .all(|(s, p)| seg_fits(s, p.as_ref(), broad))
-        {
-            return Fit::No;
+        };
+        let end = parts.len() - tail.len();
+        let start = if route.method == "USE" {
+            head.len()
+        } else {
+            end
+        };
+        if fits_at(head, 0) && (start..=end).any(|at| fits_at(tail, at)) {
+            return Fit::Maybe;
         }
-        return Fit::Maybe;
+        return Fit::No;
     }
     if parts.len() < segs.len() || (!route.tail && parts.len() > segs.len()) {
         return Fit::No;
@@ -762,6 +764,17 @@ mod tests {
         let mw = route("USE /api", None);
         assert!(mw.unlinkable.is_some() && mw.tail);
         assert!(fits(&mw, "/api/x/y") == Fit::Maybe);
+    }
+
+    #[test]
+    fn a_middleware_behind_a_wild_form_still_answers_what_is_below_it() {
+        let mw = route("USE /api/:v(\\d+)/files", None);
+        assert!(fits(&mw, "/api/1/files") == Fit::Maybe);
+        assert!(fits(&mw, "/api/1/files/a/b") == Fit::Maybe);
+        assert!(fits(&mw, "/api/1/users/a") == Fit::No);
+        let get = route("GET /api/:v(\\d+)/files", None);
+        assert!(fits(&get, "/api/1/files") == Fit::Maybe);
+        assert!(fits(&get, "/api/1/files/a") == Fit::No);
     }
 
     #[test]
