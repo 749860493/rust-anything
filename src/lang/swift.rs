@@ -330,7 +330,25 @@ fn skip_swift_string(s: &str) -> Option<&str> {
         }
         if ch == '\\' && rest[1..].starts_with(hash_slice) {
             rest = &rest[1 + hashes..];
-            if let Some(next) = rest.chars().next() {
+            if let Some(after_open) = rest.strip_prefix('(') {
+                rest = after_open;
+                let mut paren_depth = 1usize;
+                while paren_depth > 0 {
+                    let Some(ic) = rest.chars().next() else {
+                        return Some("");
+                    };
+                    if let Some(after_nested) = skip_swift_string(rest) {
+                        rest = after_nested;
+                        continue;
+                    }
+                    if ic == '(' {
+                        paren_depth += 1;
+                    } else if ic == ')' {
+                        paren_depth -= 1;
+                    }
+                    rest = &rest[ic.len_utf8()..];
+                }
+            } else if let Some(next) = rest.chars().next() {
                 rest = &rest[next.len_utf8()..];
             }
         } else {
@@ -3036,5 +3054,19 @@ let package = Package(
                 "RealUI=RealPkg",
             ]
         );
+    }
+
+    #[test]
+    fn package_dependencies_skip_interpolated_name_strings_with_parens() {
+        let manifest = r###"
+let package = Package(
+    name: "App",
+    dependencies: [
+        .package(name: "\(String(")"))", url: "https://example.test/Actual.git", from: "1.0.0"),
+        .package(name: #"\#(String(#")"#))"#, url: "https://example.test/RawActual.git", from: "1.0.0"),
+    ]
+)
+"###;
+        assert_eq!(package_dependencies(manifest), vec!["Actual", "RawActual"]);
     }
 }
