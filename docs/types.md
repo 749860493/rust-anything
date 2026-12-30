@@ -200,6 +200,11 @@ When two exported sentinel errors have the same message, return the intended nam
 for example `Err("ErrNotFound".into())`. The Go shadow compares the message and which exported
 sentinels match through `errors.Is`, including when the error is wrapped.
 
+The Go wrapper and shadow also export aliases of these errors. For example, if a package
+declares `var ErrLegacy = ErrOld` and `var ErrOld error = ErrNotFound`, all three names
+refer to the same error within each generated package. The declarations can appear in any
+order across the package's files.
+
 A struct with an unexported field or a `json:"-"` field is refused as well, and the reason names the
 field: the wrapper writes only the visible fields, so the port would never see its value.
 
