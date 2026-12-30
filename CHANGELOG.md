@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Claude Code finds the MCP tools with everyday words. It shows the model only tool names and lets it search for the rest, so "undo the port" or "where is it slow" often missed `disable` and `profile`. Each tool now carries the words people type (`_meta` "anthropic/searchHint"). In 52 searches for situations a model made up after the words were final, the right tool was among the first five 50 times instead of 30.
 - Codex: `setup` and the Codex plugin now give each tool call an hour. Codex stops a call after its own limit (60 seconds by its docs, 300 in version 0.180), which can cut off a first build or a big `gate`. A `tool_timeout_sec` of your own stays. Run `rust-anything setup` again to get it.
 - The skill says how to go on when nobody can answer, such as in a headless or background run: keep every check, take the recommended answers and write them to `rust/DECISIONS.md` as assumed. Agents used to skip `record` and `gate` there, because the skill waited for the user.
 - `obligations` now recognizes Python CLI scripts declared in nested `pyproject.toml` files, including Poetry scripts.
