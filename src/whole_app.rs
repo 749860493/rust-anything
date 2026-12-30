@@ -100,7 +100,7 @@ const SERVER: &str = r#"WebApplication\.Create(?:Slim)?Builder|\bHttpListener\(|
 fn framework_pattern(lang: Lang) -> Option<&'static str> {
     Some(match lang {
         Lang::Ts => {
-            r"\bNestFactory\.create(?:Microservice)?(?:<[^(]*>)?\(|(?:=>?|\breturn|\bdefault)\s*(?:await\s+)?[Ff]astify(?:<[^(]*>)?\(|\bHapi\.server\("
+            r"\bNestFactory\.create(?:Microservice)?(?:<[^(]*>)?\(|(?:=>?|\breturn|\bdefault)\s*(?:await\s+)?[Ff]astify(?:<[^(]*>)?\(|\bHapi\.server\(|(?:=>?|\breturn|\bdefault)\s*polka\(|\bnew Polka\("
         }
         Lang::Go => {
             r"\b(?:gin\.(?:Default|New)|echo\.New|fiber\.New|iris\.(?:Default|New)|grpc\.NewServer|chi\.New(?:Router|Mux)|mux\.NewRouter|rest\.MustNewServer|buffalo\.New)\("
@@ -2314,6 +2314,27 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
     }
 
     #[test]
+    #[test]
+    fn a_polka_app_is_a_server() {
+        for (code, shape) in [
+            (
+                "import polka from 'polka';\nconst app = polka();\nexport default app;\n",
+                "server",
+            ),
+            ("const app = new Polka();\nexport default app;\n", "server"),
+            (
+                "export function polka(handler) {\n  return handler;\n}\n",
+                "library",
+            ),
+        ] {
+            let dir = repo(&[("src/app.ts", code)]);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Ts).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{code}: {:?}", plan.entry_points);
+        }
+    }
+
     fn a_rack_app_is_a_server() {
         let shape = |files: &[(&str, &str)]| {
             let dir = repo(files);
