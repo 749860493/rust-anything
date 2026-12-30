@@ -53,6 +53,8 @@
 
 - Python: `gate` recognizes values from local modules the unit imports, including through another module. It used to flag those values as recorded answers in Rust literals and included data files (#2934, reported by @jags111).
 
+- On Windows, Python `record --from-tests` could miss every call when the test runner imported a module through an extended path. Run `record` again to capture those calls.
+
 - Go: `bridge` keeps fixed arrays with byte slices in map values, such as `[2]map[string][]byte`, in Go. The bridge expected lists of numbers where Go sent base64 strings.
 
 - `js-compat` now expands `$&` to the match passed to `jsre::get_substitution`. It used to copy text from the input even when a custom `exec` returned a different match.

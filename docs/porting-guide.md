@@ -93,6 +93,8 @@ Run discovery as its own lane, apart from fixing the failing cases:
 - `fuzz <crate> --time 600 --keep` appends every input where the port differs to `cases.jsonl`.
 - `record --from-tests -- <test command>` turns the original's own suite into cases, and
   `record --inputs` takes real inputs (production samples, bug reports).
+  On Windows the Python hook recognizes a module imported through an extended path such as
+  `\\?\C:\project\lib.py` even when the bridge uses `C:\project\lib.py`.
 - `shadow` runs a unit's original and port side by side in the app, and `app shadow --keep`
   saves each live request a server's build answered differently as an input for `app record`.
   A TS/JS or Python shadow can compare a sample of calls until a given day, skip exports with side
