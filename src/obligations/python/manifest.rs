@@ -4,8 +4,8 @@
 //! `[project.gui-scripts]` of `pyproject.toml`, and extensionless scripts whose first line runs
 //! Python.
 //!
-//! `[project.scripts]` (and `[tool.poetry.scripts]`) of the root `pyproject.toml` are not read
-//! again here: `whole_app` already reads them, and the registry receives its entry points.
+//! Nested `pyproject.toml` files also declare `[project.scripts]` and `[tool.poetry.scripts]`.
+//! For the root manifest, the registry receives those entry points from `whole_app`.
 //!
 //! A Python script, or the module of a command, that exists in the repository is returned to be
 //! read for its surface; what cannot be read (a shell script, a missing module, a computed value)
@@ -345,7 +345,8 @@ impl Collect<'_> {
     }
 
     /// `[tool.setuptools] script-files`, `[project.entry-points.console_scripts]` and
-    /// `[project.gui-scripts]`.
+    /// `[project.gui-scripts]`, plus `[project.scripts]` and `[tool.poetry.scripts]` for nested
+    /// packages.
     fn pyproject(&mut self) {
         let manifest = self.path("pyproject.toml");
         let Some(source) = self.source(&manifest) else {
@@ -387,6 +388,13 @@ impl Collect<'_> {
             }
         }
         let project = doc.get("project");
+        // A sample package of the tests is not the application.
+        let nested = !self.package.dir.is_empty()
+            && !self
+                .package
+                .dir
+                .split('/')
+                .any(|dir| TEST_DIRS.contains(&dir));
         let groups = [
             (
                 "`[project.entry-points.console_scripts]`",
@@ -404,6 +412,17 @@ impl Collect<'_> {
                 "`[project.gui-scripts]`",
                 project.and_then(|p| p.get("gui-scripts")),
             ),
+            (
+                "`[project.scripts]`",
+                project.filter(|_| nested).and_then(|p| p.get("scripts")),
+            ),
+            (
+                "`[tool.poetry.scripts]`",
+                doc.get("tool")
+                    .filter(|_| nested)
+                    .and_then(|t| t.get("poetry"))
+                    .and_then(|p| p.get("scripts")),
+            ),
         ];
         for (field, table) in groups {
             let Some(table) = table else {
@@ -417,7 +436,23 @@ impl Collect<'_> {
                 continue;
             };
             for (name, target) in table.iter() {
-                match target.as_str() {
+                // Poetry also takes a table, with a module or, for `type = "file"`, a script.
+                let reference = Some(crate::whole_app::script_target(target))
+                    .filter(|t| !t.is_empty() && field == "`[tool.poetry.scripts]`");
+                let is_file = target
+                    .as_table_like()
+                    .and_then(|t| t.get("type"))
+                    .is_some_and(|t| t.as_str() == Some("file"));
+                if let Some(path) = reference.filter(|_| is_file) {
+                    self.scripts.push(Script {
+                        field: field.to_string(),
+                        site: at(name),
+                        path: path.to_string(),
+                    });
+                    continue;
+                }
+                let target = target.as_str().or(reference);
+                match target {
                     Some(target) => self.specs.push(Spec {
                         field: field.to_string(),
                         site: at(name),
@@ -674,6 +709,20 @@ fn shebang_scripts(root: &Path, files: &[String]) -> Vec<String> {
 mod tests {
     use super::*;
 
+    fn workspace(dir: &str) -> Workspace {
+        Workspace {
+            packages: vec![Package {
+                name: "pkg".into(),
+                dir: dir.into(),
+                src_root: dir.into(),
+                deps: Vec::new(),
+                dev_deps: Vec::new(),
+                namespaces: Vec::new(),
+            }],
+            files: Vec::new(),
+        }
+    }
+
     #[test]
     fn ini_values_continue_on_indented_lines_and_keys_are_lowercased() {
         let entries = ini_entries(
@@ -775,24 +824,108 @@ mod tests {
         .unwrap();
         std::fs::create_dir_all(scratch.path().join("pkg")).unwrap();
         std::fs::write(scratch.path().join("pkg/gui.py"), "def main():\n    pass\n").unwrap();
-        let ws = Workspace {
-            packages: vec![Package {
-                name: "pkg".into(),
-                dir: "".into(),
-                src_root: "".into(),
-                deps: Vec::new(),
-                dev_deps: Vec::new(),
-                namespaces: Vec::new(),
-            }],
-            files: Vec::new(),
-        };
         let found = entries(
             scratch.path(),
-            &ws,
+            &workspace(""),
             &["pyproject.toml".into(), "pkg/gui.py".into()],
             &[],
         );
         assert_eq!(found.files, vec!["pkg/gui.py"]);
+    }
+
+    #[test]
+    fn nested_pyproject_scripts_resolve_their_modules() {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("py-manifest-nested").unwrap());
+        let root = scratch.path();
+        let ws = workspace("packages/demo");
+        let module = "packages/demo/pkg/cli.py";
+        std::fs::create_dir_all(root.join("packages/demo/pkg")).unwrap();
+        std::fs::write(root.join(module), "def main():\n    pass\n").unwrap();
+        for (table, target) in [
+            ("project.scripts", r#""pkg.cli:main""#),
+            ("tool.poetry.scripts", r#""pkg.cli:main""#),
+            ("tool.poetry.scripts", r#"{ reference = "pkg.cli:main" }"#),
+            ("tool.poetry.scripts", r#"{ callable = "pkg.cli:main" }"#),
+        ] {
+            let source = format!("[{table}]\napp = {target}\n");
+            std::fs::write(root.join("packages/demo/pyproject.toml"), &source).unwrap();
+            let found = entries(root, &ws, &[], &[]);
+            assert!(found.cli, "{source}");
+            assert_eq!(found.files, vec![module], "{source}");
+            assert!(found.gaps.is_empty(), "{source}");
+        }
+        let script = "packages/demo/bin/run.py";
+        std::fs::create_dir_all(root.join("packages/demo/bin")).unwrap();
+        std::fs::write(root.join(script), "print('ready')\n").unwrap();
+        std::fs::write(
+            root.join("packages/demo/pyproject.toml"),
+            "[tool.poetry.scripts]\napp = { reference = \"bin/run.py\", type = \"file\" }\n",
+        )
+        .unwrap();
+        let found = entries(root, &ws, &[], &[]);
+        assert_eq!(found.files, vec![script]);
+        assert!(found.gaps.is_empty());
+    }
+
+    #[test]
+    fn pyproject_scripts_of_a_test_package_are_not_the_application() {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("py-manifest-tests").unwrap());
+        let root = scratch.path();
+        std::fs::create_dir_all(root.join("tests/packages/demo")).unwrap();
+        std::fs::write(
+            root.join("tests/packages/demo/pyproject.toml"),
+            "[project.scripts]\napp = \"demo.cli:main\"\n",
+        )
+        .unwrap();
+        let found = entries(root, &workspace("tests/packages/demo"), &[], &[]);
+        assert!(!found.cli);
+        assert!(found.gaps.is_empty());
+    }
+
+    #[test]
+    fn nested_pyproject_scripts_with_unknown_targets_are_gaps() {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("py-manifest-unknown").unwrap());
+        let root = scratch.path();
+        let ws = workspace("packages/demo");
+        let manifest = "packages/demo/pyproject.toml";
+        std::fs::create_dir_all(root.join("packages/demo")).unwrap();
+        for (table, target) in [
+            ("project.scripts", "42"),
+            ("tool.poetry.scripts", r#"{ type = "file" }"#),
+        ] {
+            std::fs::write(
+                root.join(manifest),
+                format!("[{table}]\n\napp = {target}\n"),
+            )
+            .unwrap();
+            let found = entries(root, &ws, &[], &[]);
+            assert!(found.cli);
+            assert!(found.files.is_empty());
+            assert_eq!(found.gaps.len(), 1);
+            assert_eq!(found.gaps[0].site, format!("{manifest}:3"));
+            assert!(found.gaps[0].reason.contains("its target is not known"));
+        }
+    }
+
+    #[test]
+    fn root_pyproject_scripts_use_declared_entries_once() {
+        let scratch = crate::harness::Scratch(crate::app::temp_dir("py-manifest-root").unwrap());
+        let root = scratch.path();
+        let ws = workspace("");
+        std::fs::write(root.join("pyproject.toml"), "[project.scripts]\napp = 42\n").unwrap();
+        let declared = [EntryPoint {
+            kind: "cli",
+            path: String::new(),
+            name: Some("app".into()),
+            evidence: "pyproject.toml scripts".into(),
+        }];
+        let found = entries(root, &ws, &[], &[]);
+        assert!(!found.cli);
+        assert!(found.gaps.is_empty());
+        let found = entries(root, &ws, &[], &declared);
+        assert!(found.cli);
+        assert_eq!(found.gaps.len(), 1);
+        assert_eq!(found.gaps[0].site, "pyproject.toml:2");
     }
 
     #[test]
@@ -804,20 +937,9 @@ mod tests {
         )
         .unwrap();
         std::fs::write(scratch.path().join("gui.pyw"), "def main():\n    pass\n").unwrap();
-        let ws = Workspace {
-            packages: vec![Package {
-                name: "pkg".into(),
-                dir: "".into(),
-                src_root: "".into(),
-                deps: Vec::new(),
-                dev_deps: Vec::new(),
-                namespaces: Vec::new(),
-            }],
-            files: Vec::new(),
-        };
         let found = entries(
             scratch.path(),
-            &ws,
+            &workspace(""),
             &["setup.cfg".into(), "gui.pyw".into()],
             &[],
         );
