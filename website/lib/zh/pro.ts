@@ -15,7 +15,7 @@ const button = { copied: '已复制', manual: '请选中后手动复制' }
 export const page: typeof PAGE_TEXT = {
   title: '你的代码值得用 Rust 吗？',
   intro:
-    '先免费测量。Pro 会根据有记录的移植，在动手之前给出切合实际的加速范围和 token 成本。每月 {launch} 起。',
+    '先免费测量。Pro 会根据有记录的移植，在动手之前给出切合实际的加速范围和 token 成本。每月 {launch}，或一次付 {days90} 用 90 天。',
   sample: '查看示例',
   measure: '免费测量',
   card: {

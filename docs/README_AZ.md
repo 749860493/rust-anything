@@ -31,7 +31,7 @@ Pulsuz, açıq mənbəli CLI. Orijinalı qeydə alın, Rust-a qarşı təkrar i�
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-Kodunuz üçün Rust buna dəyərmi? Başlamazdan əvvəl real sürətlənmə aralığını və token xərcini öyrənin, üstəlik 52 miqrasiya skill-i. Ayda 9 dollardan.<br>
+Kodunuz üçün Rust buna dəyərmi? Başlamazdan əvvəl real sürətlənmə aralığını və token xərcini öyrənin, üstəlik 52 miqrasiya skill-i. Ayda 9 dollar, yaxud 90 gün üçün birdəfəlik 27 dollar.<br>
 <a href="https://rustanything.ai/pro">Pro-ya baxın</a> · <a href="https://rustanything.ai/pro#speed-budget">Pulsuz kalkulyator</a>
 </td>
 <td width="33%" valign="top">

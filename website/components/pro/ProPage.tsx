@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { securityChecks } from '../../lib/proSecurity'
 import { proSkills } from '../../lib/proSkills'
-import { LAUNCH, PORTAL_URL } from '../../lib/pro'
+import { LAUNCH, PORTAL_URL, PRO } from '../../lib/pro'
 import { fill, withLocale } from '../../lib/locales'
 import Footer from '../site/Footer'
 import Rich from '../Rich'
@@ -13,7 +13,7 @@ const h2 = 'max-w-md font-display text-3xl leading-tight font-semibold tracking-
 export const PAGE_TEXT = {
   title: 'Is Rust worth it for your code?',
   intro:
-    'Measure it for free. Pro adds a realistic speedup range and the token cost from recorded ports, before you start. From {launch} a month.',
+    'Measure it for free. Pro adds a realistic speedup range and the token cost before you start. {launch} a month, or {days90} once for 90 days.',
   sample: 'View sample',
   measure: 'Measure for free',
   card: {
@@ -112,7 +112,7 @@ export default function ProPage({
               <h1 className="font-display text-[clamp(1.875rem,3.4vw,3rem)] leading-[1.08] font-semibold tracking-tight text-balance">
                 {t.title}
               </h1>
-              <p className="mt-3 max-w-xl leading-relaxed text-muted">{fill(t.intro, { launch: `$${LAUNCH.monthly}` })}</p>
+              <p className="mt-3 max-w-xl leading-relaxed text-muted">{fill(t.intro, { launch: `$${LAUNCH.monthly}`, days90: `$${PRO.days90}` })}</p>
               <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-3 text-sm font-semibold">
                 <a href="#sample-answer" className="rounded-md bg-fg px-4 py-3 text-bg hover:underline">{t.sample}</a>
                 <a href={L('/docs/concepts/worth-it')} className={link}>{t.measure}</a>

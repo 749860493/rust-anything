@@ -31,7 +31,7 @@ La CLI gratuita y de código abierto. Graba el original, reprodúcelo contra Rus
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-¿Merece la pena Rust para tu código? Un rango realista de aceleración y el coste en tokens antes de empezar, además de 52 skills de migración. Desde 9 $ al mes.<br>
+¿Merece la pena Rust para tu código? Un rango realista de aceleración y el coste en tokens antes de empezar, además de 52 skills de migración. 9 $ al mes o un solo pago de 27 $ por 90 días.<br>
 <a href="https://rustanything.ai/pro">Ver Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">Calculadora gratis</a>
 </td>
 <td width="33%" valign="top">

@@ -31,7 +31,7 @@ Rust Anything रिकॉर्ड करता है कि कोई प्�
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-क्या आपके कोड के लिए Rust फ़ायदेमंद है? शुरू करने से पहले स्पीडअप की यथार्थवादी रेंज और token लागत जानें, साथ में 52 माइग्रेशन skill। $9 प्रति माह से।<br>
+क्या आपके कोड के लिए Rust फ़ायदेमंद है? शुरू करने से पहले स्पीडअप की यथार्थवादी रेंज और token लागत जानें, साथ में 52 माइग्रेशन skill। $9 प्रति माह, या 90 दिनों के लिए एक बार $27।<br>
 <a href="https://rustanything.ai/pro">Pro देखें</a> · <a href="https://rustanything.ai/pro#speed-budget">मुफ़्त कैलकुलेटर</a>
 </td>
 <td width="33%" valign="top">

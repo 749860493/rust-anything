@@ -31,7 +31,7 @@ Rust Anything 錄製一個程式的行為，把同樣的輸入在 Rust 上重播
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-你的程式碼值得改用 Rust 嗎？動手前先看實際的加速範圍和 token 成本，另附 52 個遷移 skill。每月 9 美元起。<br>
+你的程式碼值得改用 Rust 嗎？動手前先看實際的加速範圍和 token 成本，另附 52 個遷移 skill。每月 9 美元，或一次付 27 美元用 90 天。<br>
 <a href="https://rustanything.ai/pro">了解 Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">免費試算工具</a>
 </td>
 <td width="33%" valign="top">

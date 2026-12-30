@@ -31,7 +31,7 @@ Ang libre at open source na CLI. I-record ang original, i-replay laban sa Rust, 
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-Sulit ba ang Rust para sa code mo? Makatotohanang saklaw ng pagbilis at ang token cost bago ka magsimula, kasama ang 52 migration skill. Mula $9 kada buwan.<br>
+Sulit ba ang Rust para sa code mo? Makatotohanang saklaw ng pagbilis at ang token cost bago ka magsimula, kasama ang 52 migration skill. $9 kada buwan, o isang bayad na $27 para sa 90 araw.<br>
 <a href="https://rustanything.ai/pro">Tingnan ang Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">Libreng calculator</a>
 </td>
 <td width="33%" valign="top">

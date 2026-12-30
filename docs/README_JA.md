@@ -31,7 +31,7 @@ Rust Anything は、プログラムの動作を記録し、同じ入力を Rust 
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-あなたのコードを Rust に移行する価値はありますか？ 現実的な高速化の幅とトークンコストを、始める前に確認できます。さらに 52 の移行スキル。月額 9 ドルから。<br>
+あなたのコードを Rust に移行する価値はありますか？ 現実的な高速化の幅とトークンコストを、始める前に確認できます。さらに 52 の移行スキル。月額 9 ドル、または 1 回払いの 27 ドルで 90 日間。<br>
 <a href="https://rustanything.ai/pro">Pro を見る</a> · <a href="https://rustanything.ai/pro#speed-budget">無料の計算ツール</a>
 </td>
 <td width="33%" valign="top">

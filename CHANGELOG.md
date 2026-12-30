@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `gate --sandbox` replays recorded behavior with the same network and file write limits as `record --sandbox` on supported host drivers, also as `sandbox` in the MCP tool `gate` (#2930). Builds, batch checks and held-out inputs stay outside the sandbox. The first line of the verdict says so, and the result is not the default replay receipt.
+- `app record` now recognizes the checkout in local file URLs such as those in Node stack traces. After a move, `app replay` also distinguishes parallel workspaces such as `app@2` from the checkout `app`.
 
 - `app front-door` never starts the original server on the port the front door serves on. When the system happened to pick that number, requests went straight to the original.
 
@@ -43,6 +44,8 @@
 - Go: `bridge` keeps fixed arrays with byte slices in map values, such as `[2]map[string][]byte`, in Go. The bridge expected lists of numbers where Go sent base64 strings.
 
 - `js-compat` now expands `$&` to the match passed to `jsre::get_substitution`. It used to copy text from the input even when a custom `exec` returned a different match.
+
+- TypeScript and JavaScript `shadow` now keeps Node.js Buffers in the argument copies it sends to a port. Turning a Buffer into a plain Uint8Array could report a mismatch even when both implementations made the same changes.
 
 - TypeScript and JavaScript ports that change an argument in place now update nested regular expressions in the caller's objects, arrays and map values. The wrapper used to keep the old pattern even when the source or flags changed.
 

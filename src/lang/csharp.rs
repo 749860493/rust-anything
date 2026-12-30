@@ -733,8 +733,7 @@ pub fn scan(source: &str) -> FileFacts {
             {
                 let pattern = node
                     .child_by_field_name("arguments")
-                    .and_then(|a| named_children(a).into_iter().next())
-                    .and_then(|a| named_children(a).into_iter().next());
+                    .and_then(|a| regex_pattern_arg(a, 0, source));
                 if let Some(risk) = pattern_risk(pattern, source) {
                     add(&mut facts, risk, node);
                 }
@@ -753,8 +752,7 @@ pub fn scan(source: &str) -> FileFacts {
             if regex_call(node, source) {
                 let pattern = node
                     .child_by_field_name("arguments")
-                    .and_then(|a| named_children(a).into_iter().nth(1))
-                    .and_then(|a| named_children(a).into_iter().next());
+                    .and_then(|a| regex_pattern_arg(a, 1, source));
                 if let Some(risk) = pattern_risk(pattern, source) {
                     add(&mut facts, risk, node);
                 }
@@ -780,6 +778,29 @@ pub fn scan(source: &str) -> FileFacts {
         _ => {}
     });
     facts
+}
+
+fn regex_pattern_arg<'t>(
+    args_node: Node<'t>,
+    positional_index: usize,
+    source: &str,
+) -> Option<Node<'t>> {
+    let args: Vec<_> = named_children(args_node)
+        .into_iter()
+        .filter(|c| c.kind() == "argument")
+        .collect();
+    let arg = args
+        .iter()
+        .copied()
+        .find(|a| {
+            a.child_by_field_name("name")
+                .is_some_and(|n| text(n, source) == "pattern")
+        })
+        .or_else(|| args.get(positional_index).copied())?;
+    let name_node = arg.child_by_field_name("name");
+    named_children(arg)
+        .into_iter()
+        .find(|c| Some(*c) != name_node && !syntax::is_comment(*c))
 }
 
 fn is_dynamic_type(node: Node<'_>) -> bool {
@@ -5257,5 +5278,27 @@ class C { bool F(string s) => Regex.IsMatch(s, @"(?<=\"")x"""); }"#;
         let mut shapes = HashMap::new();
         collect_shapes(tree.root_node(), src, &mut shapes);
         assert_eq!(shapes.get("Row"), Some(&None));
+    }
+
+    #[test]
+    fn regex_risk_scan_resolves_named_pattern_args_and_skips_comments() {
+        for src in [
+            r#"class T { Regex F() => new Regex(pattern: @"^\d+$"); }"#,
+            r#"class T { bool F(string s) => Regex.IsMatch(input: s, pattern: @"^\d+$"); }"#,
+            r#"class T { Regex F() => new Regex(/* digits */ @"^\d+$"); }"#,
+            r#"class T { bool F(string s) => Regex.IsMatch(s, /* digits */ @"^\d+$"); }"#,
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(!facts.risks.contains_key(&Risk::DynamicRegex), "{src}");
+            assert!(!facts.risks.contains_key(&Risk::RegexSyntax), "{src}");
+        }
+
+        let reordered =
+            r#"class T { bool F(string s) => Regex.IsMatch(pattern: @"(?<=a)b", input: s); }"#;
+        let facts = scan(reordered);
+        assert_eq!(facts.parse_errors, 0);
+        assert!(facts.risks.contains_key(&Risk::RegexSyntax));
+        assert!(!facts.risks.contains_key(&Risk::DynamicRegex));
     }
 }

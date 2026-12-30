@@ -31,7 +31,7 @@ Rust Anything бағдарламаның не істейтінін жазып а
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-Кодыңызды Rust-қа көшіруге тұра ма? Бастамас бұрын шынайы жылдамдау ауқымы мен token құнын біліңіз, оған қоса 52 көшіру skill-і. Айына 9 доллардан.<br>
+Кодыңызды Rust-қа көшіруге тұра ма? Бастамас бұрын шынайы жылдамдау ауқымы мен token құнын біліңіз, оған қоса 52 көшіру skill-і. Айына 9 доллар немесе 90 күнге бір рет 27 доллар.<br>
 <a href="https://rustanything.ai/pro">Pro-ны көру</a> · <a href="https://rustanything.ai/pro#speed-budget">Тегін калькулятор</a>
 </td>
 <td width="33%" valign="top">

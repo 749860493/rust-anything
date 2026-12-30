@@ -31,7 +31,7 @@ CLI gratis dan open source. Rekam versi asli, putar ulang terhadap Rust, periksa
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-Apakah Rust sepadan untuk kode Anda? Rentang percepatan yang realistis dan biaya token sebelum Anda mulai, plus 52 skill migrasi. Mulai $9 per bulan.<br>
+Apakah Rust sepadan untuk kode Anda? Rentang percepatan yang realistis dan biaya token sebelum Anda mulai, plus 52 skill migrasi. $9 per bulan, atau sekali bayar $27 untuk 90 hari.<br>
 <a href="https://rustanything.ai/pro">Lihat Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">Kalkulator gratis</a>
 </td>
 <td width="33%" valign="top">

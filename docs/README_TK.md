@@ -31,7 +31,7 @@ Mugt, açyk çeşmeli CLI. Asyl programmany ýazga alyň, ony Rust-a garşy gaý
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-Koduňyzy Rust-a geçirmäge degýärmi? Başlamazdan öň hakyky tizlenme aralygyny we token bahasyny biliň, üstesine 52 geçiş skill-i. Aýda 9 dollardan.<br>
+Koduňyzy Rust-a geçirmäge degýärmi? Başlamazdan öň hakyky tizlenme aralygyny we token bahasyny biliň, üstesine 52 geçiş skill-i. Aýda 9 dollar ýa-da 90 gün üçin bir gezek 27 dollar.<br>
 <a href="https://rustanything.ai/pro">Pro-ny görüň</a> · <a href="https://rustanything.ai/pro#speed-budget">Mugt kalkulýator</a>
 </td>
 <td width="33%" valign="top">

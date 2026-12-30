@@ -7,9 +7,10 @@ import { Lights, Tree } from '../xmas/Xmas'
 import PayWays, { PAY_TEXT } from './PayWays'
 
 const secondary = 'mt-auto rounded-md border border-line px-3 py-3 text-center text-sm font-semibold hover:bg-brand-soft'
-const plan = 'flex min-w-0 flex-col gap-4 bg-card p-5 pt-7! sm:p-6 md:row-span-5 md:grid md:grid-rows-subgrid md:p-4 xl:p-6'
+const plan = 'flex min-w-0 flex-col gap-4 bg-card p-5 pt-7! sm:p-6 md:row-span-6 md:grid md:grid-rows-subgrid md:p-4 xl:p-6'
 const amount = 'font-display text-4xl font-semibold tracking-tight tabular-nums text-fg lg:text-5xl'
 const per = 'ms-1 inline-block whitespace-nowrap md:max-lg:text-xs'
+const second = 'rounded-md border border-line px-3 py-3 text-center text-sm font-semibold text-fg hover:bg-brand-soft md:row-start-4'
 const link = 'font-medium text-fg underline underline-offset-4 hover:text-rust'
 
 const PERIODS: Period[] = ['monthly', 'days90', 'yearly']
@@ -92,7 +93,7 @@ export type PricingText = typeof PRICING_TEXT
 
 function Benefits({ items }: { items: string[] }) {
   return (
-    <ul className="mb-1 space-y-2.5 border-t border-line pt-4 text-sm leading-relaxed">
+    <ul className="mb-1 space-y-2.5 md:row-start-5 border-t border-line pt-4 text-sm leading-relaxed">
       {items.map((item) => (
         <li key={item} className="flex items-start gap-2.5">
           <CheckIcon className="mt-1 size-4 shrink-0 text-good" />
@@ -185,12 +186,6 @@ export default function Pricing({
               <p className={`mt-1 ${SHOWN.monthly}`}>
                 {t.withCode} <strong className="text-fg">{LAUNCH.code}</strong>
               </p>
-              <p className={`mt-1 ${SHOWN.monthly}`}>
-                <a href={CHECKOUT_URL.days90} target="_blank" rel="noopener noreferrer" className={link}>
-                  {fill(t.orOnce, values)}
-                  <span className="sr-only"> {t.pro.newTab}</span>
-                </a>
-              </p>
               <p className={SHOWN.days90}>
                 <span className={amount}>${PRO.days90}</span>
                 <span className={per}>{t.per.days90}</span>
@@ -214,8 +209,12 @@ export default function Pricing({
                 <span className="sr-only"> {t.pro.newTab}</span>
               </a>
             ))}
+            <a href={CHECKOUT_URL.days90} target="_blank" rel="noopener noreferrer" className={`${second} ${SHOWN.monthly}`}>
+              {fill(t.orOnce, values)} <span aria-hidden="true">↗</span>
+              <span className="sr-only"> {t.pro.newTab}</span>
+            </a>
             <Benefits items={t.pro.benefits.map((item) => fill(item, values))} />
-            <div id="checkout-terms" className="text-sm leading-relaxed text-muted">
+            <div id="checkout-terms" className="md:row-start-6 text-sm leading-relaxed text-muted">
               {PERIODS.map((period) => (
                 <p key={period} className={SHOWN[period]}>{fill(t.pro.terms[period], values)}</p>
               ))}

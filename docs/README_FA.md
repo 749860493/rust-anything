@@ -33,7 +33,7 @@ CLI رایگان و متن‌باز. نسخهٔ اصلی را ضبط کنید، 
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-آیا Rust برای کد شما ارزشش را دارد؟ بازهٔ واقع‌بینانهٔ افزایش سرعت و هزینهٔ توکنی را پیش از شروع ببینید، به‌علاوهٔ 52 skill مهاجرت. از ماهی 9 دلار.<br>
+آیا Rust برای کد شما ارزشش را دارد؟ بازهٔ واقع‌بینانهٔ افزایش سرعت و هزینهٔ توکنی را پیش از شروع ببینید، به‌علاوهٔ 52 skill مهاجرت. ماهی 9 دلار، یا یک‌بار 27 دلار برای 90 روز.<br>
 <a href="https://rustanything.ai/pro">دیدن Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">ماشین‌حساب رایگان</a>
 </td>
 <td width="33%" valign="top">
