@@ -1356,7 +1356,24 @@ def _close():
 atexit.register(_close)
 
 
-_SELF = {_realpath(__file__)} | {_realpath(p) for p in _WANT}
+def _path_key(path):
+    # Resolve first so long paths still work.
+    return _without_prefix(_realpath(path))
+
+
+def _without_prefix(path):
+    # Windows realpath can keep an extended prefix, and relpath treats
+    # prefixed and ordinary spellings of a drive as different mounts.
+    if sys.platform == "win32" and isinstance(path, str) and path.startswith("\\\\?\\"):
+        if path[4:8].upper() == "UNC\\":
+            return "\\\\" + path[8:]
+        if path[5:7] == ":\\":
+            return path[4:]
+    return path
+
+
+_WANT = {_path_key(p): names for p, names in _WANT.items()}
+_SELF = {_path_key(__file__)} | set(_WANT)
 
 
 def _from():
@@ -1365,15 +1382,16 @@ def _from():
         current = os.environ.get("PYTEST_CURRENT_TEST")
         if current:
             frm["test"] = current.rsplit(" (", 1)[0]
-        cwd = os.getcwd()
+        cwd = _without_prefix(os.getcwd())
         fallback = None
         f = sys._getframe(1)
         while f is not None:
-            path = f.f_code.co_filename
+            filename = f.f_code.co_filename
+            path = _without_prefix(filename)
             if (
                 path.startswith("<")
                 or "site-packages" in path
-                or _realpath(path) in _SELF
+                or _path_key(filename) in _SELF
             ):
                 f = f.f_back
                 continue
@@ -1492,7 +1510,7 @@ class _Finder(importlib.abc.MetaPathFinder):
         spec = importlib.machinery.PathFinder.find_spec(fullname, path)
         if spec is None or spec.origin is None or spec.loader is None:
             return None
-        names = _WANT.get(_realpath(spec.origin))
+        names = _WANT.get(_path_key(spec.origin))
         if not names:
             return None
         spec.loader = _Loader(spec.loader, names)
@@ -1507,7 +1525,7 @@ if _OUT and _WANT:
     for _module in list(sys.modules.values()):
         try:
             _origin = object.__getattribute__(_module, "__dict__").get("__file__")
-            _names = _WANT.get(_realpath(_origin)) if isinstance(_origin, str) else None
+            _names = _WANT.get(_path_key(_origin)) if isinstance(_origin, str) else None
         except Exception:
             continue
         if _names:
@@ -1604,6 +1622,50 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[test]
+    fn python_hook_matches_an_import_from_a_canonical_directory() {
+        let Some(python) = find_python() else {
+            return;
+        };
+        let dir = crate::app::temp_dir("from-tests-import").unwrap();
+        std::fs::write(dir.join("hook.py"), python_hook()).unwrap();
+        let unit = dir.join("test_unit.py");
+        std::fs::write(
+            &unit,
+            "def bump(x):\n    return x + 1\n\ndef run():\n    return bump(41)\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("test_run.py"),
+            "import hook, sys\nsys.path.insert(0, sys.argv[1])\nimport test_unit\ntest_unit.run()\n",
+        )
+        .unwrap();
+        // On Windows both the test script and the import directory have the
+        // extended prefix, while capture uses canonical() for the unit.
+        let unit = unit.canonical().unwrap();
+        let import_dir = dir.canonicalize().unwrap();
+        let want = serde_json::json!({ unit.to_string_lossy(): ["bump"] });
+        let capture = dir.join("capture.jsonl");
+        let output = Command::new(python)
+            .current_dir(&dir)
+            .arg(import_dir.join("test_run.py"))
+            .arg(import_dir)
+            .env("RUST_ANYTHING_CAPTURE", &capture)
+            .env("RUST_ANYTHING_CAPTURE_FUNCS", want.to_string())
+            .env_remove(MAX_BYTES_ENV)
+            .output()
+            .unwrap();
+        let calls = std::fs::read_to_string(capture).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(calls.lines().count(), 1, "{calls}");
+        let case: Value = serde_json::from_str(&calls).unwrap();
+        assert_eq!(case["fn"], "bump");
+        assert_eq!(case["args"], serde_json::json!([41]));
+        assert_eq!(case["from"]["file"], "test_run.py");
+        assert_eq!(case["from"]["line"], 4);
     }
 
     #[test]
