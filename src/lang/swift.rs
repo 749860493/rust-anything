@@ -755,18 +755,23 @@ pub fn scan(source: &str) -> FileFacts {
                 _ => {}
             }
         }
+        "function_declaration"
+        | "protocol_function_declaration"
+        | "init_declaration"
+        | "getter_specifier"
+        | "property_declaration"
+            if has_direct_async(node) =>
+        {
+            add(&mut facts, Risk::Async, node)
+        }
         _ => {}
     });
-    let async_fn = |n: Node| {
-        let mut cursor = n.walk();
-        n.children(&mut cursor).any(|c| c.kind() == "async")
-    };
-    for decl in named_children(root) {
-        if decl.kind() == "function_declaration" && async_fn(decl) {
-            add(&mut facts, Risk::Async, decl);
-        }
-    }
     facts
+}
+
+fn has_direct_async(node: Node) -> bool {
+    let mut cursor = node.walk();
+    node.children(&mut cursor).any(|c| c.kind() == "async")
 }
 
 /// Whether the file holds a regex literal, wherever it sits: a bare `/…/` or extended `#/…/#`.
@@ -2924,5 +2929,42 @@ public func iosOnly(_ x: Int) -> Int { x }
         }
         assert_eq!(find("deprecated").blocker, None);
         assert_eq!(find("iosOnly").blocker, None);
+    }
+
+    #[test]
+    fn async_risk_detects_nested_and_member_declarations() {
+        for src in [
+            "struct Client { func fetch() async -> Int { 1 } }\n",
+            "func outer() { func inner() async -> Int { 1 } }\n",
+            "protocol Service { func fetch() async -> Int }\n",
+            "struct Client { init() async {} }\n",
+            "struct Client { var value: Int { get async { 1 } } }\n",
+            "func load() async { async let x = fetch(); _ = await x }\n",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(
+                facts.risks.contains_key(&Risk::Async),
+                "expected Risk::Async for {src}"
+            );
+        }
+
+        // Verify `async let` triggers Risk::Async even without an outer async func.
+        let async_let = scan("func load() { async let x = fetch() }\n");
+        assert_eq!(async_let.parse_errors, 0);
+        assert!(async_let.risks.contains_key(&Risk::Async));
+
+        for src in [
+            "func async() -> Int { 1 }\n",
+            "let async = 1\n",
+            "// async\nlet x = 1\n",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(
+                !facts.risks.contains_key(&Risk::Async),
+                "unexpected Risk::Async for {src}"
+            );
+        }
     }
 }
