@@ -348,13 +348,14 @@ pub fn scan(source: &str) -> FileFacts {
             add(&mut facts, Risk::Reflection, node)
         }
         "call_expression" => {
-            if let Some(head) = named_children(node).into_iter().next() {
+            if let Some(head) = named_children(node).into_iter().find(|c| !c.is_extra()) {
                 let callee = match head.kind() {
                     "identifier" => Some(text(head, source).trim_matches('`')),
                     "navigation_expression" => named_children(head)
-                        .last()
+                        .into_iter()
+                        .rfind(|n| !n.is_extra())
                         .filter(|n| n.kind() == "identifier")
-                        .map(|n| text(*n, source).trim_matches('`')),
+                        .map(|n| text(n, source).trim_matches('`')),
                     _ => None,
                 };
                 match callee {
@@ -383,16 +384,7 @@ pub fn scan(source: &str) -> FileFacts {
                 // `hashSetOf<String>()`, `HashMap()`, `java.util.HashSet(xs)`: Kotlin has them
                 // without an import, so the call is what to look for. A callee with a call in it
                 // (`hashSetOf<Int>().toList`) is another call on the result, counted once already.
-                let name = if call.contains('(') {
-                    ""
-                } else {
-                    call.split('<').next().unwrap_or("")
-                };
-                let short = name
-                    .strip_prefix("java.util.")
-                    .or_else(|| name.strip_prefix("kotlin.collections."))
-                    .unwrap_or(name);
-                if HASH_BUILDERS.contains(&short) {
+                if hash_builder_callee(head, source) {
                     add(&mut facts, Risk::UnorderedIteration, node);
                 }
             }
@@ -400,6 +392,40 @@ pub fn scan(source: &str) -> FileFacts {
         _ => {}
     });
     facts
+}
+
+fn hash_builder_callee(head: Node<'_>, source: &str) -> bool {
+    let mut parts = Vec::new();
+    let mut current = head;
+    loop {
+        match current.kind() {
+            "identifier" => {
+                parts.push(text(current, source).trim_matches('`'));
+                break;
+            }
+            "navigation_expression" => {
+                let children: Vec<_> = current
+                    .children(&mut current.walk())
+                    .filter(|c| !c.is_extra())
+                    .collect();
+                let [left, op, right] = children.as_slice() else {
+                    return false;
+                };
+                if op.kind() != "." || right.kind() != "identifier" {
+                    return false;
+                }
+                parts.push(text(*right, source).trim_matches('`'));
+                current = *left;
+            }
+            _ => return false,
+        }
+    }
+    parts.reverse();
+    matches!(
+        parts.as_slice(),
+        ["java", "util", name] | ["kotlin", "collections", name] | [name]
+            if HASH_BUILDERS.contains(name)
+    )
 }
 
 fn kotlin_regex_pattern(call: Node<'_>, source: &str) -> Option<String> {
@@ -4809,5 +4835,55 @@ fun readEscaped(): Int = `var`
             assert_eq!(facts.parse_errors, 0, "{src}");
             assert!(!facts.risks.contains_key(&Risk::Reflection), "{src}");
         }
+    }
+
+    #[test]
+    fn hash_builder_callees_match_ast_with_backticks_and_comments() {
+        for src in [
+            "val s = `hashSetOf`<Int>()",
+            "val m = java.util.`HashMap`<String, Int>()",
+            "val m = java.util./* map */HashMap<String, Int>()",
+            "val s = kotlin.collections./* set */hashSetOf(1)",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert_eq!(
+                facts
+                    .risks
+                    .get(&Risk::UnorderedIteration)
+                    .map(Vec::len)
+                    .unwrap_or(0),
+                1,
+                "{src}: {:?}",
+                facts.risks
+            );
+        }
+
+        for src in [
+            "val m = other.HashMap()",
+            "val m = java?.util?.HashMap()",
+            "val m = java.util?.HashMap()",
+            "val s = kotlin?.collections?.hashSetOf(1)",
+        ] {
+            let other = scan(src);
+            assert_eq!(other.parse_errors, 0, "{src}");
+            assert!(
+                !other.risks.contains_key(&Risk::UnorderedIteration),
+                "{src}"
+            );
+        }
+
+        let chained = scan("val xs = hashSetOf<Int>().toList()");
+        assert_eq!(chained.parse_errors, 0);
+        assert_eq!(
+            chained
+                .risks
+                .get(&Risk::UnorderedIteration)
+                .map(Vec::len)
+                .unwrap_or(0),
+            1,
+            "{:?}",
+            chained.risks
+        );
     }
 }
