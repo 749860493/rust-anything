@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `app front-door` never starts the original server on the port the front door serves on. When the system happened to pick that number, requests went straight to the original.
+
 - `app record --normalize key-order` now marks changing JSON values in the same layout that `app replay` compares. A changing number could make the original app fail its own recording.
 
 - On Windows, `app record` recognizes repository and temporary case paths printed with forward slashes. Those paths could make the original app fail replay in a new process or after moving the repository. On all platforms, a sibling such as `app.backup` keeps its own name when the repository is `app`.

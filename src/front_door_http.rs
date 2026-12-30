@@ -394,11 +394,14 @@ impl Drop for Running {{
 static STOPPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// A port free on both loopback addresses.
+/// A port free on both loopback addresses, other than the one this front door serves on.
 fn free_port() -> u16 {{
     for _ in 0..16 {{
         let v4 = TcpListener::bind(\"127.0.0.1:0\").expect(\"a free port\");
         let port = v4.local_addr().expect(\"a free port\").port();
+        if std::env::var(\"PORT\").is_ok_and(|own| own == port.to_string()) {{
+            continue;
+        }}
         match TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, port))) {{
             Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => continue,
             _ => return port,
@@ -873,6 +876,15 @@ mod tests {
         let stopping = code.find("if STOPPING.load(").unwrap();
         let exited = code.find("if let Some(status) = running.exited()").unwrap();
         assert!(stopping < exited, "{code}");
+    }
+
+    #[test]
+    fn the_original_never_gets_the_port_the_front_door_serves_on() {
+        let run = ["python3".to_string(), "server.py".to_string()];
+        let code = original_rs(&run, true, 60, None);
+        let (_, free_port) = code.split_once("fn free_port()").unwrap();
+        let (pick, _) = free_port.split_once("return port").unwrap();
+        assert!(pick.contains("std::env::var(\"PORT\")"), "{pick}");
     }
 
     #[test]
