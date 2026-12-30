@@ -64,6 +64,8 @@
 
 - Python: `diff` and `shadow` could accept a changed string in a dict such as `{"$float": "1.0"}` when float tolerance was enabled. These strings now have to match exactly.
 
+- Python `shadow` now catches changes to exception arguments that leave the message unchanged, such as raising `ValueError("2")` in place of `ValueError(2)`. Regenerate the shadow module to pick up the check.
+
 - Python: `gate` recognizes values from local modules the unit imports, including through another module. It used to flag those values as recorded answers in Rust literals and included data files (#2934, reported by @jags111).
 
 - Go: `bridge` keeps fixed arrays with byte slices in map values, such as `[2]map[string][]byte`, in Go. The bridge expected lists of numbers where Go sent base64 strings.

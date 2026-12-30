@@ -1324,7 +1324,7 @@ fn py_helpers() -> String {
         .find("\ndef same_effects(")
         .expect("harness_py::DRIVER_PY must define same_effects after same");
     let driver_same = driver[start..start + end].trim_end();
-    format!("\n{driver_enc}{PY_HELPERS}\n\n{driver_error}\n{driver_same}\n")
+    format!("\n{driver_enc}\n{driver_error}{PY_HELPERS}\n\n{driver_same}\n")
 }
 
 /// Shadow uses the driver's encoders and comparison rules.
@@ -1335,15 +1335,24 @@ def canon(v, sort):
     return json.dumps(v, sort_keys=sort, ensure_ascii=False)
 
 
+# The project may export its own error_text after these helpers are defined.
+_driver_error_text = error_text
+
+
 def _shadow_error(e):
-    if isinstance(e, OSError):
+    try:
+        return _driver_error_text(e)
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException:
+        # Fall back to text if an argument cannot be encoded. Even a broken
+        # __str__ must not replace the exception the caller should receive.
         try:
-            return error_text(e)
+            return f"{type(e).__name__}: {e}"
         except (KeyboardInterrupt, SystemExit):
             raise
-        except BaseException:  # An unencodable path must not replace the caller's exception.
-            pass
-    return f"{type(e).__name__}: {e}"
+        except BaseException:
+            return f"{type(e).__name__}: <unprintable>"
 
 
 def _as_float(v):
@@ -2528,11 +2537,19 @@ assert.equal(s.shadowStats.calls, 3)"#,
             return;
         };
         let source = "def parse(s):\n    if s:\n        raise ValueError('unexpected ' + s)\n    return 0\n\n\n\
+                      def error_text(e):\n    return 'user function'\n\n\n\
+                      def code(s):\n    if s:\n        raise ValueError(2)\n    return 0\n\n\n\
+                      def detail(s):\n    if s:\n        raise ValueError(s, 1)\n    return 0\n\n\n\
+                      def matching(s):\n    if s:\n        raise ValueError(s, 1)\n    return 0\n\n\n\
                       def missing(s):\n    if s:\n        raise FileNotFoundError(2, 'missing', s)\n    return 0\n\n\n\
                       def check(s):\n    if s:\n        raise KeyError(s)\n    return 0\n\n\n\
                       def num(s):\n    return 0.1 + 0.2\n\n\n\
                       def pair(s):\n    return {'a': 1, 'b': 2}\n";
         let stand_in = "def parse(s):\n    raise ValueError('other words')\n\n\n\
+                        def error_text(e):\n    return 'user function'\n\n\n\
+                        def code(s):\n    raise ValueError('2')\n\n\n\
+                        def detail(s):\n    raise ValueError(s, True)\n\n\n\
+                        def matching(s):\n    raise ValueError(s, 1)\n\n\n\
                         def missing(s):\n    raise FileNotFoundError(2, 'missing', 'other')\n\n\n\
                         def check(s):\n    raise IndexError(s)\n\n\n\
                         def num(s):\n    return 0.3\n\n\n\
@@ -2544,9 +2561,10 @@ assert.equal(s.shadowStats.calls, 3)"#,
         let script = "import json, sys\n\
                       sys.path.insert(0, sys.argv[1])\n\
                       import orig_shadow as s\n\
+                      assert s.error_text('x') == 'user function'\n\
                       names = []\n\
                       s.on_mismatch(lambda m: names.append(m['fn']))\n\
-                      for f in ('parse', 'missing', 'check', 'num', 'pair'):\n    \
+                      for f in ('parse', 'code', 'detail', 'matching', 'missing', 'check', 'num', 'pair'):\n    \
                           try:\n        getattr(s, f)('x')\n    except Exception:\n        pass\n\
                       print(json.dumps(names))\n";
         let run = || {
@@ -2572,10 +2590,42 @@ assert.equal(s.shadowStats.calls, 3)"#,
         };
         assert_eq!(
             run(),
-            serde_json::json!(["missing", "check", "num", "pair"])
+            serde_json::json!(["code", "detail", "missing", "check", "num", "pair"])
         );
         save_settings(&crate_dir, Some(1e-9), true, true);
-        assert_eq!(run(), serde_json::json!(["parse", "missing", "check"]));
+        assert_eq!(
+            run(),
+            serde_json::json!(["parse", "code", "detail", "missing", "check"])
+        );
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn python_shadow_preserves_an_exception_it_cannot_describe() {
+        if python().is_none() {
+            return;
+        }
+        let source = "def fail(error):\n    if error:\n        raise error\n    return 0\n";
+        let result = python_shadow(
+            "unprintable-py",
+            source,
+            source,
+            r#"
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import orig_shadow as s
+
+class Broken(Exception):
+    def __str__(self):
+        raise RuntimeError("cannot format")
+
+error = Broken()
+try:
+    s.fail(error)
+except Exception as caught:
+    print(json.dumps(caught is error))
+"#,
+        );
+        assert_eq!(result, true);
     }
 }

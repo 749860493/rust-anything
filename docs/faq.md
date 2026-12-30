@@ -55,7 +55,11 @@ every value. Swift compares the message unless the type is a trap, and a recorde
 by a Rust panic as well as by a returned error. So a different message fails there with or without
 `--messages`.
 
-Python also checks separately recorded constructor arguments. For an `OSError`, this includes
+Python also checks separately recorded exception arguments. For example, `ValueError(2)`
+and `ValueError("2")` print the same text, but callers see different types in `e.args[0]`.
+Both `diff` and `shadow` report the difference even without `--messages`.
+
+For an `OSError`, the comparison includes
 `filename`, `filename2` and `winerror`, even without `--messages`. For example, a port that
 raises `FileNotFoundError(2, "missing", "other.txt")` for a missing `input.txt` fails replay
 even though both exceptions have the same `args`. The fields also count when `args` is empty.
