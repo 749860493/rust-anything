@@ -1305,8 +1305,14 @@ fn journal_inputs(
             continue;
         }
         let mut input = serde_json::json!({ "fn": name, "args": entry["args"] });
-        if let Some(kwargs) = non_empty_kwargs(&entry) {
-            input["kwargs"] = kwargs.clone();
+        match &entry["kwargs"] {
+            Value::Null => {}
+            Value::Object(kwargs) if kwargs.is_empty() => {}
+            Value::Object(_) => input["kwargs"] = entry["kwargs"].clone(),
+            _ => bail!(
+                "{}: \"kwargs\" must be an object of argument names to values",
+                at()
+            ),
         }
         input[crate::recording::FROM] = serde_json::json!({
             "source": "shadow",
@@ -2661,6 +2667,27 @@ mod tests {
         assert_eq!(
             bad.to_string(),
             "j.jsonl:2: \"args\" must be an array of arguments"
+        );
+    }
+
+    #[test]
+    fn a_journal_refuses_kwargs_that_are_not_an_object() {
+        let manifest: Manifest = serde_json::from_value(json!({
+            "schema": "x", "root": "/", "unit": "a.py", "language": "python", "kind": "pyo3",
+            "crate_name": "a-rs",
+            "exports": [{ "name": "f", "file": "a.py", "line": 1, "params": [], "returns": "str", "is_async": false }],
+        }))
+        .unwrap();
+        let error = journal_inputs(
+            Path::new("j.jsonl"),
+            r#"{"fn":"f","args":[],"kwargs":[["k",1]]}"#,
+            &manifest,
+            &mut HashSet::new(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "j.jsonl:1: \"kwargs\" must be an object of argument names to values"
         );
     }
 
