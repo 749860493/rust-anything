@@ -564,6 +564,77 @@ impl Normalizers {
         self.apply_tracked(text).0
     }
 
+    // A mask can turn a number into an unquoted [..]. On retry, keep the
+    // original values for the wildcards but sort keys as we did at record
+    // time. Validate both spellings so masking cannot hide duplicate keys.
+    fn retry_json(&self, raw: &str, sort: impl Fn(&str) -> Option<String>) -> Option<String> {
+        let original = sort(raw)?;
+        static STRING: std::sync::LazyLock<Regex> =
+            std::sync::LazyLock::new(|| Regex::new(r#""(?:[^"\\]|\\.)*""#).unwrap());
+        static ESCAPE: std::sync::LazyLock<Regex> =
+            std::sync::LazyLock::new(|| Regex::new(r"\\(?:u[0-9a-fA-F]{4}|.)").unwrap());
+        let mut keys: Vec<_> = STRING
+            .find_iter(raw)
+            .filter(|s| raw[s.end()..].trim_start().starts_with(':'))
+            .map(|s| (s.range(), s.range()))
+            .collect();
+        let mut text = raw.to_owned();
+        for pattern in &self.patterns {
+            // Later patterns must see every earlier replacement, including
+            // values. Track where the original keys land in that same text.
+            let mut matches = pattern.find_iter(&text).peekable();
+            let mut escapes = ESCAPE.find_iter(&text).peekable();
+            let mut splits_escape = |at| {
+                while escapes.next_if(|s| s.end() <= at).is_some() {}
+                escapes.peek().is_some_and(|s| s.start() < at)
+            };
+            let mut masked = String::with_capacity(text.len());
+            let mut pos = 0;
+            let mut through = |end: usize, in_key: bool| {
+                while let Some(m) = matches.next_if(|m| m.start() < end) {
+                    // A match crossing a key boundary cannot be assigned to that key.
+                    if m.end() > end {
+                        return None;
+                    }
+                    // Masking just the digits of \u0627 would break the key.
+                    // Keep other matches in that same key.
+                    if in_key && (splits_escape(m.start()) || splits_escape(m.end())) {
+                        continue;
+                    }
+                    masked.push_str(&text[pos..m.start()]);
+                    masked.push_str("[..]");
+                    pos = m.end();
+                }
+                masked.push_str(&text[pos..end]);
+                pos = end;
+                Some(masked.len())
+            };
+            for (_, key) in &mut keys {
+                *key = through(key.start, false)?..through(key.end, true)?;
+            }
+            through(text.len(), false)?;
+            text = masked;
+        }
+
+        // Copy only valid, changed keys back. Even a complete escape could
+        // be one half of a UTF-16 surrogate pair.
+        let mut retry = String::new();
+        let mut pos = 0;
+        for (key, masked) in keys {
+            let token = &text[masked];
+            if token != &raw[key.clone()] && serde_json::from_str::<String>(token).is_ok() {
+                retry.push_str(&raw[pos..key.start]);
+                retry.push_str(token);
+                pos = key.end;
+            }
+        }
+        if pos == 0 {
+            return Some(original);
+        }
+        retry.push_str(&raw[pos..]);
+        sort(&retry)
+    }
+
     /// `apply`, and whether a pattern replaced a match that holds a line break.
     fn apply_tracked(&self, text: &str) -> (String, bool) {
         let mut out = text.to_string();
@@ -4901,9 +4972,8 @@ pub(crate) fn compare_with(
             )));
         }
         if retry_raw && let Some(rows) = template.strip_prefix(JSON_LINES_TEMPLATE) {
-            // A mask can make a row invalid JSON. Only use the unmasked
-            // output for the match, never in the diagnostic.
-            let Some(output) = pretty_json_lines(raw) else {
+            // Keep the unmasked values out of the diagnostic.
+            let Some(output) = norm.retry_json(raw, pretty_json_lines) else {
                 return Some("expected one JSON object or array per line\n".to_owned());
             };
             return (!text_matches(rows, &output, tol))
@@ -4916,7 +4986,7 @@ pub(crate) fn compare_with(
         // breaks JSON parsing, but the saved wildcard can match the number
         // directly. Keep the unmasked text out of mismatch reports.
         if retry_raw
-            && let Some(sorted) = sorted_json(raw.trim(), true)
+            && let Some(sorted) = norm.retry_json(raw, |s| sorted_json(s.trim(), true))
             && text_matches(template, &(sorted + "\n"), tol)
         {
             return None;
@@ -7794,6 +7864,90 @@ mod tests {
             assert!(replay(&expanded).is_some());
             assert!(replay(&first.replace('\n', "\n{}\n")).is_some());
             assert!(replay(&format!("{first}\n")).is_some());
+        }
+    }
+
+    #[test]
+    fn key_order_retry_preserves_escapes_in_keys() {
+        let mut norm = norm_with_tolerance(None);
+        norm.key_order = true;
+        norm.patterns
+            .push(Regex::new("time[0-9]+|[0-9]{4,}").unwrap());
+        for suffix in ["", "\n{}\n"] {
+            let output = |row: &str| format!("{row}{suffix}").into_bytes();
+            let a = output(r#"{"ا":7,"n":1}"#);
+            let b = output(r#"{"ا":7,"n":2}"#);
+            let (recorded, _, _) = settle_text(&norm, &a, &b);
+            let replay = |row: &str| compare(&norm, &recorded, &output(row), false, false);
+            assert_eq!(replay(r#"{"ا":7,"n":1700000001}"#), None);
+            assert_eq!(replay(r#"{"\u0627":7,"n":1700000001}"#), None);
+            assert!(replay(r#"{"\u0627":8,"n":1700000001}"#).is_some());
+
+            let a = output(r#"{"time1ا":7,"id":8,"n":1}"#);
+            let b = output(r#"{"time1ا":7,"id":8,"n":2}"#);
+            let (recorded, _, _) = settle_text(&norm, &a, &b);
+            let actual = output(r#"{"time2\u0627":7,"id":8,"n":1700000001}"#);
+            assert_eq!(compare(&norm, &recorded, &actual, false, false), None);
+        }
+    }
+
+    #[test]
+    fn key_order_retry_keeps_the_order_of_patterns() {
+        let mut norm = norm_with_tolerance(None);
+        norm.key_order = true;
+        norm.patterns.push(Regex::new("trigger").unwrap());
+        norm.patterns
+            .push(Regex::new("trigger.*?time[0-9]+|time[0-9]+|[0-9]{10}").unwrap());
+        for suffix in ["", "\n{}\n"] {
+            let output = |row: &str| format!("{row}{suffix}").into_bytes();
+            let a = output(r#"{"x":"trigger","time1a":7,"time1b":8,"z":1}"#);
+            let b = output(r#"{"x":"trigger","time1a":7,"time1b":8,"z":2}"#);
+            let (recorded, _, _) = settle_text(&norm, &a, &b);
+            let replay = |row: &str| compare(&norm, &recorded, &output(row), false, false);
+            assert_eq!(
+                replay(r#"{"x":"trigger","time2a":7,"time2b":8,"z":1700000001}"#),
+                None
+            );
+            assert!(replay(r#"{"x":"trigger","time2a":8,"time2b":7,"z":1700000001}"#).is_some());
+        }
+    }
+
+    #[test]
+    fn key_order_keeps_masked_json_keys_on_a_numeric_retry() {
+        let mut norm = norm_with_tolerance(None);
+        norm.key_order = true;
+        norm.patterns
+            .push(Regex::new("^id|time[0-9]+|[0-9]{10}").unwrap());
+        for suffix in ["", "\n{}\n"] {
+            let output = |row: &str| format!("{row}{suffix}").into_bytes();
+            let first = output(r#"{"time1":"v","id":7,"n":1}"#);
+            let second = output(r#"{"time1":"v","id":7,"n":2}"#);
+            let (recorded, _, _) = settle_text(&norm, &first, &second);
+            let replay = |row: &str| compare(&norm, &recorded, &output(row), false, false);
+            assert_eq!(replay(r#"{"time2":"v","id":7,"n":1700000001}"#), None);
+            let changed = replay(r#"{"time2":"v","id":8,"n":1700000001}"#).unwrap();
+            assert!(!changed.contains("1700000001"));
+            assert!(replay(r#"{"time2":"wrong","id":7,"n":1700000001}"#).is_some());
+            assert!(replay(r#"{"time2":"v","id":1700000001,"n":3}"#).is_some());
+        }
+    }
+
+    #[test]
+    fn key_order_rejects_keys_that_collide_during_a_json_retry() {
+        let mut norm = norm_with_tolerance(None);
+        norm.key_order = true;
+        norm.patterns
+            .push(Regex::new("time[0-9]+|[0-9]{10}").unwrap());
+        // The escaped spelling of time2 is distinct when the pattern runs.
+        for suffix in ["", "\n{}\n"] {
+            let output = |row: &str| format!("{row}{suffix}").into_bytes();
+            let first = output(r#"{"time1":1,"time\u0032":7,"z":1}"#);
+            let second = output(r#"{"time1":1,"time\u0032":7,"z":2}"#);
+            let (recorded, _, _) = settle_text(&norm, &first, &second);
+            let replay = |row: &str| compare(&norm, &recorded, &output(row), false, false);
+            assert_eq!(replay(r#"{"time1":1,"time\u0032":7,"z":1700000001}"#), None);
+            assert!(replay(r#"{"time1":1,"time2":7,"z":1700000001}"#).is_some());
+            assert!(replay(r#"{"time2":1,"time\u0032":7,"z":1700000001}"#).is_some());
         }
     }
 
