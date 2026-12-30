@@ -1365,15 +1365,24 @@ def _from():
             ):
                 f = f.f_back
                 continue
-            rel = os.path.relpath(path, cwd) if os.path.isabs(path) else path
+            try:
+                rel = os.path.relpath(path, cwd) if os.path.isabs(path) else path
+            except ValueError:
+                # Windows cannot make a relative path across drives. Keep
+                # looking for the test that called this helper.
+                rel = path
+            rel = rel.replace(os.sep, "/")
             base = os.path.basename(path)
-            if base.startswith("test") or base.endswith("_test.py") or "tests" in rel.split(os.sep)[:-1]:
-                frm["file"], frm["line"] = rel, f.f_lineno
+            # Use the full path to recognize a tests directory, but never
+            # write an absolute checkout path into the recording.
+            location = (base if os.path.isabs(rel) else rel, f.f_lineno)
+            if base.startswith("test") or base.endswith("_test.py") or "tests" in rel.split("/")[:-1]:
+                frm["file"], frm["line"] = location
                 if "test" not in frm and f.f_code.co_name.startswith("test"):
                     frm["test"] = getattr(f.f_code, "co_qualname", f.f_code.co_name)
                 return frm
             if fallback is None:
-                fallback = (rel, f.f_lineno)
+                fallback = location
             f = f.f_back
         if fallback is not None:
             frm["file"], frm["line"] = fallback
@@ -2029,6 +2038,40 @@ mod tests {
             "{\"fn\":\"add\",\"args\":[1,2],\"from\":{\"source\":\"tests\",\"file\":\"add.test.ts\",\"line\":2}}\n\
              {\"fn\":\"add\",\"args\":[3,4],\"from\":{\"source\":\"tests\",\"file\":\"add.test.ts\",\"line\":4}}\n"
         );
+    }
+
+    #[test]
+    fn python_hook_finds_a_test_through_a_helper_on_another_drive() {
+        let Some(py) = find_python() else {
+            return;
+        };
+        let dir = crate::app::temp_dir("from-tests-drives").unwrap();
+        std::fs::write(dir.join("hook.py"), python_hook()).unwrap();
+        // Exercise Windows path rules on any host without needing a second disk.
+        let script = r#"
+import hook, json, ntpath, types
+hook.os = types.SimpleNamespace(path=ntpath, sep=ntpath.sep, getcwd=lambda: "C:/project", environ={})
+exec(compile("def helper(): return hook._from()", "D:/lib/helper.py", "exec"))
+exec(compile("def test_sum():\n    return helper()", "C:/project/tests/calls.py", "exec"))
+exec(compile("def test_remote(): return hook._from()", "D:/tests/remote.py", "exec"))
+print(json.dumps([test_sum(), test_remote(), helper()]))
+"#;
+        let output = Command::new(py)
+            .current_dir(&dir)
+            .args(["-c", script])
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(output.status.success(), "{output:?}");
+        let calls: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(calls[0]["file"], "tests/calls.py");
+        assert_eq!(calls[0]["line"], 2);
+        assert_eq!(calls[0]["test"], "test_sum");
+        assert_eq!(calls[1]["file"], "remote.py");
+        assert_eq!(calls[1]["line"], 1);
+        assert_eq!(calls[1]["test"], "test_remote");
+        assert_eq!(calls[2]["file"], "helper.py");
+        assert_eq!(calls[2]["line"], 1);
     }
 
     #[test]

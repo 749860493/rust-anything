@@ -33,6 +33,8 @@
 
 - Go wrappers and shadows keep exported sentinel error aliases even when an alias refers to another alias declared later or in another file. Callers using the older name could fail to compile. The shadow also avoids name collisions between sentinels and its counters.
 
+- On Windows, Python `record --from-tests` keeps the test location when a helper runs from another drive. Recorded test paths now use forward slashes on Windows too.
+
 - Python: `bridge` preserves `/` in PyO3 signatures. The bindings used to accept positional-only arguments by keyword.
 
 - Go: `bridge` names the exported methods, declared on an exported type name, that stay in Go, and explains how to expose them through top-level functions.
