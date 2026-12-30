@@ -82,6 +82,8 @@
 
 - Python: `diff` and `shadow` could accept a changed string in a dict such as `{"$float": "1.0"}` when float tolerance was enabled. These strings now have to match exactly.
 
+- Python `shadow` now catches changes to exception arguments that leave the message unchanged, such as raising `ValueError("2")` in place of `ValueError(2)`. Regenerate the shadow module to pick up the check.
+
 - Python: `gate` recognizes values from local modules the unit imports, including through another module. It used to flag those values as recorded answers in Rust literals and included data files (#2934, reported by @jags111).
 
 - On Windows, Python `record --from-tests` could miss every call when the test runner imported a module through an extended path. Run `record` again to capture those calls.
