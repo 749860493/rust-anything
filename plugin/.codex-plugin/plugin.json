@@ -18,7 +18,7 @@
     "ffi"
   ],
   "skills": "./skills/",
-  "mcpServers": "./.mcp.json",
+  "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "rust-anything",
     "shortDescription": "Migrate your app to Rust one piece at a time, checked against the original.",

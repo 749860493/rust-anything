@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Codex: `setup` and the Codex plugin now give each tool call an hour. Codex stops a call after its own limit (60 seconds by its docs, 300 in version 0.180), which can cut off a first build or a big `gate`. A `tool_timeout_sec` of your own stays. Run `rust-anything setup` again to get it.
 - The skill says how to go on when nobody can answer, such as in a headless or background run: keep every check, take the recommended answers and write them to `rust/DECISIONS.md` as assumed. Agents used to skip `record` and `gate` there, because the skill waited for the user.
 - `obligations` now recognizes Python CLI scripts declared in nested `pyproject.toml` files, including Poetry scripts.
 - PHP: `disk_free_space()`, `disk_total_space()`, `getrusage()`, `localeconv()`, `nl_langinfo()`, `PHP_OS`, `PHP_OS_FAMILY` and `PHP_BINARY` count as reading the environment, like `php_uname()`, so `bridge` keeps a function that uses one in PHP. The recording held this machine's value, such as the path of its PHP binary.

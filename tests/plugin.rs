@@ -37,6 +37,24 @@ fn the_plugin_ships_the_same_skill_and_mcp_server() {
     assert_eq!(read("plugin/.mcp.json"), read(".mcp.json"));
 }
 
+#[test]
+fn the_codex_plugin_starts_the_same_server_with_an_hour_per_call() {
+    let manifest: serde_json::Value =
+        serde_json::from_str(&read("plugin/.codex-plugin/plugin.json")).unwrap();
+    let file = manifest["mcpServers"].as_str().unwrap();
+    let mut codex: serde_json::Value =
+        serde_json::from_str(&read(&format!("plugin/{file}"))).unwrap();
+    let claude: serde_json::Value = serde_json::from_str(&read("plugin/.mcp.json")).unwrap();
+    let server = codex["mcpServers"]["rust-anything"]
+        .as_object_mut()
+        .unwrap();
+    assert_eq!(
+        server.remove("tool_timeout_sec"),
+        Some(serde_json::json!(3600))
+    );
+    assert_eq!(codex, claude);
+}
+
 const DIRECTORY_TOOLS: &str = "Tools: the `rust-anything` CLI (`rust-anything --help` lists every command). `obligations waive`,
 `obligations attest` and rust/obligations-bindings.toml hold the user's decisions: do not run or
 write them yourself, see \"Rules\" in [whole-app.md](whole-app.md). If `rust-anything` is not

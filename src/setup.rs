@@ -759,6 +759,7 @@ fn codex_server(agent: Agent, path: &Path, run: &Launcher, opts: &Options) -> Re
         .is_some_and(|t| {
             t.get("command").and_then(|c| c.as_str()) == Some(run.command.as_str())
                 && t.get("url").is_none()
+                && t.contains_key("tool_timeout_sec")
                 && t.get("args").and_then(|a| a.as_array()).is_some_and(|a| {
                     a.iter().map(|v| v.as_str()).collect::<Vec<_>>()
                         == run
@@ -792,6 +793,9 @@ fn codex_server(agent: Agent, path: &Path, run: &Launcher, opts: &Options) -> Re
             args.push(a.as_str());
         }
         entry["args"] = toml_edit::value(args);
+        entry
+            .entry("tool_timeout_sec")
+            .or_insert(toml_edit::value(3600));
         entry.remove("url");
         servers.insert(NAME, toml_edit::Item::Table(entry));
         if had { "updated" } else { "added" }
@@ -1285,6 +1289,33 @@ mod tests {
             codex["mcp_servers"][NAME]["tool_timeout_sec"].as_integer(),
             Some(120)
         );
+        assert!(again.changes.iter().all(|c| c.action == "unchanged"));
+    }
+
+    #[test]
+    fn codex_gets_an_hour_for_each_tool_call() {
+        let home = temp_home("codex-tool-time");
+        let codex = home.join(".codex/config.toml");
+        let seconds = || {
+            let doc: toml_edit::DocumentMut =
+                std::fs::read_to_string(&codex).unwrap().parse().unwrap();
+            doc["mcp_servers"][NAME]["tool_timeout_sec"].as_integer()
+        };
+        let options = opts(&home, vec![Agent::Codex]);
+
+        setup(&options).unwrap();
+        assert_eq!(seconds(), Some(3600));
+
+        std::fs::write(
+            &codex,
+            "[mcp_servers.rust-anything]\ncommand = \"/opt/bin/rust-anything\"\nargs = [\"mcp\"]\n",
+        )
+        .unwrap();
+        let upgrade = setup(&options).unwrap();
+        assert_eq!(seconds(), Some(3600));
+        assert!(upgrade.changes.iter().any(|c| c.action == "updated"));
+        let again = setup(&options).unwrap();
+        std::fs::remove_dir_all(home).unwrap();
         assert!(again.changes.iter().all(|c| c.action == "unchanged"));
     }
 
