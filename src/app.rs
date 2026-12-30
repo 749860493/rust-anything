@@ -1418,6 +1418,23 @@ fn node_file_url(path: &str) -> String {
         .add(b'~');
     #[cfg(windows)]
     let path = &path.replace('\\', "/");
+    #[cfg(windows)]
+    let path = {
+        // canonical() keeps the verbatim prefix on network shares. Node
+        // puts the server in the URL authority, outside the escaped path.
+        let unc = path
+            .strip_prefix("//?/UNC/")
+            .or_else(|| path.strip_prefix("//").filter(|s| !s.starts_with("?/")));
+        if let Some((server, rest)) = unc.and_then(|s| s.split_once('/')) {
+            let host = if server.eq_ignore_ascii_case("localhost") {
+                String::new()
+            } else {
+                server.to_ascii_lowercase()
+            };
+            return format!("file://{host}/{}", utf8_percent_encode(rest, ESCAPE));
+        }
+        path.strip_prefix("//?/").unwrap_or(path)
+    };
     let prefix = if path.starts_with('/') {
         "file://"
     } else {
@@ -1457,7 +1474,7 @@ pub(crate) fn redact_repo(text: &str, forms: &[String]) -> String {
         }
         let mut out = String::with_capacity(text.len());
         let mut rest = text.as_str();
-        let file_url = form.starts_with("file:///");
+        let file_url = form.starts_with("file://");
         let replacement = if file_url { "file:///[REPO]" } else { "[REPO]" };
         while let Some(at) = rest.find(form.as_str()) {
             let before = rest[..at].chars().last().or_else(|| out.chars().last());
@@ -8791,6 +8808,30 @@ mod tests {
                 "file:///[REPO]/cli.mjs"
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn node_file_urls_use_the_unc_server_as_the_authority() {
+        let url = "file://server/shared%20folder/app%20%232";
+        for root in [
+            r"\\Server\shared folder\app #2",
+            r"\\?\UNC\Server\shared folder\app #2",
+            "//Server/shared folder/app #2",
+        ] {
+            let form = node_file_url(root);
+            assert_eq!(form, url);
+            let forms = [form];
+            assert_eq!(
+                redact_repo(&format!("at ({url}/cli.mjs:1:2)"), &forms),
+                "at (file:///[REPO]/cli.mjs:1:2)"
+            );
+            for other in [format!("{url}@2/cli.mjs"), format!("git+{url}/cli.mjs")] {
+                assert_eq!(redact_repo(&other, &forms), other);
+            }
+        }
+        assert_eq!(node_file_url(r"\\localhost\share\app"), "file:///share/app");
+        assert_eq!(node_file_url(r"\\?\C:\work\app"), "file:///C:/work/app");
     }
 
     #[test]
