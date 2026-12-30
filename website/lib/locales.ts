@@ -45,14 +45,16 @@ export function stripLocale(path: string): string {
 declare const __TRANSLATED_DOCS__: string[]
 const TRANSLATED = new Set<string>(typeof __TRANSLATED_DOCS__ === 'undefined' ? [] : __TRANSLATED_DOCS__)
 
-const PAGES: Record<string, string[]> = { zh: ['/pro', '/pro/setup'] }
+const PRO_ROUTES = ['/pro', '/pro/setup']
+export const PRO_LOCALES = ['zh', 'vi', 'id']
+export const PRO_PAGES = ['/pro', ...PRO_LOCALES.map((code) => `/${code}/pro`)]
 
 // Only the homepage, docs and these pages have translated routes.
 export function hasTranslation(path: string, locale: string): boolean {
   if (locale === DEFAULT_LOCALE) return true
   if (!CODES.has(locale)) return false
   const route = path.split(/[?#]/, 1)[0]
-  return route === '/' || !!PAGES[locale]?.includes(route) || (route.startsWith('/docs/') && TRANSLATED.has(`/${locale}${route}`))
+  return route === '/' || (PRO_ROUTES.includes(route) && PRO_LOCALES.includes(locale)) || (route.startsWith('/docs/') && TRANSLATED.has(`/${locale}${route}`))
 }
 
 export function withLocale(path: string, locale: string): string {

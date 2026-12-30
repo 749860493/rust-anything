@@ -57,17 +57,19 @@ export default function PayWays({ t = PAY_TEXT, locale = 'en' }: { t?: typeof PA
             ))}
           </ul>
         </div>
-        <div>
-          <p id="pay-wallets" className="mb-2.5 font-medium">{t.also}</p>
-          <ul aria-labelledby="pay-wallets" className="flex flex-wrap gap-2">
-            {WALLETS.map((id) => (
-              <li key={id} className={`${box} gap-2 border border-fg px-3 font-semibold`}>
-                <Mark id={id} />
-                {t.names[id]}
-              </li>
-            ))}
-          </ul>
-        </div>
+        {t.also && (
+          <div>
+            <p id="pay-wallets" className="mb-2.5 font-medium">{t.also}</p>
+            <ul aria-labelledby="pay-wallets" className="flex flex-wrap gap-2">
+              {WALLETS.map((id) => (
+                <li key={id} className={`${box} gap-2 border border-fg px-3 font-semibold`}>
+                  <Mark id={id} />
+                  {t.names[id]}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
       <p className="mt-4 max-w-3xl leading-relaxed text-muted">{t.note}</p>
       {t.how && (

@@ -21,13 +21,17 @@ interface Hit {
   score: number
 }
 
+const PRO_TEXTS: Record<string, () => Promise<typeof PRO_SEARCH>> = {
+  zh: () => import('../../lib/zh/proSearch').then((m) => m.PRO_SEARCH_ZH),
+  vi: () => import('../../lib/vi/proSearch').then((m) => m.PRO_SEARCH_VI),
+  id: () => import('../../lib/id/proSearch').then((m) => m.PRO_SEARCH_ID),
+}
+
 const indexPromises = new Map<string, Promise<Entry[]>>()
 function loadIndex(locale: string) {
   let p = indexPromises.get(locale)
   if (!p) {
-    const pro =
-      locale === 'zh' ? import('../../lib/zh/proSearch').then((m) => m.PRO_SEARCH_ZH) : Promise.resolve(PRO_SEARCH)
-    p = Promise.all([fetch(`/search-index.${locale}.json`), pro])
+    p = Promise.all([fetch(`/search-index.${locale}.json`), PRO_TEXTS[locale]?.() ?? PRO_SEARCH])
       .then(async ([r, t]) => {
         if (!r.ok) throw new Error('Search unavailable')
         const docs = await r.json()

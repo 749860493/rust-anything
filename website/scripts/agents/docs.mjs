@@ -1,5 +1,6 @@
 import { PLANS } from "../../lib/pro.ts";
 import { proDetails, proMarkdown } from "../../lib/proMarkdown.ts";
+import { PRO_PAGES } from "../../lib/locales.ts";
 import { OFFER_PAGES } from "../../lib/offers.ts";
 import { catalog } from "./commerce.mjs";
 import { readFileSync, writeFileSync, mkdirSync, readdirSync } from "node:fs";
@@ -51,8 +52,7 @@ for (const locale of locales) {
 for (const p of [
   "/about",
   "/contact",
-  "/pro",
-  "/zh/pro",
+  ...PRO_PAGES,
   "/brand",
   "/verify",
   "/privacy",

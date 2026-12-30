@@ -42,7 +42,27 @@
     "status": "Trạng thái",
     "sponsor": "Tài trợ",
     "footerBrand": "Thương hiệu",
-    "madeBy": "Tạo bởi"
+    "madeBy": "Tạo bởi",
+    "closeSearch": "Đóng tìm kiếm",
+    "searchLoading": "Đang tải tài liệu…",
+    "searchError": "Hiện không tìm kiếm được. Hãy mở tài liệu hoặc thử lại.",
+    "footerTagline": "Viết lại ứng dụng của bạn bằng Rust, mỗi bước đều được kiểm tra với bản gốc.",
+    "footerProduct": "Sản phẩm",
+    "footerProject": "Dự án",
+    "footerCommunity": "Cộng đồng",
+    "footerLanguages": "Ngôn ngữ",
+    "footerPorts": "Các bản chuyển thực tế",
+    "footerChangelog": "Nhật ký thay đổi",
+    "footerDecisions": "Quyết định thiết kế",
+    "footerLicense": "MIT",
+    "footerVerification": "Cách kiểm chứng",
+    "footerProSetup": "Thiết lập Pro",
+    "footerContact": "Liên hệ",
+    "footerPrivacy": "Quyền riêng tư và cookie",
+    "footerTerms": "Điều khoản",
+    "rustify": "Ứng dụng desktop Rustify",
+    "copyFailed": "Hãy chọn lệnh rồi sao chép thủ công.",
+    "footerEmail": "Gửi email cho chúng tôi"
   },
   "nav": {
     "groups": {
@@ -52,7 +72,11 @@
       "wholeApps": "Ứng dụng nguyên vẹn",
       "reference": "Tham chiếu",
       "realWorld": "Các bản chuyển thực tế",
-      "project": "Dự án"
+      "project": "Dự án",
+      "desktop": "Ứng dụng desktop",
+      "migrate": "Chuyển sang Rust",
+      "guides": "Hướng dẫn",
+      "compare": "So sánh công cụ"
     },
     "items": {
       "/docs/introduction/what-is-rust-anything": "rust-anything là gì",
@@ -91,6 +115,7 @@
       "/docs/reference/cli": "CLI",
       "/docs/reference/mcp-tools": "Công cụ MCP",
       "/docs/real-world/overview": "Tổng quan",
+      "/docs/real-world/by-others": "Bản chuyển của người khác",
       "/docs/real-world/json-server": "json-server",
       "/docs/real-world/fuse-js": "Fuse.js",
       "/docs/real-world/vercel-ms": "vercel/ms",
@@ -99,7 +124,37 @@
       "/docs/real-world/fixtures": "Fixture và chạy tĩnh",
       "/docs/project/status": "Trạng thái",
       "/docs/project/faq": "FAQ",
-      "/docs/project/contributing": "Đóng góp"
+      "/docs/project/contributing": "Đóng góp",
+      "/docs/guides/rustify": "Rustify cho Mac",
+      "/docs/migrate/rewrite-in-rust": "Viết lại bằng Rust",
+      "/docs/migrate/rewritten-in-rust": "Các chương trình đã viết lại bằng Rust",
+      "/docs/migrate/python-to-rust": "Từ Python",
+      "/docs/migrate/typescript-to-rust": "Từ TypeScript",
+      "/docs/migrate/go-to-rust": "Từ Go",
+      "/docs/migrate/java-to-rust": "Từ Java",
+      "/docs/migrate/what-breaks": "Những chỗ dễ hỏng",
+      "/docs/migrate/incremental-rewrite": "Viết lại từng phần",
+      "/docs/migrate/cli-parity": "Kiểm tra CLI khớp bản gốc",
+      "/docs/migrate/http-server-parity": "Kiểm tra HTTP khớp bản gốc",
+      "/docs/guides/neon-test-database": "Cơ sở dữ liệu kiểm thử Neon",
+      "/docs/migrate/cost-and-speedup": "Chi phí và mức tăng tốc",
+      "/docs/migrate/speedup-calculator": "Công cụ tính mức tăng tốc",
+      "/docs/concepts/worth-it": "Có đáng dùng Rust không?",
+      "/docs/concepts/go": "Chỉ phần chậm",
+      "/docs/concepts/switch": "Bật và tắt",
+      "/docs/languages/kotlin": "Kotlin",
+      "/docs/languages/powershell": "PowerShell",
+      "/docs/languages/swift": "Swift",
+      "/docs/guides/porting": "Hướng dẫn chuyển sang Rust",
+      "/docs/guides/rollout": "Triển khai từng bước",
+      "/docs/compare/overview": "Tôi cần công cụ nào?",
+      "/docs/compare/pyo3": "PyO3",
+      "/docs/compare/napi-rs": "napi-rs",
+      "/docs/compare/trycmd-snapbox": "trycmd và snapbox",
+      "/docs/compare/hurl": "Hurl",
+      "/docs/compare/goreplay": "GoReplay",
+      "/docs/real-world/prettier": "Prettier",
+      "/docs/project/batch-2026-12": "Rà soát bridge tháng 12 năm 2026"
     }
   },
   "hero": {
@@ -111,7 +166,24 @@
     "sourceLanguage": "Ngôn ngữ nguồn",
     "bridge": "Bridge",
     "verified": "Bản chuyển {lang} đã kiểm chứng, {what}: {count} trường hợp đã ghi đều khớp",
-    "wholeApp": "Ứng dụng {lang} đã được ghi và phát lại với bản gốc từ front door ngay hôm nay."
+    "wholeApp": "Ứng dụng {lang} đã được ghi và phát lại với bản gốc từ front door ngay hôm nay.",
+    "announce": "Xem ước tính mẫu về mức tăng tốc",
+    "offer": {
+      "title": "Pro 90 ngày {price}",
+      "text": "Trả một lần, không tự gia hạn"
+    },
+    "rustify": "Ứng dụng desktop cho Mac",
+    "rustifyText": "Chuyển một CLI hoặc HTTP server sang Rust.",
+    "replay": "Xem một lần phát lại HTTP thất bại và cách sửa",
+    "copyFailed": "Hãy chọn prompt này rồi sao chép thủ công.",
+    "discord": "Tham gia Discord",
+    "match": "khớp",
+    "fixture": "fixture",
+    "tested": "Bản chuyển {lang} được kiểm thử từ đầu đến cuối với bản ghi của bản gốc.",
+    "agentLabel": "Hoặc dán đoạn này vào coding agent của bạn",
+    "agentPrompt": "Cài Rust Anything bằng npm i -g rust-anything, rồi chạy rust-anything setup. Chạy rust-anything go -- <lệnh chạy chậm của ứng dụng này> và hoàn thiện bản chuyển cho đến khi rust-anything gate đạt.",
+    "copy": "Sao chép",
+    "copied": "Đã sao chép"
   },
   "home": {
     "stats": [
@@ -268,7 +340,12 @@
       "c": "extern \"C\". Mặt tiền glibc: 1,859/1,859",
       "go": "cgo và wire nhị phân. Go path: 2,642/2,642",
       "ruby": "magnus. shellwords: 1,617/1,617",
-      "java": "JNI và wire nhị phân. Mặt tiền JDK: 4,492/4,492"
+      "java": "JNI và wire nhị phân. Mặt tiền JDK: 4,492/4,492",
+      "php": "ext-ffi. PEAR XML_Util: 1,838/1,838",
+      "csharp": "P/Invoke. Google.Protobuf: 2,941/2,941",
+      "kotlin": "JNI qua bridge của Java. Đã kiểm thử trên một fixture Gradle",
+      "powershell": "P/Invoke, pwsh 7.4+. Đã kiểm thử trên một fixture .psm1",
+      "swift": "Bộ điều phối JSON qua C ABI. Đã kiểm thử trên một fixture SwiftPM"
     },
     "sponsorsTitle": "Nhà tài trợ",
     "sponsorsDesc": "Rust Anything miễn phí và mã nguồn mở. Nếu nó giúp ích cho công việc của bạn, hãy cân nhắc tài trợ. Sự ủng hộ của bạn giúp việc phát triển được tiếp tục.",
@@ -277,6 +354,159 @@
     "domainSponsor": "Nhà tài trợ tên miền",
     "peopleSponsors": "Nhà tài trợ cá nhân",
     "buyCoffee": "Mời tôi một ly cà phê",
-    "becomeSponsor": "Trở thành nhà tài trợ"
+    "becomeSponsor": "Trở thành nhà tài trợ",
+    "vsMore": "Bạn đang dùng [PyO3](/docs/compare/pyo3), [napi-rs](/docs/compare/napi-rs), [trycmd](/docs/compare/trycmd-snapbox), [Hurl](/docs/compare/hurl) hoặc [GoReplay](/docs/compare/goreplay)? Xem [các công cụ khác nhau ra sao](/docs/compare/overview), hoặc bắt đầu chuyển từ [Python](/docs/migrate/python-to-rust), [TypeScript](/docs/migrate/typescript-to-rust), [Go](/docs/migrate/go-to-rust) hoặc [Java](/docs/migrate/java-to-rust), [từng phần một](/docs/migrate/incremental-rewrite). Chưa chắc chắn? Hãy đọc [khi nào nên viết lại bằng Rust](/docs/migrate/rewrite-in-rust) và [một bản chuyển tốn bao nhiêu](/docs/migrate/cost-and-speedup), hoặc thử số liệu của bạn trong [công cụ tính mức tăng tốc](/docs/migrate/speedup-calculator). Các trang này đều bằng tiếng Anh.",
+    "portsMore": "Chỉ một hàm có làm ứng dụng của bạn nhanh gấp đôi được không? [Kiểm tra miễn phí mục tiêu của bạn](/pro#speed-budget) hoặc [profile dự án trên máy bạn (tiếng Anh)](/docs/concepts/worth-it).",
+    "prettierNote": "Thời gian đo trên mẫu 59 tệp. Trong 17,224 trường hợp CLI đã ghi, 7.9% dùng Prettier gốc.",
+    "ctaTitle1": "Thử ngay với",
+    "ctaTitle2": "đoạn mã chậm của bạn.",
+    "ctaSub": "Đo một hàm ngay trên máy bạn bằng CLI miễn phí, mã nguồn mở. Pro ước tính ứng dụng của bạn có thể nhanh hơn bao nhiêu và bản chuyển có thể tốn bao nhiêu token.",
+    "ctaDocs": "Đọc tài liệu (tiếng Anh)",
+    "ctaPro": "So sánh các gói Pro",
+    "plans": {
+      "title": "Bắt đầu miễn phí. Thêm Pro khi bạn cần.",
+      "text": "CLI mã nguồn mở được miễn phí theo giấy phép MIT. Pro cho bạn biết có đáng chuyển mã nguồn của mình sang Rust không: khoảng tăng tốc sát thực tế và chi phí token, cùng {skills} skill chuyển đổi. Giá là {launch} mỗi tháng với mã giảm giá {code}, trả một lần {days90} cho 90 ngày, hoặc {yearly} mỗi năm. Gói Nhóm là {seat} cho mỗi người dùng mỗi tháng, liên hệ để nhận báo giá.",
+      "link": "So sánh các gói →"
+    },
+    "vsTitle": "Qua hết bài kiểm thử vẫn chưa đủ sao?",
+    "vsDesc": "Bài kiểm thử đạt chỉ cho thấy bản chuyển làm đúng những gì bài kiểm thử có kiểm tra. Rust Anything kiểm tra những gì bản gốc thật sự làm: nó ghi lại mọi giá trị bản gốc trả về hoặc ném ra, với các lời gọi trong bài kiểm thử, với đầu vào được sinh ra và đầu vào thật, rồi phát lại từng trường hợp trên bản Rust.",
+    "vsHead": [
+      "Kiểm tra",
+      "Chuyển cho đến khi bài kiểm thử đạt",
+      "Rust Anything"
+    ],
+    "vsRows": [
+      [
+        "So sánh cái gì",
+        "Các assertion do ai đó viết",
+        "Mọi giá trị bản gốc trả về và loại của mọi lỗi nó ném ra, trên từng đầu vào đã ghi"
+      ],
+      [
+        "Đầu vào",
+        "Bộ kiểm thử",
+        "Các lời gọi trong bộ kiểm thử, trường hợp biên được sinh ra, các bẫy (UTF-16, -0, NaN, tràn số 32 bit) và đầu vào thật của bạn"
+      ],
+      [
+        "Đầu vào không ai viết ra",
+        "Không kiểm tra",
+        "Các bản chuyển được hỗ trợ có thể so sánh thêm với đầu vào mới"
+      ],
+      [
+        "Bản chuyển viết cứng đáp án mong đợi",
+        "Có thể lọt",
+        "`gate` tìm những chỗ chép lại giá trị đã ghi một cách đáng ngờ"
+      ],
+      [
+        "Bản chuyển gọi lại bản gốc",
+        "Có thể lọt",
+        "`gate` quét tìm lời gọi đến bản gốc và mã khởi chạy tiến trình"
+      ],
+      [
+        "Thế nào là xong",
+        "Bộ kiểm thử đạt hết",
+        "Mọi kiểm tra đã cấu hình trong `gate` đều đạt và bạn xem lại từng ngoại lệ"
+      ]
+    ],
+    "vsLink": "Mỗi bản chuyển trên trang này được kiểm tra ra sao (tiếng Anh)",
+    "slowLegend": "Các dòng màu cam là nơi Rust nhanh hơn không đáng kể hoặc còn chậm hơn. Chúng tôi cố ý đưa chúng vào đây.",
+    "tested": "Đã kiểm thử",
+    "sponsoredBy": "Được tài trợ bởi",
+    "prettierTitle": "Prettier chuyển sang Rust",
+    "prettierDesc": "Prettier và bản chuyển Rust định dạng cùng 59 tệp thật, mỗi tệp một tiến trình: Prettier mất 3.63 giây, bản Rust mất 0.20 giây, đầu ra giống nhau từng byte.",
+    "prettierAlt": "Prettier và bản chuyển Rust định dạng cùng 59 tệp; trên mẫu này bản Rust nhanh hơn khoảng 18 lần với đầu ra giống hệt.",
+    "sponsorWallAlt": "Những người tài trợ cho Rust Anything trên GitHub",
+    "contributorsTitle": "{n} người đã đóng góp",
+    "contributorsDesc": "Bản chuyển, bản sửa parser, bản dịch và báo lỗi từ chính những người dùng nó. Cách dễ nhất để bắt đầu là chọn một good first issue.",
+    "contributorsAll": "Xem cả {n} người đóng góp",
+    "bandText": "Miễn phí và mã nguồn mở, giấy phép MIT. Bạn dùng nó trong công việc?",
+    "bandLink": "Tài trợ dự án",
+    "racePort": "port",
+    "raceBinary": "một tệp nhị phân",
+    "raceMatch": "khớp",
+    "raceFiles": "tệp đã định dạng",
+    "raceSame": "Đầu ra giống nhau từng byte",
+    "raceFaster": "nhanh hơn trên bộ tệp này",
+    "raceHow": "Cách đo (tiếng Anh)",
+    "sponsorEmail": "Công ty bạn muốn tài trợ? Viết cho",
+    "howTabs": [
+      "Ghi",
+      "Chuyển",
+      "Kiểm tra",
+      "Lift"
+    ],
+    "howYourCode": "Mã nguồn của bạn",
+    "howYourCodeSub": "Node, Python, Go, Ruby, Java, C và nhiều ngôn ngữ khác",
+    "howPort": "Bản chuyển Rust",
+    "howPortSub": "Cùng API, kiểm tra từng trường hợp",
+    "howDocs": "Đọc thêm (tiếng Anh)",
+    "howBullets": [
+      [
+        "Chạy bản gốc với các trường hợp biên được sinh ra",
+        "Thêm các lời gọi từ lần chạy thật của bạn",
+        "Lưu mọi giá trị trả về, lỗi ném ra và tác dụng phụ"
+      ],
+      [
+        "Sinh ra crate và một lớp bao",
+        "Bên gọi vẫn dùng API gốc",
+        "Agent của bạn viết src/port.rs"
+      ],
+      [
+        "Phát lại mọi trường hợp đã ghi",
+        "Chỉ ra đúng chỗ đầu ra khác nhau",
+        "Gate chặn các câu trả lời chép lại"
+      ],
+      [
+        "Bật từng bản chuyển phía sau lớp bao",
+        "Một lệnh là quay về bản gốc với bản chuyển TS/JS, Python hoặc PowerShell",
+        "Cả ứng dụng trở thành một tệp nhị phân Rust"
+      ]
+    ],
+    "howExample": [
+      "{\"fn\":\"wordCount\",\"args\":[\"a\\u00a0b\"],\"ok\":1}",
+      "rust-anything bridge . src/words.ts",
+      "3,414 / 3,414 trường hợp giống hệt, gate đạt",
+      "JavaScript còn lại trong json-server: từ 99.8% xuống 22.6%, rồi 0%"
+    ],
+    "installSteps": [
+      {
+        "title": "Cài CLI",
+        "text": "Một tệp nhị phân từ cargo hoặc npm."
+      },
+      {
+        "title": "Đăng ký với agent của bạn",
+        "text": "`rust-anything setup` thêm MCP server và skill vào Claude Code, Codex, Cursor, Gemini CLI, OpenCode và AtomCode."
+      },
+      {
+        "title": "Nhờ agent chuyển phần chậm",
+        "text": "Nói \"chuyển vòng lặp chậm nhất sang Rust\". Agent sẽ profile, ghi, chuyển và dừng khi mọi trường hợp đều khớp."
+      }
+    ],
+    "commands": [
+      {
+        "cmd": "rust-anything go",
+        "tag": "Chuyển",
+        "text": "Profile một lần chạy thật rồi chuyển phần chậm từ đầu đến cuối"
+      },
+      {
+        "cmd": "rust-anything record",
+        "tag": "Ghi",
+        "text": "Lưu những gì bản gốc trả về, ném ra và thực hiện"
+      },
+      {
+        "cmd": "rust-anything diff",
+        "tag": "Kiểm tra",
+        "text": "Phát lại mọi trường hợp trên bản chuyển"
+      },
+      {
+        "cmd": "rust-anything gate",
+        "tag": "Chặn",
+        "text": "Đánh trượt bản chuyển khác bản gốc, chứa câu trả lời chép lại, dùng mã unsafe không giải thích hoặc làm mất bài kiểm thử"
+      },
+      {
+        "cmd": "rust-anything app lift",
+        "tag": "Phát hành",
+        "text": "Biến cả một server thành một tệp nhị phân Rust"
+      }
+    ]
   }
 }

@@ -8,7 +8,7 @@
 
 <p align="center"><b>Kiểm tra một bản port Rust so với chương trình mà nó thay thế.</b></p>
 
-<p align="center"><a href="https://rustanything.ai/vi"><b>rustanything.ai</b></a> · <a href="https://rustanything.ai/docs/introduction/quick-start"><b>Tài liệu</b></a> · <a href="https://rustanything.ai/blog"><b>Blog</b></a> · <a href="https://rustanything.ai/pro"><b>Pro</b></a> · <a href="https://discord.gg/FXhUEA8eBR"><b>Discord</b></a></p>
+<p align="center"><a href="https://rustanything.ai/vi"><b>rustanything.ai</b></a> · <a href="https://rustanything.ai/docs/introduction/quick-start"><b>Tài liệu</b></a> · <a href="https://rustanything.ai/blog"><b>Blog</b></a> · <a href="https://rustanything.ai/vi/pro"><b>Pro</b></a> · <a href="https://discord.gg/FXhUEA8eBR"><b>Discord</b></a></p>
 
 <p align="center">
 <a href="https://crates.io/crates/rust-anything"><img src="https://img.shields.io/crates/v/rust-anything?style=flat&colorA=111111&colorB=b34a1a&label=crates.io" alt="crates.io version"></a>
@@ -32,7 +32,7 @@ CLI miễn phí, mã nguồn mở. Ghi lại bản gốc, phát lại trên Rust
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Có đáng chuyển mã của bạn sang Rust không? Biết khoảng tăng tốc thực tế và chi phí token trước khi bắt đầu, cùng 52 skill chuyển đổi. $9 mỗi tháng, hoặc trả một lần $27 cho 90 ngày.<br>
-<a href="https://rustanything.ai/pro">Xem Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">Công cụ tính miễn phí</a>
+<a href="https://rustanything.ai/vi/pro">Xem Pro</a> · <a href="https://rustanything.ai/vi/pro#speed-budget">Công cụ tính miễn phí</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
@@ -81,7 +81,7 @@ at or above the 1.30x target. That is a ceiling: a real port lands below it.
 
 Khi ngay cả việc port toàn bộ code của chính dự án cũng không đạt được mục tiêu, nó sẽ nói **giữ bản gốc**. Chi phí token được tổng hợp từ 32 bản port do agent thực hiện mà chúng tôi đã ghi lại. [Cách tính câu trả lời](https://rustanything.ai/docs/concepts/worth-it)
 
-[Pro](https://rustanything.ai/pro#worth-it) biến cùng phép đo đó thành một khoảng tăng tốc thực tế, cùng chi phí token và tỷ lệ đạt của từng kế hoạch, dựa trên các bản port đã ghi lại. Chỉ ref, con số và tên package công khai được gửi đi; tên hàm và tên file vẫn ở trên máy của bạn. [Rustify](https://github.com/erkamyaman/rustify) làm được cả hai từ trang Assess.
+[Pro](https://rustanything.ai/vi/pro#worth-it) biến cùng phép đo đó thành một khoảng tăng tốc thực tế, cùng chi phí token và tỷ lệ đạt của từng kế hoạch, dựa trên các bản port đã ghi lại. Chỉ ref, con số và tên package công khai được gửi đi; tên hàm và tên file vẫn ở trên máy của bạn. [Rustify](https://github.com/erkamyaman/rustify) làm được cả hai từ trang Assess.
 
 Hướng dẫn (tiếng Anh): [Python](https://rustanything.ai/docs/migrate/python-to-rust) · [TypeScript](https://rustanything.ai/docs/migrate/typescript-to-rust) · [Go](https://rustanything.ai/docs/migrate/go-to-rust) · [Viết lại từng bước](https://rustanything.ai/docs/migrate/incremental-rewrite) · [Chi phí và mức tăng tốc](https://rustanything.ai/docs/migrate/cost-and-speedup) · [So với PyO3, napi-rs, Hurl và công cụ khác](https://rustanything.ai/docs/compare/overview)
 

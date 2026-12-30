@@ -1,6 +1,8 @@
 import { softwareOffers, PLANS } from '../lib/pro.ts'
 import { PRO_FAQ } from '../lib/proFaq.ts'
-import { questions as PRO_FAQ_ZH } from '../lib/zh/pro.ts'
+import { questions as zh } from '../lib/zh/pro.ts'
+import { questions as vi } from '../lib/vi/pro.ts'
+import { questions as id } from '../lib/id/pro.ts'
 import { CLICK_COUNTER } from '../lib/events.ts'
 import { defineMiddleware } from 'void'
 import monaSans from '@fontsource-variable/mona-sans/files/mona-sans-latin-wdth-normal.woff2?url'
@@ -35,6 +37,8 @@ const LOCALE_LINKS = (rest: string) =>
   `<link rel="alternate" hreflang="x-default" href="${SITE_ORIGIN}${withLocale(rest, 'en')}">`
 
 const ENGLISH_ONLY = new Set(['/about', '/contact', '/brand', '/pro', '/pro/setup', '/verify', '/privacy', '/terms', '/kvkk', ...OFFER_PAGES.map((page) => page.path), BLOG.path, ...posts.map((post) => post.path)])
+
+const PRO_QUESTIONS: Record<string, typeof PRO_FAQ> = { zh, vi, id }
 
 const AUTHOR = { '@type': 'Person', name: 'Erkam Yaman', url: `${SITE_ORIGIN}/about` }
 
@@ -137,7 +141,7 @@ function structuredData(path: string, title: string, description: string, html: 
           publisher: { '@id': ORG_ID },
           mainEntity: { '@id': `${PLANS.url}#plan-pro` },
         },
-        ...faqPage(url, (localeOf(path) === 'zh' ? PRO_FAQ_ZH : PRO_FAQ).map(({ q, a }) => ({ q, a: a.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/`/g, '') }))),
+        ...faqPage(url, (PRO_QUESTIONS[localeOf(path)] ?? PRO_FAQ).map(({ q, a }) => ({ q, a: a.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/`/g, '') }))),
         { '@type': 'SoftwareApplication', name: PLANS.free.name, url: PLANS.free.url,
           license: 'https://opensource.org/licenses/MIT',
           offers: { '@type': 'Offer', price: PLANS.free.price, priceCurrency: PLANS.currency } },
