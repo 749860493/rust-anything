@@ -3408,6 +3408,11 @@ fn only_functions(
         c.get("error").is_some() && c.get("error_type").is_none()
     });
     outcome.not_rerun = count(outcome.not_rerun, &crate::recording::c_not_rerun);
+    outcome.empty_writes = count(outcome.empty_writes, &|c| {
+        c.get("post").and_then(Value::as_bool) == Some(true)
+            && (c.get("stdout_empty").and_then(Value::as_bool) == Some(true)
+                || c.get("stdout").and_then(Value::as_str) == Some(""))
+    });
     if !others.is_empty() {
         let names: Vec<&str> = others.keys().map(String::as_str).collect();
         outcome.left_out.push(LeftOut {
@@ -10627,5 +10632,38 @@ mod stamp_tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(stamped.is_err(), "the stamp could not be written");
         assert_eq!(kept, old, "the previous recording is back");
+    }
+
+    #[test]
+    fn filtering_to_one_function_keeps_only_its_empty_writes() {
+        let text = "{\"fn\":\"alpha\",\"args\":[],\"ok\":1}\n\
+                    {\"fn\":\"beta\",\"args\":[],\"ok\":1,\"post\":true,\"stdout\":\"\",\"stdout_empty\":true}\n";
+        let outcome = super::DiffOutcome {
+            total: 2,
+            passed: 2,
+            empty_writes: 1,
+            ..Default::default()
+        };
+        let opts = super::DiffOptions {
+            crate_dir: std::path::Path::new("."),
+            module: None,
+            ignore_key_order: false,
+            node_args: &[],
+            float_tolerance: None,
+        };
+        let chosen = super::only_functions(outcome, text, &["alpha".to_string()]).unwrap();
+        assert_eq!(chosen.empty_writes, 0);
+        let chosen = super::settle_replay(&opts, chosen, &[], None).unwrap();
+        assert!(chosen.notes.iter().all(|n| !n.contains("sys.stdout.write")));
+        let outcome = super::DiffOutcome {
+            total: 2,
+            passed: 2,
+            empty_writes: 1,
+            ..Default::default()
+        };
+        let chosen = super::only_functions(outcome, text, &["beta".to_string()]).unwrap();
+        assert_eq!(chosen.empty_writes, 1);
+        let chosen = super::settle_replay(&opts, chosen, &[], None).unwrap();
+        assert!(chosen.notes.iter().any(|n| n.contains("1 case called")));
     }
 }
