@@ -193,7 +193,7 @@ fn is_go_command(dir: &Path) -> bool {
 
 /// What a script entry of pyproject.toml runs: a string, or the `reference` (`callable` in older
 /// Poetry) of a table.
-fn script_target(item: &toml_edit::Item) -> &str {
+pub(crate) fn script_target(item: &toml_edit::Item) -> &str {
     item.as_str()
         .or_else(|| {
             let table = item.as_table_like()?;
