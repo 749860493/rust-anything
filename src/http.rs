@@ -2776,13 +2776,10 @@ pub(crate) fn record(
     };
     // Different spellings can produce the same request. Keep all of them
     // before deduplication, since decoding cannot recover literal escapes.
-    let mut original_targets = BTreeMap::<String, Vec<_>>::new();
+    let mut original_targets = Vec::new();
     for (req, original) in examples {
         if original != req.path {
-            original_targets
-                .entry(req.path.clone())
-                .or_default()
-                .push(original.into_bytes());
+            original_targets.push(original.into_bytes());
         }
         if push(0, None, req.clone(), None) {
             bases.push(req);
@@ -2883,6 +2880,15 @@ pub(crate) fn record(
     let mut literal = Vec::new();
     let mut unrelated = Vec::new();
     let mut leaked = Vec::new();
+    // A trap can keep part of the encoded target even if the example itself
+    // never gets a response. Check its original spelling independently.
+    if !original_targets.is_empty() {
+        leaked.extend(
+            app::leaked_values(&original_targets, std::iter::empty())
+                .into_iter()
+                .map(|var| format!("curl example (${var})")),
+        );
+    }
     for (((name, req, flow), (a, _, fx_a, recorded_path)), (b, _, fx_b, _)) in
         planned.iter().zip(one).zip(two)
     {
@@ -2959,9 +2965,6 @@ pub(crate) fn record(
             req.path.clone().into_bytes(),
             req.body_bytes().ok().flatten().unwrap_or_default(),
         ];
-        if let Some(originals) = original_targets.remove(&req.path) {
-            texts.extend(originals);
-        }
         if flow.is_some() {
             texts.push(recorded_path.as_bytes().to_vec());
             texts.push(percent_decode(&recorded_path).into_bytes());

@@ -2775,6 +2775,33 @@ fn a_record_that_fails_on_a_later_case_keeps_the_last_recording_and_snapshot() {
 }
 
 #[test]
+fn a_failed_curl_example_still_protects_its_traps() {
+    let Some((repo, python)) = data_server_repo("curl-traps") else {
+        return;
+    };
+    // Drop the example request, but answer requests with other numeric IDs.
+    let server = HEADER_SERVER.replace(
+        "def do_GET(self):",
+        "def do_GET(self):\n        if self.path.endswith('/7'):\n            return",
+    );
+    std::fs::write(repo.join("server.py"), server).unwrap();
+    let secret = "fixture-café";
+    std::fs::write(
+        repo.join("README.md"),
+        format!("```sh\ncurl http://localhost:8080/{secret}/7\n```\n"),
+    )
+    .unwrap();
+    let out = ra(&repo, Some(secret), &["--http", "--", python, "server.py"]);
+    let written = repo.join("rust/app-cases/http").exists();
+    let _ = std::fs::remove_dir_all(&repo);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(stderr.contains("MY_RA_TEST_TOKEN"), "{stderr}");
+    assert!(!stderr.contains(secret), "{stderr}");
+    assert!(!written, "trap cases were written");
+}
+
+#[test]
 fn curl_target_encoding_keeps_the_recording_secret_check() {
     let Some((repo, python)) = data_server_repo("curl-target") else {
         return;
