@@ -109,7 +109,7 @@ fn framework_pattern(lang: Lang) -> Option<&'static str> {
             r"\b(?:Starlette|Litestar|Quart|Sanic|falcon\.(?:asgi\.)?App|falcon\.API)\(|\bBottle\(\)|\bNinjaAPI\(|\bweb\.Application\("
         }
         Lang::Ruby => {
-            r#"(?m)^require\s+["']sinatra["']|Grape::API|^\s*class\s+[\w:]+\s*<\s*Roda\s*(?:$|[;#])"#
+            r#"(?m)^require\s+["']sinatra["']|Grape::API|^\s*class\s+[\w:]+\s*<\s*Roda\s*(?:$|[;#])|Hanami::Application|^\s*class\s+[\w:]+\s*<\s*Hanami::App\s*(?:$|[;#])"#
         }
         Lang::Java | Lang::Kotlin => {
             r"\b(?:Javalin\.create\(|Micronaut\.run\(|Quarkus\.(?:run\(\s*(?:\*?\w+\s*)?\)|waitForExit\()|Jooby\.runApp\(|\bextends Jooby\b|spark\.Spark\b|\bSpark\.(?:get|post|put|delete|port)\(|RatpackServer\.(?:start|of)\(|WebServer\.builder\(|Vertx\.vertx\()"
@@ -2497,6 +2497,21 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
         ] {
             let dir = repo(&[("server.php", text)]);
             let report = crate::analyze::analyze_lang(&dir, Lang::Php).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{text}: {:?}", plan.entry_points);
+        }
+    }
+
+    #[test]
+    fn a_hanami_app_is_a_server() {
+        for (text, shape) in [
+            ("class App < Hanami::Application\nend\n", "server"),
+            ("class App < Hanami::App\nend\n", "server"),
+            ("class App\n  def hello\n  end\nend\n", "library"),
+        ] {
+            let dir = repo(&[("app.rb", text)]);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Ruby).unwrap();
             let plan = whole_app(&dir, &report);
             std::fs::remove_dir_all(&dir).unwrap();
             assert_eq!(plan.shape, shape, "{text}: {:?}", plan.entry_points);
