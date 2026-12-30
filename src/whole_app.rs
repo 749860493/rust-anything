@@ -103,7 +103,7 @@ fn framework_pattern(lang: Lang) -> Option<&'static str> {
             r"\bNestFactory\.create(?:Microservice)?(?:<[^(]*>)?\(|(?:=>?|\breturn|\bdefault)\s*(?:await\s+)?[Ff]astify(?:<[^(]*>)?\(|\bHapi\.server\("
         }
         Lang::Go => {
-            r"\b(?:gin\.(?:Default|New)|echo\.New|fiber\.New|iris\.(?:Default|New)|grpc\.NewServer|chi\.New(?:Router|Mux)|mux\.NewRouter|buffalo\.New)\("
+            r"\b(?:gin\.(?:Default|New)|echo\.New|fiber\.New|iris\.(?:Default|New)|grpc\.NewServer|chi\.New(?:Router|Mux)|mux\.NewRouter|rest\.MustNewServer|buffalo\.New)\("
         }
         Lang::Python => {
             r"\b(?:Starlette|Litestar|Quart|Sanic|falcon\.(?:asgi\.)?App)\(|\bBottle\(\)|tornado\.web\.Application\("
@@ -2189,6 +2189,21 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
             ("other.New(buffalo.Options{})", "cli"),
         ] {
             let main = format!("package main\n\nfunc main() {{\n\tapp := {call}\n\t_ = app\n}}\n");
+            let dir = repo(&[("main.go", &main)]);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Go).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{call}: {:?}", plan.entry_points);
+        }
+    }
+
+    #[test]
+    fn a_go_zero_rest_server_is_a_server() {
+        for (call, shape) in [
+            ("rest.MustNewServer(c.RestConf)", "server"),
+            ("rest.NewServer(c)", "cli"),
+        ] {
+            let main = format!("package main\n\nfunc main() {{\n\ts := {call}\n\ts.Start()\n}}\n");
             let dir = repo(&[("main.go", &main)]);
             let report = crate::analyze::analyze_lang(&dir, Lang::Go).unwrap();
             let plan = whole_app(&dir, &report);
