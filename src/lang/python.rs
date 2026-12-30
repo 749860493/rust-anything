@@ -814,7 +814,7 @@ fn decode_python_regex_literal(node: Node, source: &str) -> Option<String> {
             if prefix.contains(['r', 'R']) {
                 Some(raw.to_string())
             } else {
-                Some(unescape_python_string(raw, prefix.contains(['b', 'B'])))
+                unescape_python_string(raw, prefix.contains(['b', 'B']))
             }
         }
         _ => None,
@@ -822,7 +822,7 @@ fn decode_python_regex_literal(node: Node, source: &str) -> Option<String> {
 }
 
 /// Decode Python string escape sequences so regex scanners inspect the runtime pattern text.
-fn unescape_python_string(raw: &str, is_bytes: bool) -> String {
+fn unescape_python_string(raw: &str, is_bytes: bool) -> Option<String> {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     let take_hex =
@@ -865,7 +865,11 @@ fn unescape_python_string(raw: &str, is_bytes: bool) -> String {
                         break;
                     }
                 }
-                out.push(char::from((val & 0xff) as u8));
+                if is_bytes {
+                    out.push(char::from((val & 0xff) as u8));
+                } else if let Some(ch) = char::from_u32(val) {
+                    out.push(ch);
+                }
             }
             Some('x') => {
                 if let Some(val) = take_hex(&mut chars, 2) {
@@ -895,12 +899,10 @@ fn unescape_python_string(raw: &str, is_bytes: bool) -> String {
                 let mut copy = chars.clone();
                 copy.next();
                 if copy.any(|ch| ch == '}') {
-                    chars = copy;
-                    out.push(' ');
-                } else {
-                    out.push('\\');
-                    out.push('N');
+                    return None;
                 }
+                out.push('\\');
+                out.push('N');
             }
             Some(other) => {
                 out.push('\\');
@@ -909,7 +911,7 @@ fn unescape_python_string(raw: &str, is_bytes: bool) -> String {
             None => out.push('\\'),
         }
     }
-    out
+    Some(out)
 }
 
 /// The module of `import_module("a.b")`, or of `import_module(".b", __package__)`.
@@ -11910,7 +11912,7 @@ def nested_shadow() -> str:
             ("import re\nre.compile(b'a\\u0028?!b)')\n", None),
             (
                 "import re\nre.compile('\\N{SPACE}(?=a)')\n",
-                Some(Risk::RegexSyntax),
+                Some(Risk::DynamicRegex),
             ),
             (
                 "import re\nre.compile('\\\\bword\\\\b')\n",
@@ -11958,6 +11960,35 @@ def nested_shadow() -> str:
             let expected: Vec<Risk> = expected.into_iter().collect();
             assert_eq!(actual, expected, "unexpected regex risk for:\n{src}");
         }
+    }
+
+    #[test]
+    fn str_octal_escape_preserves_unicode_and_bytes_truncates() {
+        let regex_risks = |src: &str| -> Vec<Risk> {
+            let facts = scan(src);
+            [Risk::RegexSyntax, Risk::DynamicRegex]
+                .into_iter()
+                .filter(|r| facts.risks.contains_key(r))
+                .collect()
+        };
+        assert_eq!(
+            regex_risks("import re\nre.compile('\\533(?=a)]')\n"),
+            vec![Risk::RegexSyntax],
+        );
+        assert_eq!(
+            regex_risks("import re\nre.compile(b'\\533(?=a)]')\n"),
+            Vec::<Risk>::new(),
+        );
+    }
+
+    #[test]
+    fn named_unicode_escape_stays_dynamic_regex() {
+        let facts = scan("import re\nre.compile(pattern='\\N{LEFT PARENTHESIS}?=a)')\n");
+        let actual: Vec<Risk> = [Risk::RegexSyntax, Risk::DynamicRegex]
+            .into_iter()
+            .filter(|r| facts.risks.contains_key(r))
+            .collect();
+        assert_eq!(actual, vec![Risk::DynamicRegex]);
     }
 
     #[test]
