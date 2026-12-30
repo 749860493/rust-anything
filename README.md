@@ -32,7 +32,7 @@ The free, open source CLI. Record the original, replay it against Rust, gate the
 <td width="33%" valign="top">
 <img src="docs/assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-Is Rust worth it for your code? See a realistic speedup range and the token cost first, plus 52 migration skills. From $9 a month.<br>
+Is Rust worth it for your code? See a realistic speedup range and the token cost first, plus 52 migration skills. $9 a month, or $27 once for 90 days.<br>
 <a href="https://rustanything.ai/pro">See Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">Free calculator</a>
 </td>
 <td width="33%" valign="top">

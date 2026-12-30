@@ -31,7 +31,7 @@ Rust Anything bir programın ne yaptığını kaydeder, aynı girdileri Rust'a k
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-Kodunuzu Rust'a taşımaya değer mi? Başlamadan önce gerçekçi hızlanma aralığını ve token maliyetini görün, artı 52 geçiş skill'i. Ayda 9 dolardan başlıyor.<br>
+Kodunuzu Rust'a taşımaya değer mi? Başlamadan önce gerçekçi hızlanma aralığını ve token maliyetini görün, artı 52 geçiş skill'i. Ayda 9 dolar ya da 90 gün için tek seferlik 27 dolar.<br>
 <a href="https://rustanything.ai/pro">Pro'yu inceleyin</a> · <a href="https://rustanything.ai/pro#speed-budget">Ücretsiz hesaplayıcı</a>
 </td>
 <td width="33%" valign="top">

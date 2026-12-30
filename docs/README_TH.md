@@ -31,7 +31,7 @@ CLI ฟรีและโอเพนซอร์ส บันทึกต้น
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-คุ้มไหมที่จะย้ายโค้ดของคุณไป Rust? รู้ช่วงความเร็วที่เพิ่มขึ้นแบบสมจริงและค่า token ก่อนเริ่ม พร้อม 52 skill สำหรับการย้ายระบบ เริ่มต้นที่ $9 ต่อเดือน<br>
+คุ้มไหมที่จะย้ายโค้ดของคุณไป Rust? รู้ช่วงความเร็วที่เพิ่มขึ้นแบบสมจริงและค่า token ก่อนเริ่ม พร้อม 52 skill สำหรับการย้ายระบบ $9 ต่อเดือน หรือจ่ายครั้งเดียว $27 ใช้ได้ 90 วัน<br>
 <a href="https://rustanything.ai/pro">ดู Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">เครื่องมือคำนวณฟรี</a>
 </td>
 <td width="33%" valign="top">

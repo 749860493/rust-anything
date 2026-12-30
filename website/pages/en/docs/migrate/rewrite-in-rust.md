@@ -96,7 +96,7 @@ It depends on the size and on how well you can check the result. fish needed alm
 
 ### Can AI rewrite my code in Rust?
 
-Yes, but check the result. In our recorded runs, 21 of 32 agent ports matched the original and ran faster. Five matched but ran slower, and six never matched.
+Yes, but check the result. In our recorded runs, 21 of 32 agent ports matched the original and ran faster. Five matched but ran slower, and six did not pass within three tries. [What went wrong](/blog/is-a-rust-rewrite-worth-it)
 
 ### Do I have to rewrite everything?
 

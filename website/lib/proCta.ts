@@ -1,13 +1,22 @@
+import { LAUNCH, PRO } from './pro'
+
 export interface ProCta {
   text: string
   href: string
   label: string
 }
 
+const price = `$${PRO.days90} once for 90 days, or $${LAUNCH.monthly} a month.`
+
 const estimate: ProCta = {
-  text: 'The measurement on this page is free. Pro turns it into a realistic speedup range and a token budget, based on recorded ports.',
+  text: `The measurement on this page is free. Pro turns it into a realistic speedup range and a token budget, based on recorded ports. ${price}`,
   href: '/pro#sample-answer',
   label: 'See a sample answer',
+}
+const plans: ProCta = {
+  text: `Pro is $${PRO.days90} once for 90 days, with nothing to cancel, or $${LAUNCH.monthly} a month.`,
+  href: '/pro#pricing',
+  label: 'See the plans',
 }
 const crates: ProCta = {
   text: 'Everything on this page is free. Pro can look up the Rust crate for each package you import and tell you what behaves differently.',
@@ -18,6 +27,8 @@ const crates: ProCta = {
 const CTAS: Record<string, ProCta> = {
   '/docs/concepts/analyze': estimate,
   '/docs/concepts/go': estimate,
+  '/docs/concepts/worth-it': plans,
+  '/docs/migrate/cost-and-speedup': plans,
   '/docs/concepts/port': crates,
   '/docs/guides/porting': crates,
   '/docs/languages/python': crates,
@@ -40,8 +51,8 @@ const CTAS: Record<string, ProCta> = {
 }
 
 const post: ProCta = {
-  ...crates,
-  text: 'The tool in this post is free. Pro looks up the Rust crate for each package you import and tells you what behaves differently.',
+  ...estimate,
+  text: `The tool in this post is free. Pro tells you if Rust is worth it for your own code: a realistic speedup range and the token cost. ${price}`,
 }
 
 export const proCtaFor = (path: string): ProCta | undefined => CTAS[path] ?? (path.startsWith('/blog/') ? post : undefined)

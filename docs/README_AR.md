@@ -33,7 +33,7 @@
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-هل يستحق Rust العناء لكودك؟ اعرف نطاق التسريع الواقعي وتكلفته بالتوكنات قبل أن تبدأ، إضافة إلى 52 مهارة (skill) للترحيل. ابتداءً من 9 دولارات شهريًا.<br>
+هل يستحق Rust العناء لكودك؟ اعرف نطاق التسريع الواقعي وتكلفته بالتوكنات قبل أن تبدأ، إضافة إلى 52 مهارة (skill) للترحيل. 9 دولارات شهريًا، أو 27 دولارًا مرة واحدة لمدة 90 يومًا.<br>
 <a href="https://rustanything.ai/pro">اطّلع على Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">حاسبة مجانية</a>
 </td>
 <td width="33%" valign="top">

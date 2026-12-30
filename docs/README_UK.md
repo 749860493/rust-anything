@@ -31,7 +31,7 @@ Rust Anything записує, що робить програма, відтвор
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-Чи варто переносити ваш код на Rust? Реалістичний діапазон прискорення і вартість у токенах ще до початку, а також 52 навички (skills) для міграції. Від $9 на місяць.<br>
+Чи варто переносити ваш код на Rust? Реалістичний діапазон прискорення і вартість у токенах ще до початку, а також 52 навички (skills) для міграції. $9 на місяць або один раз $27 за 90 днів.<br>
 <a href="https://rustanything.ai/pro">Дивитися Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">Безкоштовний калькулятор</a>
 </td>
 <td width="33%" valign="top">

@@ -31,7 +31,7 @@ Bepul, ochiq manbali CLI. Asl dasturni yozib oling, uni Rust'ga qarshi qayta ish
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-Kodingizni Rust'ga ko'chirishga arziydimi? Boshlashdan oldin real tezlanish oralig'i va token narxini biling, ustiga 52 ta migratsiya skill'i. Oyiga 9 dollardan.<br>
+Kodingizni Rust'ga ko'chirishga arziydimi? Boshlashdan oldin real tezlanish oralig'i va token narxini biling, ustiga 52 ta migratsiya skill'i. Oyiga 9 dollar yoki 90 kunga bir marta 27 dollar.<br>
 <a href="https://rustanything.ai/pro">Pro'ni ko'ring</a> · <a href="https://rustanything.ai/pro#speed-budget">Bepul kalkulyator</a>
 </td>
 <td width="33%" valign="top">

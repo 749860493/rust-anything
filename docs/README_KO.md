@@ -31,7 +31,7 @@ Rust Anything은 프로그램이 하는 일을 기록하고, 같은 입력을 Ru
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-내 코드를 Rust로 옮길 가치가 있을까? 시작하기 전에 현실적인 속도 향상 범위와 토큰 비용을 확인하세요. 52개의 마이그레이션 스킬도 들어 있습니다. 월 9달러부터.<br>
+내 코드를 Rust로 옮길 가치가 있을까? 시작하기 전에 현실적인 속도 향상 범위와 토큰 비용을 확인하세요. 52개의 마이그레이션 스킬도 들어 있습니다. 월 9달러, 또는 90일에 27달러 한 번 결제.<br>
 <a href="https://rustanything.ai/pro">Pro 보기</a> · <a href="https://rustanything.ai/pro#speed-budget">무료 계산기</a>
 </td>
 <td width="33%" valign="top">

@@ -31,7 +31,7 @@ CLI miễn phí, mã nguồn mở. Ghi lại bản gốc, phát lại trên Rust
 <td width="33%" valign="top">
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
-Có đáng chuyển mã của bạn sang Rust không? Biết khoảng tăng tốc thực tế và chi phí token trước khi bắt đầu, cùng 52 skill chuyển đổi. Từ $9 mỗi tháng.<br>
+Có đáng chuyển mã của bạn sang Rust không? Biết khoảng tăng tốc thực tế và chi phí token trước khi bắt đầu, cùng 52 skill chuyển đổi. $9 mỗi tháng, hoặc trả một lần $27 cho 90 ngày.<br>
 <a href="https://rustanything.ai/pro">Xem Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">Công cụ tính miễn phí</a>
 </td>
 <td width="33%" valign="top">
