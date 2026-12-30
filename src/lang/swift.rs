@@ -234,15 +234,38 @@ pub fn package_dependencies(manifest: &str) -> Vec<String> {
 
 /// `NukeUI=Nuke` for every `.product(name: "NukeUI", package: "Nuke")` of a manifest.
 fn package_products(manifest: &str) -> Vec<String> {
-    static PRODUCT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r#"\.product\(\s*name:\s*"([^"\\]+)"\s*,\s*package:\s*"([^"\\]+)""#)
-            .unwrap()
+    let manifest = super::without_bom(manifest);
+    let tree = syntax::parse(&language(), manifest).expect("Swift grammar must load");
+    let mut out = Vec::new();
+    syntax::walk(tree.root_node(), |node| {
+        if node.kind() != "call_expression" {
+            return;
+        }
+        let Some(callee) = named_children(node)
+            .into_iter()
+            .find(|c| !matches!(c.kind(), "comment" | "multiline_comment"))
+        else {
+            return;
+        };
+        if !strip_comments(callee, manifest, callee.byte_range())
+            .trim_end()
+            .ends_with(".product")
+        {
+            return;
+        }
+        let call = strip_comments(node, manifest, callee.end_byte()..node.end_byte());
+        if let (Some(name), Some(package)) =
+            (quoted_arg(&call, "name"), quoted_arg(&call, "package"))
+            && !name.is_empty()
+            && !package.is_empty()
+        {
+            let mapping = format!("{name}={package}");
+            if !out.contains(&mapping) {
+                out.push(mapping);
+            }
+        }
     });
-
-    PRODUCT
-        .captures_iter(manifest)
-        .map(|found| format!("{}={}", &found[1], &found[2]))
-        .collect()
+    out
 }
 
 fn decode_swift_string(after: &str) -> Option<String> {
@@ -317,27 +340,41 @@ fn skip_swift_string(s: &str) -> Option<&str> {
     Some("")
 }
 
-fn package_name(call: &str) -> Option<String> {
-    let quoted = |key: &str| -> Option<String> {
-        let mut rest = call;
-        while let Some(ch) = rest.chars().next() {
-            if let Some(after_str) = skip_swift_string(rest) {
-                rest = after_str;
-                continue;
-            }
-            if rest.starts_with(key)
-                && !call[..call.len() - rest.len()]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
-                && let Some(after) = rest[key.len()..].trim_start().strip_prefix(':')
-            {
-                return decode_swift_string(after.trim_start());
-            }
-            rest = &rest[ch.len_utf8()..];
+fn quoted_arg(call: &str, key: &str) -> Option<String> {
+    let mut rest = call;
+    let mut depth = 0usize;
+    while let Some(ch) = rest.chars().next() {
+        if let Some(after_str) = skip_swift_string(rest) {
+            rest = after_str;
+            continue;
         }
-        None
-    };
+        if ch == '(' {
+            depth += 1;
+            rest = &rest[1..];
+            continue;
+        }
+        if ch == ')' {
+            depth = depth.saturating_sub(1);
+            rest = &rest[1..];
+            continue;
+        }
+        if depth == 1
+            && rest.starts_with(key)
+            && !call[..call.len() - rest.len()]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            && let Some(after) = rest[key.len()..].trim_start().strip_prefix(':')
+        {
+            return decode_swift_string(after.trim_start());
+        }
+        rest = &rest[ch.len_utf8()..];
+    }
+    None
+}
+
+fn package_name(call: &str) -> Option<String> {
+    let quoted = |key: &str| quoted_arg(call, key);
     quoted("name")
         .filter(|s| !s.trim().is_empty())
         .or_else(|| {
@@ -2966,5 +3003,38 @@ public func iosOnly(_ x: Int) -> Int { x }
                 "unexpected Risk::Async for {src}"
             );
         }
+    }
+
+    #[test]
+    fn package_products_use_ast_and_ignore_comments_strings_and_nested_args() {
+        let manifest = r###"
+// .product(name: "NukeUI", package: "Nuke")
+/* .product(name: "OldUI", package: "OldPkg") */
+let doc = #".product(name: "FakeUI", package: "FakePkg")"#
+let package = Package(
+    name: "App",
+    targets: [
+        .target(
+            name: "App",
+            dependencies: [
+                .product(name: /* UI */ "NukeUI", package: "Nuke"),
+                .product(name: #"RawUI"#, package: #"RawPkg"#),
+                .product(name: "Esc\u{55}I", package: "EscPkg"),
+                .product(condition: foo(name: "Wrong"), name: "RealUI", package: "RealPkg"),
+                .product(name: "NukeUI", package: "Nuke"),
+            ]
+        )
+    ]
+)
+"###;
+        assert_eq!(
+            package_products(manifest),
+            vec![
+                "NukeUI=Nuke",
+                "RawUI=RawPkg",
+                "EscUI=EscPkg",
+                "RealUI=RealPkg",
+            ]
+        );
     }
 }
