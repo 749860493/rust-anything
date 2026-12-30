@@ -23,6 +23,8 @@ const SOURCE: &str = r#"package pystr
 import "strings"
 
 type Label string
+type Words []string
+type Names = Words
 
 type Row struct {
 	Text string `json:"text"`
@@ -85,6 +87,10 @@ func EchoSlice(xs []string) []string {
 	out := make([]string, len(xs))
 	copy(out, xs)
 	return out
+}
+
+func EchoNames(xs Names) Names {
+	return xs
 }
 
 func SplitRaw(s string) (string, string) {
@@ -246,6 +252,10 @@ pub fn echo_slice(xs: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>, String> {
     Ok(xs)
 }
 
+pub fn echo_names(xs: Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>, String> {
+    Ok(xs)
+}
+
 fn to_json_bytes(b: &[u8]) -> Value {
     match std::str::from_utf8(b) {
         Ok(s) => Value::String(s.to_owned()),
@@ -357,6 +367,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -440,6 +451,11 @@ func TestInvalidUTF8AcrossBridgePaths(t *testing.T) {
 		if echoed[i] != wantEcho[i] {
 			t.Fatalf("EchoSlice[%d]: got %s, want %s", i, hex.EncodeToString([]byte(echoed[i])), hex.EncodeToString([]byte(wantEcho[i])))
 		}
+	}
+
+	// A named slice uses the JSON fallback even when []string uses the binary wire.
+	if got := EchoNames(wantEcho); !slices.Equal(got, wantEcho) {
+		t.Fatalf("EchoNames: got %q, want %q", got, wantEcho)
 	}
 
 	left, right := SplitRaw("a\xe1\x80b")

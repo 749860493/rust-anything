@@ -7,7 +7,6 @@
 //! the original names and signatures, so callers do not change.
 
 use crate::MIN_RUST;
-use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use crate::bridge::Manifest;
@@ -130,14 +129,7 @@ fn binder(index: usize) -> String {
     format!("ra{index}")
 }
 
-/// The arm of a function whose port changes arguments or prints: it answers
-/// `{"ret", "after": [changed arguments], "error", "stdout"}` as one value, so the wrapper can
-/// hand each part back to its caller.
-fn param_shapes(
-    m: &Manifest,
-    f: &PortFn,
-    defined_strings: &HashSet<String>,
-) -> (Vec<GoStringShape>, GoStringShape) {
+fn param_shapes(m: &Manifest, f: &PortFn) -> (Vec<GoStringShape>, GoStringShape) {
     if m.language != Lang::Go {
         return (Vec::new(), GoStringShape::None);
     }
@@ -147,20 +139,14 @@ fn param_shapes(
     let params = export
         .params
         .iter()
-        .map(|p| {
-            p.native_type
-                .as_deref()
-                .map_or(GoStringShape::None, |t| go_string_shape(t, defined_strings))
-        })
+        .map(|p| go_string_shape(&p.ts_type))
         .collect();
-    let (results, _) = crate::codegen_go::results(export);
-    let ret = match results.as_slice() {
-        [r] => go_string_shape(r, defined_strings),
-        _ => GoStringShape::None,
-    };
-    (params, ret)
+    (params, go_string_shape(&export.returns))
 }
 
+/// The arm of a function whose port changes arguments or prints: it answers
+/// `{"ret", "after": [changed arguments], "error", "stdout"}` as one value, so the wrapper can
+/// hand each part back to its caller.
 fn effects_arm_for(param_shapes: &[GoStringShape], ret_shape: GoStringShape, f: &PortFn) -> String {
     let visible = f.visible();
     // The sink of what the port prints is the one binder past the caller's arguments.
@@ -304,14 +290,9 @@ fn out_go_bytes(bytes: &[u8]) -> Value {
 "#;
 
 pub fn lib_rs(m: &Manifest, api: &PortApi) -> String {
-    let defined_strings = if m.language == Lang::Go {
-        crate::lang::go::defined_string_keys(&crate::codegen_go::unit_sources(m))
-    } else {
-        HashSet::new()
-    };
     let mut arms = String::new();
     for f in &api.functions {
-        let (p_shapes, ret_shape) = param_shapes(m, f, &defined_strings);
+        let (p_shapes, ret_shape) = param_shapes(m, f);
         if f.has_effects() {
             arms.push_str(&effects_arm_for(&p_shapes, ret_shape, f));
             continue;
