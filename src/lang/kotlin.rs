@@ -404,14 +404,14 @@ fn hash_builder_callee(head: Node<'_>, source: &str) -> bool {
                 break;
             }
             "navigation_expression" => {
-                let children: Vec<_> = named_children(current)
-                    .into_iter()
+                let children: Vec<_> = current
+                    .children(&mut current.walk())
                     .filter(|c| !c.is_extra())
                     .collect();
-                let [left, right] = children.as_slice() else {
+                let [left, op, right] = children.as_slice() else {
                     return false;
                 };
-                if right.kind() != "identifier" {
+                if op.kind() != "." || right.kind() != "identifier" {
                     return false;
                 }
                 parts.push(text(*right, source).trim_matches('`'));
@@ -4859,9 +4859,19 @@ fun readEscaped(): Int = `var`
             );
         }
 
-        let other = scan("val m = other.HashMap()");
-        assert_eq!(other.parse_errors, 0);
-        assert!(!other.risks.contains_key(&Risk::UnorderedIteration));
+        for src in [
+            "val m = other.HashMap()",
+            "val m = java?.util?.HashMap()",
+            "val m = java.util?.HashMap()",
+            "val s = kotlin?.collections?.hashSetOf(1)",
+        ] {
+            let other = scan(src);
+            assert_eq!(other.parse_errors, 0, "{src}");
+            assert!(
+                !other.risks.contains_key(&Risk::UnorderedIteration),
+                "{src}"
+            );
+        }
 
         let chained = scan("val xs = hashSetOf<Int>().toList()");
         assert_eq!(chained.parse_errors, 0);
