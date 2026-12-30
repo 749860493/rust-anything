@@ -4689,11 +4689,11 @@ pub(crate) fn compare(
 fn comparison_texts(
     norm: &Normalizers,
     text: &str,
-    actual: &str,
+    raw: &str,
     wild: bool,
     unordered: bool,
-) -> (String, String) {
-    let actual = norm.apply(actual);
+) -> (String, String, bool) {
+    let actual = norm.apply(raw);
     if norm.key_order
         && wild
         && !unordered
@@ -4701,25 +4701,34 @@ fn comparison_texts(
         && (text.starts_with("{\n") && text.ends_with("}\n")
             || text.starts_with("[\n") && text.ends_with("]\n"))
     {
-        let (template, output) = if let Some(sorted) = sorted_json(actual.trim(), true) {
+        let (template, output, retry_raw) = if let Some(sorted) = sorted_json(actual.trim(), true) {
             // Older templates with quoted wildcards may need sorting. An
             // unquoted wildcard in a pretty document needs its saved layout.
             (
                 sorted_json(text.trim(), true).map(|s| s + "\n"),
                 sorted + "\n",
+                false,
             )
         } else {
             // A pattern can mask a number before either run is sorted. In
             // that case replay sorts individual JSON lines on both sides.
-            (Some(sort_json_lines(text)), sort_json_lines(&actual))
+            (
+                Some(sort_json_lines(text)),
+                sort_json_lines(&actual),
+                actual != raw && !has_line_wildcard(text),
+            )
         };
         // Older recorders also allowed escaped literal markers.
         let expected = template
             .filter(|sorted| !reveals_wildcard(text, sorted))
             .unwrap_or_else(|| text.to_owned());
-        (expected, output)
+        (expected, output, retry_raw)
     } else {
-        (norm.canonical(&norm.apply(text)), norm.canonical(&actual))
+        (
+            norm.canonical(&norm.apply(text)),
+            norm.canonical(&actual),
+            false,
+        )
     }
 }
 
@@ -4733,9 +4742,11 @@ pub(crate) fn compare_with(
     unordered: bool,
     wild: bool,
 ) -> Option<String> {
-    if !binary && let (Ok(e), Ok(a)) = (std::str::from_utf8(expected), std::str::from_utf8(actual))
+    if !binary
+        && let (Ok(template), Ok(raw)) =
+            (std::str::from_utf8(expected), std::str::from_utf8(actual))
     {
-        let (e, a) = comparison_texts(norm, e, a, wild, unordered);
+        let (e, a, retry_raw) = comparison_texts(norm, template, raw, wild, unordered);
         let (e, a) = if wild {
             (e, a)
         } else {
@@ -4759,6 +4770,15 @@ pub(crate) fn compare_with(
             )));
         }
         if text_matches(&e, &a, tol) {
+            return None;
+        }
+        // A changing number may first match a pattern on replay. Masking it
+        // breaks JSON parsing, but the saved wildcard can match the number
+        // directly. Keep the unmasked text out of mismatch reports.
+        if retry_raw
+            && let Some(sorted) = sorted_json(raw.trim(), true)
+            && text_matches(template, &(sorted + "\n"), tol)
+        {
             return None;
         }
         let diff = shown(render_diff(&e, &a, tol));
@@ -4859,7 +4879,7 @@ fn locate_in_text(
             ..At::new("binary")
         };
     };
-    let (e, a) = comparison_texts(norm, e, a, wild, unordered);
+    let (e, a, _) = comparison_texts(norm, e, a, wild, unordered);
     if !unordered && same_json(&e, &a) {
         return At {
             expected_len: Some(e.chars().count()),
@@ -7633,6 +7653,21 @@ mod tests {
             assert_eq!(replay(br#"{"id":1,"nonce":"cc"}"#), None, "{pattern}");
             assert!(replay(br#"{"id":2,"nonce":"cc"}"#).is_some(), "{pattern}");
         }
+    }
+
+    #[test]
+    fn key_order_handles_numbers_that_first_match_a_pattern_on_replay() {
+        let mut norm = norm_with_tolerance(None);
+        norm.key_order = true;
+        norm.patterns.push(Regex::new("[0-9]{10}").unwrap());
+        let (recorded, _, _) = settle_text(&norm, br#"{"id":7,"n":1}"#, br#"{"id":7,"n":2}"#);
+        let replay = |s: &[u8]| compare(&norm, &recorded, s, false, false);
+        assert_eq!(replay(br#"{"id":7,"n":3}"#), None);
+        assert_eq!(replay(br#"{"n":1700000001,"id":7}"#), None);
+        let diff = replay(br#"{"n":1700000001,"id":8}"#).unwrap();
+        assert!(!diff.contains("1700000001"), "{diff}");
+        assert!(replay(br#"{"n":1700000001,"id":7,"extra":0}"#).is_some());
+        assert!(replay(br#"{"n":1700000001,"n":3,"id":7}"#).is_some());
     }
 
     #[test]
