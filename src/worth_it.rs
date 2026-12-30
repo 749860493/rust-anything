@@ -485,6 +485,19 @@ fn capitalized(word: &str) -> String {
 fn in_command(root: &Path, command: &[String], file: &str) -> bool {
     let file = file.replace('\\', "/");
     let file = file.trim_start_matches("./");
+    let same_file = |arg: &str| -> bool {
+        if file == arg {
+            return true;
+        }
+        // A symlinked script is profiled under its target's path.
+        match (
+            std::fs::canonicalize(root.join(arg)),
+            std::fs::canonicalize(root.join(file)),
+        ) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
+    };
     command.iter().any(|arg| {
         let inside = Path::new(arg).is_absolute().then(|| {
             let real = Path::new(arg).canonical().ok()?;
@@ -496,7 +509,7 @@ fn in_command(root: &Path, command: &[String], file: &str) -> bool {
             .unwrap_or_else(|| arg.clone())
             .replace('\\', "/");
         let arg = arg.trim_start_matches("./");
-        !arg.is_empty() && (file == arg || file.ends_with(&format!("/{arg}")))
+        !arg.is_empty() && same_file(arg)
     })
 }
 
@@ -848,5 +861,42 @@ mod tests {
         assert!(in_command(root, &run("./bench.py"), "./bench.py"));
         assert!(in_command(root, &run("bench.py"), "./bench.py"));
         assert!(!in_command(root, &run("bench.py"), "./lib.py"));
+    }
+
+    #[test]
+    fn another_file_that_ends_with_the_workload_scripts_path_is_not_the_script() {
+        let root = Path::new(".");
+        let run = |file: &str| ["python3".to_string(), file.to_string()];
+        // The workload is `bench.py`; a different file `tools/bench.py` is still project code.
+        assert!(!in_command(root, &run("bench.py"), "tools/bench.py"));
+        let mut r = report(
+            900.0,
+            80.0,
+            vec![
+                hot("parse", "bench.py", 40.0, true),
+                hot("project", "tools/bench.py", 30.0, true),
+            ],
+        );
+        r.command = run("bench.py").to_vec();
+        let w = assess(r, 1.3);
+        let named: Vec<&str> = w.candidates.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(named, ["project"], "{:?}", w.candidates);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_script_reached_through_a_symlink_is_still_the_workload_script() {
+        let root = std::env::temp_dir().join(format!("ra-worth-symlink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("tools")).unwrap();
+        std::fs::write(root.join("tools/bench.mjs"), "// bench").unwrap();
+        std::os::unix::fs::symlink("tools/bench.mjs", root.join("bench.mjs")).unwrap();
+        let run = vec!["node".to_string(), "bench.mjs".to_string()];
+        let linked = in_command(&root, &run, "tools/bench.mjs");
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            linked,
+            "a symlinked workload script was treated as project code"
+        );
     }
 }
