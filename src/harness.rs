@@ -6823,14 +6823,25 @@ const withoutAccessors = (v, copies = new Map()) => {
   } else if (out instanceof Set) {
     for (const x of v) out.add(copy(x))
   } else {
-    // Arrays encode indices, even non-enumerable ones, and leave holes in place.
-    const keys = Array.isArray(v)
-      ? Object.getOwnPropertyNames(v).filter(k => /^(0|[1-9]\d*)$/.test(k) && +k < v.length)
-      : Object.keys(v)
-    for (const k of keys) {
-      const d = Object.getOwnPropertyDescriptor(v, k)
+    const put = (owner, k) => {
+      const d = Object.getOwnPropertyDescriptor(owner, k)
       const value = d && 'value' in d ? copy(d.value) : { $accessor: true }
       Object.defineProperty(out, k, { value, enumerable: true, configurable: true })
+    }
+    if (Array.isArray(v)) {
+      // Array methods see inherited indices. Walk nearest first, looking only at
+      // present properties so copying a sparse array need not visit every hole.
+      let missing = out.length
+      for (let owner = v; owner !== null && missing > 0; owner = Object.getPrototypeOf(owner)) {
+        for (const k of Object.getOwnPropertyNames(owner)) {
+          if (/^(0|[1-9]\d*)$/.test(k) && +k < out.length && !Object.hasOwn(out, k)) {
+            put(owner, k)
+            missing--
+          }
+        }
+      }
+    } else {
+      for (const k of Object.keys(v)) put(v, k)
     }
   }
   return out
@@ -8690,6 +8701,16 @@ const array = []
 Object.defineProperty(array, '0', { value: 7 })
 Object.defineProperty(array, '1', { get: () => ++reads })
 assert(same(snapshot(array), [7, { $accessor: true }]) && reads === 0, 'array descriptors')
+const proto = Object.create(Array.prototype)
+Object.defineProperty(proto, '0', { value: 7 })
+Object.defineProperty(proto, '1', { get: () => ++reads })
+Object.defineProperty(proto, '2', { value: 9 })
+const inherited = new Array(4)
+inherited[2] = 3
+Object.setPrototypeOf(inherited, proto)
+const items = withoutAccessors(inherited)
+assert(items[0] === 7 && items[2] === 3 && !(3 in items), 'inherited indices and holes')
+assert(same(items[1], { $accessor: true }) && reads === 0, 'inherited array getter')
 assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
 "#
         );
