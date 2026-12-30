@@ -112,14 +112,26 @@ fn checks(input: &str) -> Result<Vec<Check>> {
     // Only require checks the gate always emits on that path. A failed
     // build can prevent replay, and lifted crates have no bindings.
     let failed = |name: &str| report.failed.iter().any(|check| check == name);
+    let app = names.contains("app replay");
     let mut required = vec!["fmt", "clippy", "cargo test", "unsafe", "ported"];
     if names.contains("lifted") {
         let replay = [
             "build", "behavior", "api", "batch", "canary", "held-out", "coverage",
         ];
         ensure!(
-            !replay.iter().any(|id| names.contains(id)),
+            !replay.iter().any(|id| names.contains(id)) && !app,
             "mixed lifted and bound gate checks"
+        );
+    } else if app {
+        // A hand-translated port has no manifest, so gate runs its Rust checks and
+        // `app replay` instead of the source, build and recorded-case checks.
+        required.extend(["tests", "app replay"]);
+        let bound = [
+            "build", "behavior", "api", "batch", "canary", "held-out", "coverage",
+        ];
+        ensure!(
+            !bound.iter().any(|id| names.contains(id)),
+            "mixed app and bound gate checks"
         );
     } else {
         required.extend(["runtime", "spawns", "tests", "error cases", "panics"]);
@@ -187,11 +199,12 @@ fn checks(input: &str) -> Result<Vec<Check>> {
     } else if let Some(raw) = report.behavior {
         // Without a progress summary no known failures explain a shortfall.
         let behavior: Count = object(raw.get())?;
+        let check = if app { "app replay" } else { "behavior" };
         ensure!(
-            names.contains("api")
+            (app || names.contains("api"))
                 && behavior.total > 0
                 && behavior.matched <= behavior.total
-                && (behavior.matched < behavior.total) == failed("behavior"),
+                && (behavior.matched < behavior.total) == failed(check),
             "behavior counts disagree with replay"
         );
     }
@@ -303,6 +316,50 @@ mod tests {
             "progress": progress,
         })
         .to_string()
+    }
+
+    fn app_report(passed: bool) -> String {
+        let checks: Vec<Value> = [
+            "fmt",
+            "clippy",
+            "cargo test",
+            "unsafe",
+            "ported",
+            "tests",
+            "app replay",
+        ]
+        .into_iter()
+        .map(|name| {
+            json!({
+                "name": name,
+                "passed": passed || name != "app replay",
+                "detail": "x",
+                "fix": null,
+            })
+        })
+        .collect();
+        json!({
+            "schema": rust_anything::state::schema("gate"),
+            "at": "2026-12-15T00:00:00Z",
+            "port": "1",
+            "passed": passed,
+            "failed": if passed { json!([]) } else { json!(["app replay"]) },
+            "notes": [],
+            "comparison": {},
+            "checks": checks,
+            "behavior": { "matched": usize::from(passed), "total": 1 },
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn gate_junit_accepts_a_hand_translated_app_ports_report() {
+        for passed in [true, false] {
+            assert_eq!(checks(&app_report(passed)).unwrap().len(), 7);
+        }
+        let mut value: Value = serde_json::from_str(&app_report(true)).unwrap();
+        value["behavior"]["matched"] = json!(0);
+        assert!(checks(&value.to_string()).is_err());
     }
 
     #[test]
