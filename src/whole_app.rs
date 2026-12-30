@@ -106,7 +106,7 @@ fn framework_pattern(lang: Lang) -> Option<&'static str> {
             r"\b(?:gin\.(?:Default|New)|echo\.New|fiber\.New|iris\.(?:Default|New)|grpc\.NewServer|chi\.New(?:Router|Mux)|mux\.NewRouter)\("
         }
         Lang::Python => {
-            r"\b(?:Starlette|Litestar|Quart|Sanic|falcon\.(?:asgi\.)?App)\(|\bBottle\(\)|tornado\.web\.Application\("
+            r"\b(?:Starlette|Litestar|Quart|Sanic|falcon\.(?:asgi\.)?App)\(|\bBottle\(\)|tornado\.web\.Application\(|(?:aiohttp\.)?web\.Application\("
         }
         Lang::Ruby => r#"(?m)^require\s+["']sinatra["']"#,
         Lang::Java | Lang::Kotlin => {
@@ -2125,6 +2125,27 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(plan.shape, "server", "{:?}", plan.entry_points);
         assert_eq!(plan.entry_points[0].kind, "server");
+    }
+
+    #[test]
+    fn an_aiohttp_app_is_a_server() {
+        for (text, shape) in [
+            (
+                "from aiohttp import web\n\napp = web.Application()\n",
+                "server",
+            ),
+            (
+                "import aiohttp.web\n\napp = aiohttp.web.Application()\n",
+                "server",
+            ),
+            ("def Application():\n    return 1\n", "library"),
+        ] {
+            let dir = repo(&[("app.py", text)]);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Python).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{text}: {:?}", plan.entry_points);
+        }
     }
 
     #[test]
