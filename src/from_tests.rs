@@ -734,8 +734,9 @@ __CODEC__
       let self = null
       let fallback = null
       for (const frame of globalThis.String(new globalThis.Error().stack ?? '').split('\n')) {
-        // Match the whole location, including drive letters and parentheses in filenames.
-        const m = /(?:^|[\s(])((?:file:\/\/|[A-Za-z]:[\\/]|\/|\\\\).+):(\d+):\d+\)?\s*$/.exec(frame)
+        // Consume the function name first: even "/test" can name a method.
+        // The location itself can contain a drive letter and parentheses.
+        const m = /^\s*(?:at )?(?:.*? \(|async )?((?:file:\/\/|[A-Za-z]:[\\/]|\/|\\\\).+):(\d+):\d+\)?\s*$/.exec(frame)
         if (!m) continue
         let file = m[1]
         // ESM frames use file URLs. A CommonJS path can contain a literal %20.
@@ -2025,6 +2026,10 @@ mod tests {
             (
                 "suite (one)/add #1.test.ts",
                 "import { add } from '../lib.ts'\nadd(1, 2)\n",
+            ),
+            (
+                "suite (one)/named.test.mjs",
+                "import { add } from '../lib.ts'\n({ '/test'() { add(1, 2) } })['/test']()\n",
             ),
             (
                 "suite (one)/add%20.test.cjs",
