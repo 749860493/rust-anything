@@ -6667,13 +6667,15 @@ const enc = (v, stack = []) => {
   if (v instanceof RegExp) return { $regexp: { source: v.source, flags: v.flags } }
   if (v instanceof Error) return { $error: v.message }
   const plain = Object.fromEntries(Object.keys(v).map(k => [k, enc(v[k], next)]))
-  const isFunctionMarker = '$function' in plain && Object.keys(plain).length === 1
-  return looksLikeMarker(plain) || isFunctionMarker ? { $object: plain } : plain
+  return looksLikeMarker(plain, true) ? { $object: plain } : plain
 }
 const MARKERS = ['$undefined', '$num', '$bigint', '$utf16', '$map', '$set', '$date', '$regexp', '$bytes', '$buffer', '$typed', '$object']
-const looksLikeMarker = (v) => {
+// Only the encoder needs to reserve the markers for values that dec cannot rebuild.
+const looksLikeMarker = (v, includeResults = false) => {
   const keys = Object.keys(v)
-  return keys.length === 1 && MARKERS.includes(keys[0])
+  if (keys.length !== 1) return false
+  return MARKERS.includes(keys[0]) ||
+    (includeResults && ['$function', '$symbol', '$cycle', '$error'].includes(keys[0]))
 }
 const dec = (v) => {
   if (Array.isArray(v)) return v.map(dec)
@@ -6805,9 +6807,11 @@ const exported = (mod, name) => {
 "#;
 
 const SNAPSHOT_JS: &str = r#"
+// Put this sentinel on the encoder's stack so a cycle stays distinct from { $cycle: true } data.
+const snapshotCycle = {}
 const withoutAccessors = (v, stack = []) => {
   if (v === null || typeof v !== 'object') return v
-  if (stack.includes(v)) return { $cycle: true }
+  if (stack.includes(v)) return snapshotCycle
   const next = [...stack, v]
   if (Array.isArray(v)) return v.map(x => withoutAccessors(x, next))
   if (v instanceof Map) return new Map([...v].map(([k, x]) => [withoutAccessors(k, next), withoutAccessors(x, next)]))
@@ -6817,6 +6821,11 @@ const withoutAccessors = (v, stack = []) => {
     const d = Object.getOwnPropertyDescriptor(v, k)
     return [k, d && 'value' in d ? withoutAccessors(d.value, next) : { $accessor: true }]
   }))
+}
+const snapshot = (instance, ignore = []) => {
+  const fields = withoutAccessors(instance)
+  if (Object.getPrototypeOf(fields) === Object.prototype) for (const k of ignore) delete fields[k]
+  return enc(fields, [snapshotCycle])
 }
 "#;
 
@@ -6854,9 +6863,7 @@ const callRecord = async (call) => {
 // A class scenario: construct, then call each method in turn; every step's result is recorded.
 const fieldsOf = (instance, ignore = []) => {
   try {
-    const fields = withoutAccessors(instance)
-    if (Object.getPrototypeOf(fields) === Object.prototype) for (const k of ignore) delete fields[k]
-    const text = JSON.stringify(enc(fields))
+    const text = JSON.stringify(snapshot(instance, ignore))
     return text.length <= 20000 ? JSON.parse(text) : { $sha256: createHash('sha256').update(text).digest('hex') }
   }
   catch {
@@ -8592,6 +8599,19 @@ const round = v => dec(JSON.parse(JSON.stringify(enc(v))))
 const plain = [{ $date: '2024-01-01T00:00:00.000Z' }, { $undefined: true }, { $bigint: '7' }, { $map: [['a', 1]] }, { $set: [1, 2] }, { $object: 1 }, { $function: 'status' }]
 assert(JSON.stringify(enc({ $function: 'f' })) !== JSON.stringify(enc(function f() {})), 'a function is not data')
 for (const v of plain) assert(JSON.stringify(round(v)) === JSON.stringify(v), 'plain ' + JSON.stringify(v))
+const cycle = {}
+cycle.self = cycle
+for (const [value, data] of [
+  [new Error('bad'), { $error: 'bad' }],
+  [Symbol('ready'), { $symbol: 'ready' }],
+  [cycle, { self: { $cycle: true } }],
+]) {
+  assert(same(enc(value), data), 'result marker changed ' + JSON.stringify(data))
+  assert(!same(enc(value), enc(data)), 'result mistaken for data ' + JSON.stringify(data))
+  assert(same(round(data), data), 'round trip ' + JSON.stringify(data))
+}
+const sibling = { $error: 'bad', code: 1 }
+assert(same(enc(sibling), sibling), 'a marker with a sibling is ordinary data')
 const wide = dec({ $date: '2024-01-01T00:00:00.000Z', tz: 'UTC' })
 assert(wide.tz === 'UTC' && typeof wide.$date === 'string', 'sibling keys are data')
 assert(round(new Date(0)) instanceof Date, 'dates still decode')
@@ -8631,9 +8651,14 @@ Object.defineProperty(o, 'count', { enumerable: true, get: () => ++reads })
 Object.assign(o, { nested: inner, list: [inner], map: new Map([['k', inner]]) })
 const held = { b: 2, c: { $accessor: true } }
 const want = { a: 1, count: { $accessor: true }, nested: held, list: [held], map: { $map: [['k', held]] } }
-const got = JSON.stringify(enc(withoutAccessors(o)))
+const got = JSON.stringify(snapshot(o))
 assert(got === JSON.stringify(want), got)
 assert(reads === 0, 'a getter ran')
+const self = {}
+self.link = self
+const literal = { link: { $cycle: true } }
+assert(same(snapshot(self), literal), 'snapshot lost its cycle')
+assert(!same(snapshot(self), snapshot(literal)), 'literal cycle marker in a snapshot')
 assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
 "#
         );

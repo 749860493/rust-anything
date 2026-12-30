@@ -162,6 +162,11 @@ one-key objects (markers), in arguments and results alike:
 | Python and Ruby integers beyond 64 bits | `{"$int": "digits"}` |
 | a Python `pathlib` path | `{"$path": "..."}` |
 
+In JavaScript and TypeScript, returning `new Error("bad")` records `{"$error":"bad"}`.
+Returning the plain object `{ $error: "bad" }` records `{"$object":{"$error":"bad"}}`.
+The same distinction applies to `$function`, `$symbol` and `$cycle`. A second key makes the
+object unambiguous, so it needs no wrapper.
+
 Object keys keep their order. A typed port parameter gets a plain Rust value (`undefined` is
 `None`, `NaN` is `f64::NAN`); a `serde_json::Value` parameter or result carries the markers as
 written above, and `src/js.rs` has helpers for them (`js::undefined()`, `js::is_undefined`,
