@@ -301,6 +301,11 @@ they also compare what it did besides returning:
 For Go, record again if existing cases include panics. Older recordings of those calls could
 omit argument changes and stdout even when marked `"post": true`.
 
+Go stdout stays a string when it is valid UTF-8. Otherwise `record` keeps all the bytes,
+for example `"stdout": {"$bytes": [255]}` for `fmt.Print("\xff")`. Record again if an older
+recording replaced invalid bytes with U+FFFD. The Rust port's `stdout: &mut String` cannot
+emit invalid UTF-8. Printing U+FFFD in its place now fails `diff`.
+
 How a port does it. `bridge` gives a parameter the body changes in place a `&mut` type in
 `port.rs` (`xs: &mut Vec<f64>`), and a function that prints an extra `stdout: &mut String`; the
 port changes the first as the original does and writes what the original prints to the second.
