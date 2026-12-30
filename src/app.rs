@@ -1399,9 +1399,11 @@ pub(crate) fn redact_repo(text: &str, forms: &[String]) -> String {
             let before = rest[..at].chars().last().or_else(|| out.chars().last());
             let tail = &rest[at + form.len()..];
             out.push_str(&rest[..at]);
-            // A period can end a sentence or continue a sibling name like app.backup.
+            // Treat "app...done" as progress text, but keep sibling names like "app.backup".
+            let continues_name =
+                !tail.starts_with("...") && tail.trim_start_matches('.').starts_with(name_char);
             let whole = !before.is_some_and(|c| name_char(c) || matches!(c, '.' | '/' | '\\'))
-                && !tail.trim_start_matches('.').starts_with(name_char);
+                && !continues_name;
             out.push_str(if whole { "[REPO]" } else { form });
             rest = tail;
         }
@@ -8416,6 +8418,10 @@ mod tests {
             "File \"[REPO]/cli.py\", line 2"
         );
         assert_eq!(redact_repo("at /work/app.", &forms), "at [REPO].");
+        assert_eq!(
+            redact_repo("Scanning /work/app...done. Saved /work/app.tar.gz", &forms),
+            "Scanning [REPO]...done. Saved /work/app.tar.gz"
+        );
         assert_eq!(
             redact_repo(
                 "at /work/app. See /work/app.log or /work/app.backup/x",
