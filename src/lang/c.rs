@@ -220,11 +220,13 @@ pub fn scan(source: &str) -> FileFacts {
         }
         "cast_expression" => {
             add(&mut facts, Risk::IntegerSemantics, node);
-            let value = node.child_by_field_name("value");
-            let ty = node
+            if node
                 .child_by_field_name("type")
-                .map_or("", |t| text(t, source));
-            if ty.contains('*') && value.is_some_and(|v| v.kind() == "number_literal") {
+                .is_some_and(is_pointer_type_descriptor)
+                && node
+                    .child_by_field_name("value")
+                    .is_some_and(is_number_literal_expr)
+            {
                 add(&mut facts, Risk::PlatformSpecific, node);
             }
         }
@@ -246,6 +248,46 @@ pub fn scan(source: &str) -> FileFacts {
         _ => {}
     });
     facts
+}
+
+fn is_pointer_type_descriptor(ty: Node<'_>) -> bool {
+    let mut current = ty.child_by_field_name("declarator");
+    while let Some(node) = current {
+        match node.kind() {
+            "abstract_pointer_declarator" | "pointer_declarator" => return true,
+            "abstract_parenthesized_declarator" | "parenthesized_declarator" => {
+                current = named_children(node)
+                    .into_iter()
+                    .find(|c| !syntax::is_comment(*c));
+            }
+            "abstract_function_declarator"
+            | "function_declarator"
+            | "abstract_array_declarator"
+            | "array_declarator" => {
+                current = node.child_by_field_name("declarator");
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn is_number_literal_expr(mut expr: Node<'_>) -> bool {
+    loop {
+        match expr.kind() {
+            "number_literal" => return true,
+            "parenthesized_expression" => {
+                let Some(inner) = named_children(expr)
+                    .into_iter()
+                    .find(|c| !syntax::is_comment(*c))
+                else {
+                    return false;
+                };
+                expr = inner;
+            }
+            _ => return false,
+        }
+    }
 }
 
 fn is_pragma_pack(node: Node<'_>, source: &str) -> bool {
@@ -3590,6 +3632,30 @@ __attribute__((noinline)) int quoted(int x) { return x + ("visibility(\"hidden\"
             "#pragma pack(1)\n",
             "# pragma pack(push, 1)\n",
             "#pragma /* align */ pack(pop)\n",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(facts.risks.contains_key(&Risk::PlatformSpecific), "{src}");
+        }
+    }
+
+    #[test]
+    fn pointer_cast_uses_ast_declarator_and_unwraps_parenthesized_literals() {
+        for src in [
+            "int f(void) { return (int /* * */) 0; }",
+            "long f(void) { return (long /* 8 * 8 */) 42; }",
+            "int f(int x, int y) { return (typeof(x * y)) 0; }",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(!facts.risks.contains_key(&Risk::PlatformSpecific), "{src}");
+        }
+
+        for src in [
+            "void *f(void) { return (void *)0x40000000; }",
+            "void *f(void) { return (void *)(0x40000000); }",
+            "void f(void) { int (*fn)(int) = (int (*)(int))(0x1000); (void)fn; }",
+            "void f(void) { int (*arr)[4] = (int (*)[4])(0x1000); (void)arr; }",
         ] {
             let facts = scan(src);
             assert_eq!(facts.parse_errors, 0, "{src}");
