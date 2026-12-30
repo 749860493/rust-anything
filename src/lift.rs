@@ -595,10 +595,37 @@ fn recorded_skips_header(test: &str) -> Option<(BTreeSet<String>, &str)> {
     (unique.len() == count).then_some((unique, body))
 }
 
+// Only skip templates that the recorder reformatted and that still have
+// their recorded contents. Hand-edited cases stay in the lifted tests.
+fn json_layout_skips(repo: &Path, config: &app::Config) -> Result<Vec<String>> {
+    if !config
+        .normalize
+        .iter()
+        .any(|n| matches!(n.as_str(), "key-order" | "json"))
+    {
+        return Ok(Vec::new());
+    }
+    let dir = app::cases_dir(repo);
+    let Some(meta) = app::CaseMeta::load(&dir)? else {
+        return Ok(Vec::new());
+    };
+    Ok(config
+        .recorded
+        .iter()
+        .filter(|name| {
+            meta.cases.get(*name).is_some_and(|entry| {
+                entry.json_layout && entry.digest == app::case_digest(&dir, name)
+            })
+        })
+        .cloned()
+        .collect())
+}
+
 fn recording_skips(repo: &Path, config: &app::Config) -> Result<BTreeSet<String>> {
     let unordered: Vec<_> = config.unordered.keys().collect();
     let renamed = app::cases_with_normalized_file_names(repo, config)?;
     let mut across = app::cases_normalized_across_lines(repo, config);
+    across.extend(json_layout_skips(repo, config)?);
     for name in app::cases_with_status_only_stderr(repo, config) {
         if !across.contains(&name) {
             across.push(name);
@@ -2074,7 +2101,12 @@ fn lift_app_dir(opts: &LiftOptions) -> Result<LiftOutcome> {
         .as_ref()
         .and_then(|c| c.effects.as_ref())
         .and_then(|effects| effects.db_reset.clone());
-    let skipped = trycmd_skips(&unordered, &renamed, &across);
+    let across_count = across.len();
+    let mut replay_only = across;
+    if let Some(config) = &config {
+        replay_only.extend(json_layout_skips(&repo, config)?);
+    }
+    let skipped = trycmd_skips(&unordered, &renamed, &replay_only);
     let app_dir = repo.join(APP_DIR);
     let rust_dir = repo
         .join("rust")
@@ -2368,7 +2400,7 @@ fn lift_app_dir(opts: &LiftOptions) -> Result<LiftOutcome> {
         replay_in_ci_detail(&ReplayInCi {
             kind: state.kind,
             gaps: &gaps,
-            across_count: across.len(),
+            across_count,
             across_lines_tracked: config.as_ref().is_none_or(|c| c.across_lines.is_some()),
             has_reset: reset.is_some(),
             has_unordered: !unordered.is_empty(),
@@ -2744,6 +2776,7 @@ mod tests {
                 name.clone(),
                 app::CaseEntry {
                     digest: app::case_digest(&cases, name),
+                    json_layout: false,
                     wild: vec![],
                 },
             );
@@ -2810,6 +2843,7 @@ mod tests {
             "automatic".into(),
             app::CaseEntry {
                 digest: app::case_digest(&cases, "automatic"),
+                json_layout: false,
                 wild: vec![],
             },
         );
@@ -2868,6 +2902,33 @@ mod tests {
         assert!(reset.contains("#[ignore ="), "{reset}");
         assert!(reset.contains("rust-anything app replay"), "{reset}");
         assert!(!reset.contains("trycmd::TestCases"), "{reset}");
+    }
+
+    #[test]
+    fn key_order_skips_only_cases_reformatted_for_replay() {
+        let repo = app::temp_dir("lift-json-layout").unwrap();
+        let cases = app::cases_dir(&repo);
+        std::fs::create_dir_all(&cases).unwrap();
+        let mut config = app::Config::new("tool");
+        config.normalize.push("key-order".into());
+        config.recorded = vec!["clock".into(), "plain".into()];
+        for name in &config.recorded {
+            std::fs::write(cases.join(format!("{name}.toml")), "bin.name = \"tool\"\n").unwrap();
+        }
+        std::fs::write(cases.join("clock.stdout"), "{\n  \"time\": [..]\n}\n").unwrap();
+        std::fs::write(cases.join("plain.stdout"), "time=[..]\n").unwrap();
+        let meta = serde_json::json!({"schema": "rust-anything-cases/1", "cases": {
+            "clock": {"wild": ["stdout"], "digest": app::case_digest(&cases, "clock"), "json_layout": true},
+            "plain": {"wild": ["stdout"], "digest": app::case_digest(&cases, "plain")}
+        }});
+        std::fs::write(cases.join(app::META_FILE), meta.to_string()).unwrap();
+        assert_eq!(
+            recording_skips(&repo, &config).unwrap(),
+            BTreeSet::from(["clock".into()])
+        );
+        std::fs::write(cases.join("clock.stdout"), "edited").unwrap();
+        assert!(recording_skips(&repo, &config).unwrap().is_empty());
+        std::fs::remove_dir_all(repo).unwrap();
     }
 
     #[test]
