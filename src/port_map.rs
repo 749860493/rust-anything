@@ -347,7 +347,7 @@ fn collect(root: &Path, crate_dirs: Vec<PathBuf>) -> Collected {
                 // local one still covers its unit, so the unit is not reported as unported.
                 let raw: Option<serde_json::Value> = std::fs::read_to_string(dir.join(MANIFEST))
                     .ok()
-                    .and_then(|t| serde_json::from_str(&t).ok());
+                    .and_then(|t| serde_json::from_str(crate::lang::without_bom(&t)).ok());
                 // Foreign only when the root actually resolves somewhere else: a `root` that does
                 // not exist says nothing about ownership, and its unit still belongs here.
                 let foreign = raw
@@ -2191,6 +2191,40 @@ mod tests {
         assert_eq!(size(1), "1 byte");
         assert_eq!(size(1536), "1.5 KB");
         assert_eq!(size(3 * 1024 * 1024), "3.0 MB");
+    }
+
+    #[test]
+    fn a_bom_broken_manifest_still_covers_its_unit() {
+        let dir = crate::app::temp_dir("map-bom-manifest").unwrap();
+        std::fs::create_dir_all(dir.join("rust/demo")).unwrap();
+        std::fs::write(
+            dir.join("lib.ts"),
+            "export function f(x: number) { return x + 1 }\n",
+        )
+        .unwrap();
+        let manifest = serde_json::json!({
+            "schema": crate::bridge::SCHEMA, "root": dir.display().to_string(),
+            "unit": "lib.ts", "crate_name": "demo", "kind": "napi",
+            "exports": [], "typo": true
+        });
+        std::fs::write(
+            dir.join("rust/demo").join(crate::bridge::MANIFEST),
+            format!("\u{feff}{manifest}"),
+        )
+        .unwrap();
+        let map = super::map(&dir, &[]).unwrap();
+        let covered = map.covered_by_broken;
+        let not_ported: Vec<String> = map.not_ported.iter().map(|u| u.unit.clone()).collect();
+        let errors = map.crate_errors;
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            covered, 1,
+            "not ported: {not_ported:?}, crate errors: {errors:?}"
+        );
+        assert!(
+            !not_ported.contains(&"lib.ts".to_string()),
+            "not ported: {not_ported:?}, crate errors: {errors:?}"
+        );
     }
 
     #[test]
