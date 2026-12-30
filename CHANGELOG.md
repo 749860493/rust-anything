@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `gate --sandbox` replays recorded behavior with the same network and file write limits as `record --sandbox` on supported host drivers, also as `sandbox` in the MCP tool `gate` (#2930). Builds, batch checks and held-out inputs stay outside the sandbox. The first line of the verdict says so, and the result is not the default replay receipt.
 - `app record` now recognizes the checkout in local file URLs such as those in Node stack traces. After a move, `app replay` also distinguishes parallel workspaces such as `app@2` from the checkout `app`.
 
 - `app front-door` never starts the original server on the port the front door serves on. When the system happened to pick that number, requests went straight to the original.

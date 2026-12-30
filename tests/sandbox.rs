@@ -432,3 +432,114 @@ fn diff_can_replay_a_python_port_with_the_recording_sandbox() {
     assert!(!history.exists());
     let _ = std::fs::remove_dir_all(root);
 }
+
+const GATE_PING_PY: &str = r#"import socket
+
+
+def ping(port: int) -> str:
+    try:
+        socket.create_connection(("127.0.0.1", port), timeout=5).close()
+        return "connected"
+    except OSError:
+        return "blocked"
+"#;
+
+const GATE_PING_RS: &str = r#"pub fn ping(port: i64) -> Result<String, String> {
+    let Ok(port) = u16::try_from(port) else {
+        return Ok("blocked".into());
+    };
+    if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+        Ok("connected".into())
+    } else {
+        Ok("blocked".into())
+    }
+}
+"#;
+
+#[test]
+fn gate_can_replay_a_python_port_with_the_recording_sandbox() {
+    if !common::have("python3") || !sandbox_runs() {
+        return;
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let root = project(
+        "gate",
+        &[
+            (
+                "pyproject.toml",
+                "[project]\nname = \"probe\"\nversion = \"0.1.0\"\n",
+            ),
+            ("probe.py", GATE_PING_PY),
+        ],
+    );
+    let dir = root.join("port");
+    ok(cli(&[
+        "bridge".as_ref(),
+        root.as_os_str(),
+        "probe.py".as_ref(),
+        "--out".as_ref(),
+        dir.as_os_str(),
+    ]));
+    let inputs = root.join("inputs.jsonl");
+    std::fs::write(&inputs, format!("{{\"fn\":\"ping\",\"args\":[{port}]}}\n")).unwrap();
+    ok(cli(&[
+        "record".as_ref(),
+        dir.as_os_str(),
+        "--count".as_ref(),
+        "0".as_ref(),
+        "--inputs".as_ref(),
+        inputs.as_os_str(),
+        "--sandbox".as_ref(),
+    ]));
+    std::fs::write(dir.join("src/port.rs"), GATE_PING_RS).unwrap();
+    ok(cli(&["refresh".as_ref(), dir.as_os_str()]));
+    ok(cli(&["build".as_ref(), dir.as_os_str()]));
+
+    let plain = cli(&[
+        "gate".as_ref(),
+        dir.as_os_str(),
+        "--held-out-cases".as_ref(),
+        "0".as_ref(),
+    ]);
+    let plain_text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&plain.stdout),
+        String::from_utf8_lossy(&plain.stderr)
+    );
+    assert!(!plain.status.success(), "{plain_text}");
+    let progress = dir.join(".rust-anything/progress.jsonl");
+    let progress_before = std::fs::read_to_string(&progress).unwrap_or_default();
+    assert!(!progress_before.is_empty());
+    let receipt_before =
+        std::fs::read_to_string(dir.join(".rust-anything/last-gate.json")).unwrap();
+    let summary = root.join("summary.md");
+
+    let said = ok(cli(&[
+        "gate".as_ref(),
+        dir.as_os_str(),
+        "--sandbox".as_ref(),
+        "--held-out-cases".as_ref(),
+        "0".as_ref(),
+        "--summary-file".as_ref(),
+        summary.as_os_str(),
+    ]));
+    drop(listener);
+    assert!(
+        said.contains("comparison loosened: port run inside the limits of `record --sandbox`"),
+        "{said}"
+    );
+    assert!(said.contains("Gate passed."), "{said}");
+    let text = std::fs::read_to_string(dir.join(".rust-anything/last-gate.json")).unwrap();
+    assert!(
+        text == receipt_before,
+        "a sandboxed gate replaced the saved gate receipt"
+    );
+    let page = std::fs::read_to_string(summary).unwrap();
+    assert!(page.contains("sandboxed comparison"), "{page}");
+    assert_eq!(
+        std::fs::read_to_string(&progress).unwrap_or_default(),
+        progress_before
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
