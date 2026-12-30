@@ -1809,12 +1809,9 @@ fn split_form_segments(s: &str) -> Vec<&str> {
     out
 }
 
-fn unquote_form_value(s: &str) -> String {
-    let Some(rest) = s.strip_prefix('"') else {
-        return s.to_string();
-    };
-    let mut out = String::with_capacity(rest.len());
-    let mut chars = rest.chars();
+fn quoted_form_value(s: &str) -> Option<(String, &str)> {
+    let mut chars = s.strip_prefix('"')?.chars();
+    let mut out = String::new();
     while let Some(c) = chars.next() {
         match c {
             '\\' => match chars.next() {
@@ -1823,19 +1820,34 @@ fn unquote_form_value(s: &str) -> String {
                     out.push('\\');
                     out.push(other);
                 }
-                None => return s.to_string(),
+                None => return None,
             },
-            '"' => {
-                return if chars.next().is_none() {
-                    out
-                } else {
-                    s.to_string()
-                };
-            }
+            '"' => return Some((out, chars.as_str())),
             _ => out.push(c),
         }
     }
-    s.to_string()
+    None
+}
+
+fn unquote_form_value(s: &str) -> String {
+    match quoted_form_value(s) {
+        Some((value, "")) => value,
+        _ => s.to_string(),
+    }
+}
+
+// In a curl form field, path or filename, only a matched opening quote protects
+// separators. A quote inside an unquoted value (e.g. 5") is ordinary data.
+fn curl_form_word(s: &str, upload: bool) -> Option<(String, &str)> {
+    let s = s.trim_ascii_start();
+    let quoted = quoted_form_value(s);
+    let tail = quoted.as_ref().map_or(s, |(_, rest)| *rest);
+    let (word, options) = tail.split_once(';').unwrap_or((tail, ""));
+    if upload && word.contains(',') {
+        return None; // A file list needs a nested multipart/mixed body.
+    }
+    let value = quoted.map_or_else(|| word.trim_ascii_end().to_string(), |(value, _)| value);
+    Some((value, options))
 }
 
 fn with_multipart_boundary(existing: &str, boundary: &str) -> String {
@@ -1881,20 +1893,31 @@ fn parse_form_part(
             data: rest.as_bytes().to_vec(),
         });
     }
-    // An unquoted semicolon ends the value or file path, even for an unknown option.
-    let mut segments = split_form_segments(rest).into_iter();
-    let first = segments.next()?;
+    let upload = rest.starts_with('@');
+    let raw = rest.strip_prefix(['@', '<']).unwrap_or(rest);
+    let (first, mut options) = curl_form_word(raw, upload)?;
     let mut filename_override: Option<String> = None;
     let mut type_override: Option<String> = None;
     let mut in_type = false;
-    for seg in segments {
+    while !options.is_empty() {
+        let (seg, next) = options.split_once(';').unwrap_or((options, ""));
         let (key, value) = seg.trim_start().split_once('=').unwrap_or_default();
-        if key.eq_ignore_ascii_case("headers") || key.eq_ignore_ascii_case("encoder") {
-            return None;
-        } else if key.eq_ignore_ascii_case("filename") {
-            filename_override = Some(unquote_form_value(value.trim()));
+        if key.eq_ignore_ascii_case("filename") {
+            // A quoted filename may extend across the first semicolon.
+            let (filename, tail) = curl_form_word(options.split_once('=')?.1, upload)?;
+            filename_override = Some(filename);
             in_type = false;
-        } else if in_type && let Some(ct) = type_override.as_mut() {
+            options = tail;
+            continue;
+        }
+        options = next;
+        if (upload && seg.contains(','))
+            || key.eq_ignore_ascii_case("headers")
+            || key.eq_ignore_ascii_case("encoder")
+        {
+            return None;
+        }
+        if in_type && let Some(ct) = type_override.as_mut() {
             // Even another `type=` can be a media parameter, e.g. multipart/related; type=...
             ct.push(';');
             ct.push_str(seg);
@@ -1906,23 +1929,21 @@ fn parse_form_part(
     if let Some(ct) = &mut type_override {
         ct.truncate(ct.trim_end().len());
     }
-    if let Some(path) = first.strip_prefix('@') {
-        let raw_path = unquote_form_value(path);
-        let data = read_bytes(&raw_path)?;
-        let default_name = Path::new(&raw_path)
+    if upload {
+        let data = read_bytes(&first)?;
+        let default_name = Path::new(&first)
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| raw_path.clone());
-        let ct = type_override.unwrap_or_else(|| infer_mime(&raw_path).to_string());
+            .unwrap_or_else(|| first.clone());
+        let ct = type_override.unwrap_or_else(|| infer_mime(&first).to_string());
         Some(FormPart {
             name: name.to_string(),
             filename: Some(filename_override.unwrap_or(default_name)),
             content_type: Some(ct),
             data,
         })
-    } else if let Some(path) = first.strip_prefix('<') {
-        let raw_path = unquote_form_value(path);
-        let data = read_bytes(&raw_path)?;
+    } else if rest.starts_with('<') {
+        let data = read_bytes(&first)?;
         Some(FormPart {
             name: name.to_string(),
             filename: None,
@@ -1934,7 +1955,7 @@ fn parse_form_part(
             name: name.to_string(),
             filename: filename_override,
             content_type: type_override,
-            data: unquote_form_value(first).into_bytes(),
+            data: first.into_bytes(),
         })
     }
 }
@@ -5417,6 +5438,49 @@ binary = true
             let literal = parse_form_part(&spec, true, &read).unwrap();
             assert_eq!(literal.data, value.as_bytes());
         }
+    }
+
+    #[test]
+    fn curl_form_quotes_only_protect_a_whole_word() {
+        for (spec, value) in [
+            (r#"size=5";type=text/plain"#, "5\""),
+            (r#"size="5;type=text/plain"#, "\"5"),
+            (r#"size="5\";6";type=text/plain"#, "5\";6"),
+            ("size=5,6;type=text/plain", "5,6"),
+        ] {
+            let part = parse_form_part(spec, false, &|_| None).unwrap();
+            assert_eq!(part.data, value.as_bytes(), "{spec}");
+            assert_eq!(part.content_type.as_deref(), Some("text/plain"), "{spec}");
+        }
+    }
+
+    #[test]
+    fn curl_form_skips_file_lists_even_after_options() {
+        for spec in [
+            "files=@a.txt;unknown=1,b.txt",
+            "files=@a.txt,b.txt",
+            "files=@a.txt;type=text/plain,b.txt",
+            r#"files=@a.txt;filename=one",b.txt"#,
+            r#"files=@a.txt;unknown="one,two""#,
+            r#"files=@a.txt;filename="one,two",b.txt"#,
+            r#"files=@a.txt;filename="one,b.txt"#,
+        ] {
+            assert!(parse_form_part(spec, false, &|_| panic!("read a file for {spec}")).is_none());
+        }
+        let read = |path: &str| (path == "a,b.txt").then(|| vec![7]);
+        let file = parse_form_part(
+            r#"file=@"a,b.txt";FileName="one,two;three";type=text/plain"#,
+            false,
+            &read,
+        )
+        .unwrap();
+        assert_eq!(file.filename.as_deref(), Some("one,two;three"));
+        assert_eq!(file.content_type.as_deref(), Some("text/plain"));
+        assert_eq!(file.data, [7]);
+        assert_eq!(
+            parse_form_part("x=<a,b.txt", false, &read).unwrap().data,
+            [7]
+        );
     }
 
     #[test]

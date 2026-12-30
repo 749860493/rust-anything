@@ -19,7 +19,7 @@
 
 - `app record --http` no longer skips curl examples that group `-G` with other short flags, such as `curl -sG` or `curl -GsS`.
 
-- `app record --http` now reads curl form options such as `;FileName=Cover.jpg` and `;TYPE=image/jpeg` regardless of case. It could previously skip a file upload or send the options as part of a field's value.
+- `app record --http` now reads curl form options such as `;FileName=Cover.jpg` and `;TYPE=image/jpeg` regardless of case. It could previously skip a file upload or send the options as part of a field's value. It also skips unsupported file lists instead of recording just the first file.
 
 - `app record --http` resolves `.` and `..` in curl example paths unless the command uses `--path-as-is`. An example like `curl http://localhost/api/../version` could record a different route from the one curl requested.
 
