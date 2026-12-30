@@ -2286,6 +2286,18 @@ func (o orderedObject) MarshalJSON() ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+// Go strings and captured stdout can both contain bytes that JSON would replace with U+FFFD.
+func driverString(text string) any {
+	if utf8.ValidString(text) {
+		return text
+	}
+	raw := make([]int, len(text))
+	for i := 0; i < len(text); i++ {
+		raw[i] = int(text[i])
+	}
+	return map[string]any{"$bytes": raw}
+}
+
 func deepEncode(v reflect.Value, depth int) any {
 	if !v.IsValid() {
 		return nil
@@ -2302,15 +2314,7 @@ func deepEncode(v reflect.Value, depth int) any {
 	case reflect.Float32, reflect.Float64:
 		return rustAnythingEncode(v.Float())
 	case reflect.String:
-		text := v.String()
-		if utf8.ValidString(text) {
-			return text
-		}
-		raw := make([]int, len(text))
-		for i := 0; i < len(text); i++ {
-			raw[i] = int(text[i])
-		}
-		return map[string]any{"$bytes": raw}
+		return driverString(v.String())
 	case reflect.Pointer, reflect.Interface:
 		if v.IsNil() {
 			return nil
@@ -2660,7 +2664,7 @@ func driverEffects(before string, args []any, printed string) (map[string]any, a
 		fx["args_after"] = now
 	}
 	if printed != "" {
-		fx["stdout"] = printed
+		fx["stdout"] = driverString(printed)
 	}
 	return fx, now
 }
@@ -2670,7 +2674,7 @@ func driverEffects(before string, args []any, printed string) (map[string]any, a
 func driverPanicEffects(out map[string]any, before string, args []any, printed string) {
 	fx := map[string]any{}
 	if printed != "" {
-		fx["stdout"] = printed
+		fx["stdout"] = driverString(printed)
 	}
 	out["fx"] = fx
 	defer func() {
@@ -4471,7 +4475,7 @@ func Echo(s string) (string, error) { return s, nil }
     }
 
     #[test]
-    fn a_panicking_argument_marshaler_does_not_escape_panic_recovery() {
+    fn go_driver_preserves_stdout_and_recovers_from_panicking_argument_marshalers() {
         if !std::process::Command::new("go")
             .arg("version")
             .output()
@@ -4495,6 +4499,12 @@ func Check(items []Item) {
     items[0].Broken = true
     fmt.Println("before panic")
     panic("original panic")
+}
+
+func PrintPrefix(s string, n int, stop bool) int {
+    fmt.Print(s[:n])
+    if stop { panic("stopped") }
+    return n
 }
 "#;
         let manifest = Manifest {
@@ -4540,6 +4550,38 @@ import (
     "path/filepath"
     "testing"
 )
+
+func TestStdoutBytes(t *testing.T) {
+    dir := t.TempDir()
+    in, out := filepath.Join(dir, "inputs.json"), filepath.Join(dir, "cases.jsonl")
+    inputs := `[
+        {"fn":"PrintPrefix","args":["\u00e9",1,false]},
+        {"fn":"PrintPrefix","args":["\u00e9",1,true]},
+        {"fn":"PrintPrefix","args":["\ufffd",3,false]}
+    ]`
+    if err := os.WriteFile(in, []byte(inputs), 0600); err != nil { t.Fatal(err) }
+    record(in, out)
+    cases := readCases(out)
+    if len(cases) != 3 { t.Fatalf("recorded %d cases", len(cases)) }
+    for i, want := range []string{`{"$bytes":[195]}`, `{"$bytes":[195]}`, canon("\uFFFD")} {
+        if got := canon(cases[i]["stdout"]); got != want {
+            t.Errorf("case %d stdout = %s, want %s", i, got, want)
+        }
+    }
+    // A real replacement character must not match the first byte of a split rune.
+    cases[2]["stdout"] = cases[0]["stdout"]
+    data, err := json.Marshal(cases[2])
+    if err != nil { t.Fatal(err) }
+    if err := os.WriteFile(out, data, 0600); err != nil { t.Fatal(err) }
+    report := filepath.Join(dir, "diff.json")
+    diff(out, report)
+    data, err = os.ReadFile(report)
+    if err != nil { t.Fatal(err) }
+    var verdict struct{ Failed int }
+    if err := json.Unmarshal(data, &verdict); err != nil || verdict.Failed != 1 {
+        t.Fatalf("diff missed the changed stdout: %s", data)
+    }
+}
 
 func TestPanicEffects(t *testing.T) {
     result := call("Check", []json.RawMessage{json.RawMessage(`[{}]`)})
