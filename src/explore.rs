@@ -1438,6 +1438,7 @@ fn complete_scenario(case: &Value) -> bool {
 }
 
 pub fn recorded_summaries(graphs: &[Graph], recorded: &str) -> Vec<Summary> {
+    let recorded = crate::lang::without_bom(recorded);
     let mut by_language = HashMap::new();
     graphs
         .iter()
@@ -2457,6 +2458,28 @@ mod tests {
         assert!(
             line.contains("1 of the scenarios is not in the recording"),
             "{line}"
+        );
+    }
+
+    #[test]
+    fn a_recording_saved_with_a_utf8_bom_still_counts_its_scenarios() {
+        let graph = explore_lru(
+            &[1],
+            &["a"],
+            Bounds {
+                states: 1,
+                depth: 0,
+            },
+        );
+        let lines: Vec<String> = simulate(&graph.scenarios())
+            .into_iter()
+            .flatten()
+            .map(|line| line.to_string())
+            .collect();
+        let with_bom = format!("\u{feff}{}", lines.join("\n"));
+        assert_eq!(
+            recorded_summaries(std::slice::from_ref(&graph), &with_bom)[0].missing,
+            0
         );
     }
 
