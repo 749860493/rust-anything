@@ -823,6 +823,7 @@ pub fn regex_needs_fancy(pattern: &str, flags: &str) -> bool {
                     || rest.starts_with(b"?!")
                     || rest.starts_with(b"?<=")
                     || rest.starts_with(b"?<!")
+                    || rest.starts_with(b"?P=")
                 {
                     return true;
                 }
@@ -1050,11 +1051,13 @@ mod tests {
             r"\(?!a\)",
             r"\(?<=a\)",
             r"\(?<!a\)",
+            r"\(?P=name\)",
             r"\\k<name>",
             r"[(?=]",
             r"[(?!]",
             r"[(?<=]",
             r"[(?<!]",
+            r"[(?P=name)]",
             r"[\k<name>]",
             r"[\](?=a)]",
             r"[é(?=]",
@@ -1073,6 +1076,7 @@ mod tests {
             r"(?<=a)b",
             r"(?<!a)b",
             r"(?<name>a)\k<name>",
+            r"(?P<name>a)(?P=name)",
             r"\\(?=a)",
             r"\\\k<name>",
             r"\\\1",
@@ -1086,5 +1090,6 @@ mod tests {
                 "real lookaround or backreference should need fancy regex: {fancy}"
             );
         }
+        assert!(!regex_needs_fancy(r"(?P<name>\w+)", ""));
     }
 }

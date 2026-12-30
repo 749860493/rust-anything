@@ -750,6 +750,168 @@ fn normalized_name(name: &str) -> String {
 
 // ---- scanning --------------------------------------------------------------------------------
 
+/// The pattern expression of a `re.*` call: the first positional argument or `pattern=...`,
+/// skipping comments and line continuations. Returns `None` for `*args` or missing patterns.
+fn regex_pattern_arg<'t>(call: Node<'t>, source: &str) -> Option<Node<'t>> {
+    let args = call.child_by_field_name("arguments")?;
+    let mut keyword_pattern = None;
+    let mut seen_arg = false;
+    for arg in named_children(args) {
+        if matches!(arg.kind(), "comment" | "line_continuation") {
+            continue;
+        }
+        match arg.kind() {
+            "keyword_argument" => {
+                seen_arg = true;
+                if arg
+                    .child_by_field_name("name")
+                    .is_some_and(|name| text(name, source) == "pattern")
+                {
+                    keyword_pattern = arg.child_by_field_name("value");
+                }
+            }
+            "list_splat" if !seen_arg => return None,
+            "dictionary_splat" => seen_arg = true,
+            _ if !seen_arg => return Some(arg),
+            _ => {}
+        }
+    }
+    keyword_pattern
+}
+
+/// Decode a static Python string (or bytes) literal, unwrapping parentheses and joining
+/// implicitly concatenated literals. Returns `None` for dynamic expressions or interpolations.
+fn decode_python_regex_literal(node: Node, source: &str) -> Option<String> {
+    let node = unwrap_parens(node);
+    match node.kind() {
+        "concatenated_string" => {
+            let mut out = String::new();
+            let mut count = 0;
+            for child in named_children(node) {
+                if matches!(child.kind(), "comment" | "line_continuation") {
+                    continue;
+                }
+                out.push_str(&decode_python_regex_literal(child, source)?);
+                count += 1;
+            }
+            (count > 0).then_some(out)
+        }
+        "string" => {
+            let children = named_children(node);
+            if children
+                .iter()
+                .any(|c| matches!(c.kind(), "interpolation" | "escape_interpolation"))
+            {
+                return None;
+            }
+            let start = children.iter().find(|c| c.kind() == "string_start")?;
+            let end = children.iter().rev().find(|c| c.kind() == "string_end")?;
+            let prefix = text(*start, source);
+            if prefix.contains(['t', 'T']) {
+                return None;
+            }
+            let raw = source.get(start.end_byte()..end.start_byte())?;
+            if prefix.contains(['r', 'R']) {
+                Some(raw.to_string())
+            } else {
+                Some(unescape_python_string(raw, prefix.contains(['b', 'B'])))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Decode Python string escape sequences so regex scanners inspect the runtime pattern text.
+fn unescape_python_string(raw: &str, is_bytes: bool) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    let take_hex =
+        |chars: &mut std::iter::Peekable<std::str::Chars<'_>>, n: usize| -> Option<u32> {
+            let mut copy = chars.clone();
+            let mut val = 0u32;
+            for _ in 0..n {
+                let d = copy.next()?.to_digit(16)?;
+                val = (val << 4) | d;
+            }
+            *chars = copy;
+            Some(val)
+        };
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('\\') => out.push('\\'),
+            Some('\'') => out.push('\''),
+            Some('"') => out.push('"'),
+            Some('a') => out.push('\x07'),
+            Some('b') => out.push('\x08'),
+            Some('f') => out.push('\x0c'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('v') => out.push('\x0b'),
+            Some('\n') => {}
+            Some('\r') => {
+                let _ = chars.next_if_eq(&'\n');
+            }
+            Some(d @ '0'..='7') => {
+                let mut val = d.to_digit(8).unwrap_or(0);
+                for _ in 0..2 {
+                    if let Some(next) = chars.next_if(|c| ('0'..='7').contains(c)) {
+                        val = (val << 3) | next.to_digit(8).unwrap_or(0);
+                    } else {
+                        break;
+                    }
+                }
+                out.push(char::from((val & 0xff) as u8));
+            }
+            Some('x') => {
+                if let Some(val) = take_hex(&mut chars, 2) {
+                    out.push(char::from(val as u8));
+                } else {
+                    out.push('\\');
+                    out.push('x');
+                }
+            }
+            Some('u') if !is_bytes => {
+                if let Some(val) = take_hex(&mut chars, 4) {
+                    out.push(char::from_u32(val).unwrap_or('\u{FFFD}'));
+                } else {
+                    out.push('\\');
+                    out.push('u');
+                }
+            }
+            Some('U') if !is_bytes => {
+                if let Some(val) = take_hex(&mut chars, 8) {
+                    out.push(char::from_u32(val).unwrap_or('\u{FFFD}'));
+                } else {
+                    out.push('\\');
+                    out.push('U');
+                }
+            }
+            Some('N') if !is_bytes && chars.peek() == Some(&'{') => {
+                let mut copy = chars.clone();
+                copy.next();
+                if copy.any(|ch| ch == '}') {
+                    chars = copy;
+                    out.push(' ');
+                } else {
+                    out.push('\\');
+                    out.push('N');
+                }
+            }
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
 /// The module of `import_module("a.b")`, or of `import_module(".b", __package__)`.
 fn literal_module(call: Node, source: &str) -> Option<String> {
     let args = named_children(call.child_by_field_name("arguments")?);
@@ -1185,20 +1347,12 @@ pub fn scan_in(source: &str, tree: Option<&tree_sitter::Tree>) -> FileFacts {
                 }
                 "re.compile" | "re.match" | "re.search" | "re.fullmatch" | "re.sub" | "re.subn"
                 | "re.split" | "re.findall" | "re.finditer" => {
-                    let pattern = node
-                        .child_by_field_name("arguments")
-                        .and_then(|a| named_children(a).into_iter().next())
-                        // An f-string builds its pattern at runtime.
-                        .filter(|a| {
-                            a.kind() == "string"
-                                && !named_children(*a)
-                                    .iter()
-                                    .any(|c| c.kind() == "interpolation")
-                        });
+                    let pattern = regex_pattern_arg(node, source)
+                        .and_then(|arg| decode_python_regex_literal(arg, source));
                     match pattern {
                         Some(p)
-                            if regex_needs_fancy(text(p, source), "")
-                                || crate::risks::regex_classes_differ(text(p, source)) =>
+                            if regex_needs_fancy(&p, "")
+                                || crate::risks::regex_classes_differ(&p) =>
                         {
                             add(&mut facts, Risk::RegexSyntax, node)
                         }
@@ -11692,6 +11846,118 @@ def nested_shadow() -> str:
             "{:?}",
             facts.risks
         );
+    }
+
+    #[test]
+    fn regex_risk_scan_handles_comments_kwargs_concat_and_escapes() {
+        for (src, expected) in [
+            // Leading comments must not hide static literals.
+            (
+                "import re\nre.compile(\n    # lookahead\n    r'(?=\\d{4})',\n)\n",
+                Some(Risk::RegexSyntax),
+            ),
+            (
+                "import re\nre.compile(\n    # plain\n    r'abc',\n)\n",
+                None,
+            ),
+            // Keyword argument `pattern=...` in any position.
+            (
+                "import re\nre.compile(pattern=r'(?=a)')\n",
+                Some(Risk::RegexSyntax),
+            ),
+            (
+                "import re\ndef f(s):\n    return re.sub(repl='', string=s, pattern=r'\\1')\n",
+                Some(Risk::RegexSyntax),
+            ),
+            ("import re\nre.compile(pattern=r'abc')\n", None),
+            // Parenthesized and implicitly concatenated literals.
+            (
+                "import re\nre.compile((r'(?=a)'))\n",
+                Some(Risk::RegexSyntax),
+            ),
+            ("import re\nre.compile(((r'abc')))\n", None),
+            (
+                "import re\nre.compile(\n    (\n        # note\n        r'(?=a)'\n    )\n)\n",
+                Some(Risk::RegexSyntax),
+            ),
+            (
+                "import re\nre.compile(r'(?P<w>\\w+)'\n    # separator\n    r'\\s+'\n    r'(?P=w)')\n",
+                Some(Risk::RegexSyntax),
+            ),
+            (
+                "import re\ndef f(p):\n    return re.compile(r'a' f'{p}')\n",
+                Some(Risk::DynamicRegex),
+            ),
+            // Python named backreference `(?P=name)`.
+            (
+                "import re\nre.compile(r'(?P<w>[a-z]+)(?P=w)')\n",
+                Some(Risk::RegexSyntax),
+            ),
+            // Non-raw escape decoding vs raw strings.
+            ("import re\nre.compile('\\\\d+')\n", Some(Risk::RegexSyntax)),
+            ("import re\nre.compile('\\\\1')\n", Some(Risk::RegexSyntax)),
+            ("import re\nre.compile('\\1')\n", None),
+            ("import re\nre.compile('\\\\\\\\1')\n", None),
+            ("import re\nre.compile('a\\\\(?!b)')\n", None),
+            (
+                "import re\nre.compile('a\\x28?!b)')\n",
+                Some(Risk::RegexSyntax),
+            ),
+            (
+                "import re\nre.compile('a\\u0028?!b)')\n",
+                Some(Risk::RegexSyntax),
+            ),
+            ("import re\nre.compile(b'a\\u0028?!b)')\n", None),
+            (
+                "import re\nre.compile('\\N{SPACE}(?=a)')\n",
+                Some(Risk::RegexSyntax),
+            ),
+            (
+                "import re\nre.compile('\\\\bword\\\\b')\n",
+                Some(Risk::RegexSyntax),
+            ),
+            // `\b` in a non-raw string is ASCII backspace (0x08), not a regex word boundary.
+            ("import re\nre.compile('\\bword')\n", None),
+            (
+                "import re\nre.compile(rb'(?=\\d)')\n",
+                Some(Risk::RegexSyntax),
+            ),
+            ("import re\nre.compile(b'abc')\n", None),
+            (
+                "import re\nre.compile('a\\\n\\\\d')\n",
+                Some(Risk::RegexSyntax),
+            ),
+            (
+                "import re\nre.compile('\\n' r'(?=a)')\n",
+                Some(Risk::RegexSyntax),
+            ),
+            // Truly dynamic calls stay DynamicRegex.
+            (
+                "import re\ndef f(pat):\n    return re.compile(pat)\n",
+                Some(Risk::DynamicRegex),
+            ),
+            (
+                "import re\ndef f(args):\n    return re.compile(*args)\n",
+                Some(Risk::DynamicRegex),
+            ),
+            (
+                "import re\ndef f(kw):\n    return re.compile(**kw)\n",
+                Some(Risk::DynamicRegex),
+            ),
+            (
+                "import re\ndef f(p):\n    return re.compile(r'a' + p)\n",
+                Some(Risk::DynamicRegex),
+            ),
+            ("import re\nre.compile()\n", Some(Risk::DynamicRegex)),
+        ] {
+            let facts = scan(src);
+            let actual: Vec<Risk> = [Risk::RegexSyntax, Risk::DynamicRegex]
+                .into_iter()
+                .filter(|r| facts.risks.contains_key(r))
+                .collect();
+            let expected: Vec<Risk> = expected.into_iter().collect();
+            assert_eq!(actual, expected, "unexpected regex risk for:\n{src}");
+        }
     }
 
     #[test]
