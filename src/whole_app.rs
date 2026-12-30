@@ -106,7 +106,7 @@ fn framework_pattern(lang: Lang) -> Option<&'static str> {
             r"\b(?:gin\.(?:Default|New)|echo\.New|fiber\.New|iris\.(?:Default|New)|grpc\.NewServer|chi\.New(?:Router|Mux)|mux\.NewRouter|rest\.MustNewServer|buffalo\.New|martini\.(?:Classic|New)|httprouter\.New)\("
         }
         Lang::Python => {
-            r"\b(?:Starlette|Litestar|Quart|Sanic|falcon\.(?:asgi\.)?App|falcon\.API)\(|\bBottle\(\)|\bNinjaAPI\(|\bweb\.Application\("
+            r"\b(?:Starlette|Litestar|Quart|Sanic|falcon\.(?:asgi\.)?App|falcon\.API)\(|\bBottle\(\)|\bNinjaAPI\(|\bweb\.Application\(|\.make_wsgi_app\("
         }
         Lang::Ruby => {
             r#"(?m)^require\s+["']sinatra["']|Grape::API|^\s*class\s+[\w:]+\s*<\s*Roda\s*(?:$|[;#])"#
@@ -2497,6 +2497,23 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
         ] {
             let dir = repo(&[("server.php", text)]);
             let report = crate::analyze::analyze_lang(&dir, Lang::Php).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{text}: {:?}", plan.entry_points);
+        }
+    }
+
+    #[test]
+    fn a_pyramid_app_is_a_server() {
+        for (text, shape) in [
+            (
+                "from pyramid.config import Configurator\n\nconfig = Configurator()\napp = config.make_wsgi_app()\n",
+                "server",
+            ),
+            ("def make_wsgi_app():\n    return 1\n", "library"),
+        ] {
+            let dir = repo(&[("app.py", text)]);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Python).unwrap();
             let plan = whole_app(&dir, &report);
             std::fs::remove_dir_all(&dir).unwrap();
             assert_eq!(plan.shape, shape, "{text}: {:?}", plan.entry_points);
