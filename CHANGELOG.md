@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- On Windows, `app record` recognizes repository and temporary case paths printed with forward slashes. Those paths could make the original app fail replay in a new process or after moving the repository.
+- On Windows, `app record` recognizes repository and temporary case paths printed with forward slashes. Those paths could make the original app fail replay in a new process or after moving the repository. On all platforms, a sibling such as `app.backup` keeps its own name when the repository is `app`.
 
 - Go: `bridge` names the exported methods, declared on an exported type name, that stay in Go, and explains how to expose them through top-level functions.
 

@@ -162,9 +162,11 @@ rust-anything app replay . --build "target/release/mytool"
 - The repository's own path, wherever the original prints it (a Python traceback, a Node stack),
   is recorded as `[REPO]`, as the case's working folder is recorded as `[CWD]`, so a recording
   still replays after the repository moves. On Windows this includes paths printed with
-  forward slashes or with backslashes doubled in JSON. If an older recording contains the
-  temporary case folder, record again. An older recording that holds the repository path
-  itself still replays in the folder it was recorded in.
+  forward slashes or with backslashes doubled in JSON. If the repository is `/work/app`,
+  sibling paths such as `/work/app.log` and `/work/app.backup` stay literal. Record again
+  if an older recording contains the temporary case folder or saved a sibling path as
+  `[REPO].backup`. An older recording that holds the repository path itself still replays
+  in the folder it was recorded in.
 - Error text is compared byte for byte too, by default: a port that rejects bad input with the
   same exit code but other words fails that case. A failure says why in plain words. When only
   standard error differs and the exit code (non-zero) and standard output match, the case reads

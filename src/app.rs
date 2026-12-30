@@ -1397,12 +1397,13 @@ pub(crate) fn redact_repo(text: &str, forms: &[String]) -> String {
         let mut rest = text.as_str();
         while let Some(at) = rest.find(form.as_str()) {
             let before = rest[..at].chars().last().or_else(|| out.chars().last());
-            let after = rest[at + form.len()..].chars().next();
+            let tail = &rest[at + form.len()..];
             out.push_str(&rest[..at]);
+            // A period can end a sentence or continue a sibling name like app.backup.
             let whole = !before.is_some_and(|c| name_char(c) || matches!(c, '.' | '/' | '\\'))
-                && !after.is_some_and(name_char);
+                && !tail.trim_start_matches('.').starts_with(name_char);
             out.push_str(if whole { "[REPO]" } else { form });
-            rest = &rest[at + form.len()..];
+            rest = tail;
         }
         out.push_str(rest);
         text = out;
@@ -8397,9 +8398,9 @@ mod tests {
             .to_string_lossy()
             .replace('\\', "/");
         std::fs::remove_dir_all(&root).unwrap();
-        let paths = format!("{shown}/cli.js {shown}-old/cli.js");
+        let paths = format!("{shown}/cli.js {shown}-old/cli.js {shown}.backup/cli.js");
         let expected = if cfg!(windows) {
-            format!("[REPO]/cli.js {shown}-old/cli.js")
+            format!("[REPO]/cli.js {shown}-old/cli.js {shown}.backup/cli.js")
         } else {
             // A literal backslash in a Unix directory name is not a separator.
             paths.clone()
@@ -8415,6 +8416,13 @@ mod tests {
             "File \"[REPO]/cli.py\", line 2"
         );
         assert_eq!(redact_repo("at /work/app.", &forms), "at [REPO].");
+        assert_eq!(
+            redact_repo(
+                "at /work/app. See /work/app.log or /work/app.backup/x",
+                &forms
+            ),
+            "at [REPO]. See /work/app.log or /work/app.backup/x"
+        );
         assert_eq!(
             redact_repo("/work/app-old/x /srv/work/app/x", &forms),
             "/work/app-old/x /srv/work/app/x"
