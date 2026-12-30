@@ -139,8 +139,13 @@ rust-anything app replay . --build "target/release/mytool"
   `[..]` wildcard (a line of another length, a `...` line), and `app record` fails when the original
   prints `[..]` or a `...` line itself in a field where its two runs also differ. `--normalize timestamps|uuids|key-order` (`json` is another name for `key-order`) or `--normalize name=regex` adds
   normalizers, saved with the cases. With `key-order`, the recorder sorts the keys before
-  marking changing values in two JSON documents with the same structure. For example, if
-  only a numeric timestamp changes, replay still checks the other fields. If a key appears
+  marking changing values in two JSON documents with the same structure. This also works
+  for JSON Lines when each line contains one object or array and the two runs have the
+  same number of rows with matching structures. The recording labels the JSON Lines
+  template and expands each row so that a changing number cannot hide a nearby field.
+  Replay still expects one object or array per line and checks the final newline.
+  If the same rows come out in a different order, replay checks them in any order,
+  including how many times each row occurs. If a key appears
   or disappears, an array changes length or a value becomes an object or array, the recorder
   uses the usual text comparison. Record again if an older case with a changing number fails
   against the original app. When the sorted template no longer matches the original text,

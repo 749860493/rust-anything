@@ -2838,6 +2838,53 @@ fn merge_sorted_json(a: &str, b: &str) -> Option<String> {
     Some(merged)
 }
 
+// Expanded rows could also be the output of a program printing several
+// multi-line documents. Only a JSON Lines recording requires one per line.
+// A literal [..] is already reserved in outputs that contain noise.
+const JSON_LINES_TEMPLATE: &str = "// rust-anything: JSON Lines with [..] wildcards\n";
+
+fn pretty_json_lines(text: &str) -> Option<String> {
+    let mut output = String::new();
+    for row in text.split_inclusive('\n') {
+        output.push_str(&sorted_json(row.trim(), true)?);
+        if row.ends_with('\n') {
+            output.push('\n');
+        }
+    }
+    Some(output)
+}
+
+fn merge_json_output(a: &str, b: &str) -> Option<(String, NoiseKind)> {
+    if let Some(doc) = merge_sorted_json(a, b) {
+        return Some((doc, NoiseKind::Values));
+    }
+    if !a.starts_with(['{', '[']) || a.ends_with('\n') != b.ends_with('\n') {
+        return None;
+    }
+    let count = a.lines().count();
+    if count < 2 || count != b.lines().count() || !a.lines().all(|row| row.starts_with(['{', '[']))
+    {
+        return None;
+    }
+    // Key order can conceal a permutation from the raw line comparison.
+    if same_lines_any_order(a, b) && a.lines().all(|row| sorted_json(row, false).is_some()) {
+        return Some((a.to_owned(), NoiseKind::Order));
+    }
+    // A wildcard in a compact row can swallow adjacent fields. Give each
+    // value its own line and check the shape of every pair of rows.
+    let mut merged = String::from(JSON_LINES_TEMPLATE);
+    for (x, y) in a.lines().zip(b.lines()) {
+        merged.push_str(&merge_sorted_json(
+            &sorted_json(x, true)?,
+            &sorted_json(y, true)?,
+        )?);
+    }
+    if !a.ends_with('\n') {
+        merged.pop();
+    }
+    Some((merged, NoiseKind::Values))
+}
+
 pub(crate) fn settle_text(
     norm: &Normalizers,
     a: &[u8],
@@ -2868,11 +2915,14 @@ fn settle_text_tracked(
             } else if same_lines_any_order(&a, &b) {
                 (a.into_bytes(), Some(NoiseKind::Order), false)
             } else if let Some((x, y)) = sorted
-                && let Some(merged) = merge_sorted_json(&x, &y)
+                && let Some((merged, kind)) = merge_json_output(&x, &y)
             {
+                if kind == NoiseKind::Order {
+                    return (a.into_bytes(), Some(kind), false);
+                }
                 *json_layout |=
                     !text_matches(&merged, &a, None) || !text_matches(&merged, &b, None);
-                (merged.into_bytes(), Some(NoiseKind::Values), false)
+                (merged.into_bytes(), Some(kind), false)
             } else {
                 let merged = merge_noise(&a, &b);
                 let kind = if merged.split('\n').any(|l| l == "...") {
@@ -4771,10 +4821,14 @@ fn comparison_texts(
     unordered: bool,
 ) -> (String, String, bool) {
     let actual = norm.apply(raw);
-    if norm.key_order
-        && wild
-        && !unordered
-        && has_wildcard_text(text)
+    let json_template = norm.key_order && wild && !unordered && has_wildcard_text(text);
+    if json_template && let Some(rows) = text.strip_prefix(JSON_LINES_TEMPLATE) {
+        return match pretty_json_lines(&actual) {
+            Some(output) => (rows.to_owned(), output, false),
+            None => (text.to_owned(), actual, true),
+        };
+    }
+    if json_template
         && (text.starts_with("{\n") && text.ends_with("}\n")
             || text.starts_with("[\n") && text.ends_with("]\n"))
     {
@@ -4845,6 +4899,15 @@ pub(crate) fn compare_with(
                 "(lines compared in any order: the original's own runs disagreed on it)\n{}",
                 render_diff(&el.join("\n"), &al.join("\n"), tol)
             )));
+        }
+        if retry_raw && let Some(rows) = template.strip_prefix(JSON_LINES_TEMPLATE) {
+            // A mask can make a row invalid JSON. Only use the unmasked
+            // output for the match, never in the diagnostic.
+            let Some(output) = pretty_json_lines(raw) else {
+                return Some("expected one JSON object or array per line\n".to_owned());
+            };
+            return (!text_matches(rows, &output, tol))
+                .then(|| "JSON Lines values differ after normalization\n".to_owned());
         }
         if text_matches(&e, &a, tol) {
             return None;
@@ -7704,6 +7767,79 @@ mod tests {
             None
         );
         assert!(compare(&norm, &recorded, br#"[{"n":3},{}]"#, false, false).is_some());
+    }
+
+    #[test]
+    fn key_order_records_changing_numbers_in_json_lines() {
+        let mut norm = norm_with_tolerance(None);
+        norm.key_order = true;
+        for ending in ["", "\n"] {
+            let rows = |s: &str| format!("{s}\n{{\"ok\":true}}{ending}");
+            let first = rows(r#"{"n":1,"id":7}"#);
+            let second = rows(r#"{"n":2,"id":7}"#);
+            let mut layout = false;
+            let (recorded, noise, _) =
+                settle_text_tracked(&norm, first.as_bytes(), second.as_bytes(), &mut layout);
+            assert_eq!(noise, Some(NoiseKind::Values));
+            let replay = |s: &str| compare(&norm, &recorded, s.as_bytes(), false, false);
+            assert_eq!(replay(&first), None);
+            assert_eq!(replay(&second), None);
+            assert_eq!(replay(&rows(r#"{ "id": 7, "n": 3 }"#)), None);
+            assert!(layout);
+            assert!(replay(&rows(r#"{"n":3,"id":8}"#)).is_some());
+            assert!(replay(&rows(r#"{"n":3,"id":7,"z":0}"#)).is_some());
+            assert!(replay(&first.replace("true", "false")).is_some());
+            let expanded =
+                format!("{{\n  \"id\": 7,\n  \"n\": 1\n}}\n{{\n  \"ok\": true\n}}{ending}");
+            assert!(replay(&expanded).is_some());
+            assert!(replay(&first.replace('\n', "\n{}\n")).is_some());
+            assert!(replay(&format!("{first}\n")).is_some());
+        }
+    }
+
+    #[test]
+    fn key_order_keeps_json_lines_compatible_with_masks_and_compact_templates() {
+        let mut norm = norm_with_tolerance(None);
+        norm.key_order = true;
+        let old = b"[]\n{}\n{\"n\":\"[..]\"}\n";
+        let actual = b"[]\n{}\n{\"n\":\"changed\"}\n";
+        assert_eq!(compare(&norm, old, actual, false, false), None);
+
+        norm.patterns.push(Regex::new("[0-9]{10}").unwrap());
+        let first = b"{\"id\":7,\"n\":1}\n{\"ok\":true}";
+        let second = b"{\"id\":7,\"n\":2}\n{\"ok\":true}";
+        let (recorded, _, _) = settle_text(&norm, first, second);
+        let replay = |s: &[u8]| compare(&norm, &recorded, s, false, false);
+        assert_eq!(replay(b"{\"id\":7,\"n\":1700000001}\n{\"ok\":true}"), None);
+        let diff = replay(b"{\"id\":8,\"n\":1700000001}\n{\"ok\":true}").unwrap();
+        assert!(diff.contains("values differ"), "{diff}");
+        assert!(!diff.contains("1700000001"), "{diff}");
+    }
+
+    #[test]
+    fn key_order_distinguishes_a_json_lines_permutation_from_changing_ids() {
+        let mut norm = norm_with_tolerance(None);
+        norm.key_order = true;
+        let a = b"{\"n\":1,\"id\":7}\n{\"n\":2,\"id\":8}\n";
+        let b = b"{\"id\":8,\"n\":2}\n{\"id\":7,\"n\":1}\n";
+        let (recorded, kind, _) = settle_text(&norm, a, b);
+        assert_eq!(kind, Some(NoiseKind::Order));
+        assert_eq!(compare(&norm, &recorded, b, false, true), None);
+        let changed = b"{\"id\":8,\"n\":2}\n{\"id\":8,\"n\":2}\n";
+        assert!(compare(&norm, &recorded, changed, false, true).is_some());
+    }
+
+    #[test]
+    fn key_order_keeps_stable_fields_between_noisy_json_lines_values() {
+        let mut norm = norm_with_tolerance(None);
+        norm.key_order = true;
+        let first = b"[]\n{\"z\":1,\"id\":7,\"a\":\"new\"}\n";
+        let second = b"[]\n{\"z\":2,\"id\":7,\"a\":\"in progress\"}\n";
+        let (recorded, _, _) = settle_text(&norm, first, second);
+        let replay = |s: &[u8]| compare(&norm, &recorded, s, false, false);
+        assert_eq!(replay(first), None);
+        assert_eq!(replay(second), None);
+        assert!(replay(b"[]\n{\"a\":\"done\",\"id\":8,\"z\":3}\n").is_some());
     }
 
     #[test]
