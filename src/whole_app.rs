@@ -108,7 +108,7 @@ fn framework_pattern(lang: Lang) -> Option<&'static str> {
         Lang::Python => {
             r"\b(?:Starlette|Litestar|Quart|Sanic|falcon\.(?:asgi\.)?App)\(|\bBottle\(\)|tornado\.web\.Application\(|\bNinjaAPI\(|(?:aiohttp\.)?web\.Application\("
         }
-        Lang::Ruby => r#"(?m)^require\s+["']sinatra["']"#,
+        Lang::Ruby => r#"(?m)^require\s+["']sinatra["']|Grape::API"#,
         Lang::Java | Lang::Kotlin => {
             r"\b(?:Javalin\.create\(|Micronaut\.run\(|Quarkus\.(?:run\(\s*(?:\*?\w+\s*)?\)|waitForExit\())"
         }
@@ -2241,6 +2241,23 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
         ] {
             let dir = repo(&[("api.py", text)]);
             let report = crate::analyze::analyze_lang(&dir, Lang::Python).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{text}: {:?}", plan.entry_points);
+        }
+    }
+
+    #[test]
+    fn a_grape_api_is_a_server() {
+        for (text, shape) in [
+            (
+                "class API < Grape::API\n  get :hello do\n    { hello: 'world' }\n  end\nend\n",
+                "server",
+            ),
+            ("class API\n  def hello\n  end\nend\n", "library"),
+        ] {
+            let dir = repo(&[("api.rb", text)]);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Ruby).unwrap();
             let plan = whole_app(&dir, &report);
             std::fs::remove_dir_all(&dir).unwrap();
             assert_eq!(plan.shape, shape, "{text}: {:?}", plan.entry_points);
