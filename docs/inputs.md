@@ -22,6 +22,9 @@ to read `src/harness.rs` or `src/fuzz.rs` to learn them.
    are recorded instead. `--count 0` adds none.
 4. **Your inputs**: `--inputs` lines and `--from-tests` calls. A string argument of an `--inputs`
    line that holds JSON (or base64 JSON) also gets calls with its inner values changed.
+   For TypeScript and JavaScript, `--from-tests` saves the test file and line in `from` when
+   the stack provides them. Files under the test process's working directory use relative paths
+   with forward slashes, such as `tests/add numbers.test.ts`, including on Windows.
 5. **Classes**: every state the class reaches (`explore`).
 6. **Inputs for the conditions nobody reached** (TS/JS and Python): see
    [below](#inputs-for-conditions-no-input-reached).

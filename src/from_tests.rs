@@ -729,18 +729,28 @@ __CODEC__
       const state = globalThis.expect?.getState?.()
       if (state && typeof state.currentTestName === 'string' && state.currentTestName) from.test = state.currentTestName
       const cwd = globalThis.process?.cwd?.() ?? ''
+      const path = globalThis.process.getBuiltinModule('node:path')
+      const url = globalThis.process.getBuiltinModule('node:url')
       let self = null
       let fallback = null
       for (const frame of globalThis.String(new globalThis.Error().stack ?? '').split('\n')) {
-        const m = /((?:file:\/\/)?(?:\/|[A-Za-z]:[\\/])[^():]*):(\d+):\d+\)?\s*$/.exec(frame)
+        // Consume the function name first: even "/test" can name a method.
+        // The location itself can contain a drive letter and parentheses.
+        const m = /^\s*(?:at )?(?:.*? \(|async )?((?:file:\/\/|[A-Za-z]:[\\/]|\/|\\\\).+):(\d+):\d+\)?\s*$/.exec(frame)
         if (!m) continue
-        const file = m[1].replace(/^file:\/\//, '')
+        let file = m[1]
+        // ESM frames use file URLs. A CommonJS path can contain a literal %20.
+        if (file.startsWith('file://')) {
+          try { file = url.fileURLToPath(file) } catch { continue }
+        }
         if (self === null) {
           self = file
           continue
         }
         if (file === self || file.includes('node_modules')) continue
-        const rel = cwd && file.startsWith(cwd + '/') ? file.slice(cwd.length + 1) : file
+        const relative = path.relative(cwd, file)
+        const outside = relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)
+        const rel = outside ? file : relative.split(path.sep).join('/')
         const at = { file: rel, line: globalThis.Number(m[2]) }
         if (/(^|[\\/._-])(test|spec)s?([\\/._-]|$)|__tests__/.test(rel)) {
           fallback = at
@@ -2024,6 +2034,45 @@ mod tests {
         assert_eq!(cap.per_function.get("add"), Some(&11));
         assert_eq!(cap.stopped_at_bytes, None);
         assert_eq!(cap.capped_notice(), None);
+    }
+
+    #[test]
+    fn js_hook_decodes_file_urls_but_keeps_literal_commonjs_paths() {
+        if !have_node() {
+            return;
+        }
+        let (_, m) = unit("js paths", LIB);
+        std::fs::write(m.root.join("package.json"), r#"{"type":"module"}"#).unwrap();
+        std::fs::create_dir(m.root.join("suite (one)")).unwrap();
+        let crate_dir = m.root.join("port");
+        save_manifest(&crate_dir, &m);
+        for (file, source) in [
+            (
+                "suite (one)/add #1.test.ts",
+                "import { add } from '../lib.ts'\nadd(1, 2)\n",
+            ),
+            (
+                "suite (one)/named.test.mjs",
+                "import { add } from '../lib.ts'\n({ '/test'() { add(1, 2) } })['/test']()\n",
+            ),
+            (
+                "suite (one)/add%20.test.cjs",
+                "import('../lib.ts').then(({ add }) => {\n  add(3, 4)\n})\n",
+            ),
+        ] {
+            std::fs::write(m.root.join(file), source).unwrap();
+            let (cap, _) = capture_with_max_bytes(
+                &crate_dir,
+                &["node".into(), file.into()],
+                DEFAULT_MAX_BYTES,
+            )
+            .unwrap();
+            assert!(cap.tests_passed);
+            let input: serde_json::Value = serde_json::from_str(&read(&cap.inputs)).unwrap();
+            assert_eq!(input["from"]["file"], file);
+            assert_eq!(input["from"]["line"], 2);
+        }
+        let _ = std::fs::remove_dir_all(&m.root);
     }
 
     #[test]

@@ -32,6 +32,8 @@
 
 - Python: `diff`, custom batch checks and `shadow` now catch a changed or missing `OSError` filename, second filename or Windows error code without `--messages`. Python keeps those fields outside `args`.
 
+- `record --from-tests` now stores relative TS/JS test paths on Windows and decodes file URLs. A space or parenthesis in a path could leave an escaped or truncated filename in `cases.jsonl`.
+
 - TS/JS: `record`, `diff` and `shadow` now read stdout as one UTF-8 stream per call. Splitting a character across writes could make a correct port fail and a port printing replacement characters pass.
 
 - Go: `shadow` now reports a mismatch when the port returns a different sentinel error with the same message. Regenerate the shadow package to pick up the check.
