@@ -609,16 +609,39 @@ fn initializer_target_type<'t>(
     }
 }
 
+fn is_regex_type(ty: &str) -> bool {
+    let plain = ty.strip_suffix('?').unwrap_or(ty);
+    let plain = plain.strip_prefix("global::").unwrap_or(plain);
+    plain
+        .strip_prefix("System.Text.RegularExpressions.")
+        .unwrap_or(plain)
+        == "Regex"
+}
+
 fn target_typed_creation_type_node<'t>(node: Node<'t>, source: &str) -> Option<Node<'t>> {
     let mut child = node;
     let mut parent = node.parent();
     while let Some(ancestor) = parent {
         match ancestor.kind() {
-            "argument" | "argument_list" => return None,
+            "argument"
+            | "argument_list"
+            | "block"
+            | "accessor_list"
+            | "accessor_declaration"
+            | "lambda_expression"
+            | "anonymous_method_expression"
+            | "local_function_statement" => return None,
+            "cast_expression" => {
+                return (ancestor.child_by_field_name("value") == Some(child))
+                    .then(|| ancestor.child_by_field_name("type"))
+                    .flatten();
+            }
             "initializer_expression" => {
                 return initializer_target_type(node, child, ancestor, source);
             }
-            "variable_declaration" => return ancestor.child_by_field_name("type"),
+            "variable_declaration" | "property_declaration" => {
+                return ancestor.child_by_field_name("type");
+            }
             _ => {}
         }
         child = ancestor;
@@ -720,31 +743,22 @@ pub fn scan(source: &str) -> FileFacts {
                 _ => {}
             }
         }
-        "object_creation_expression" => {
-            let ty = node
-                .child_by_field_name("type")
-                .map(|t| compact_text(t, source))
-                .unwrap_or_default();
-            let plain = ty.strip_prefix("global::").unwrap_or(&ty);
-            if plain
-                .strip_prefix("System.Text.RegularExpressions.")
-                .unwrap_or(plain)
-                == "Regex"
-            {
-                let pattern = node
-                    .child_by_field_name("arguments")
-                    .and_then(|a| regex_pattern_arg(a, 0, source));
+        "object_creation_expression" | "implicit_object_creation_expression" => {
+            let Some(ty_node) = creation_type_node(node, source) else {
+                return;
+            };
+            let ty = compact_text(ty_node, source);
+            if is_regex_type(&ty) {
+                let args = node.child_by_field_name("arguments").or_else(|| {
+                    named_children(node)
+                        .into_iter()
+                        .find(|c| c.kind() == "argument_list")
+                });
+                let pattern = args.and_then(|a| regex_pattern_arg(a, 0, source));
                 if let Some(risk) = pattern_risk(pattern, source) {
                     add(&mut facts, risk, node);
                 }
             } else if unordered_collection_type(&ty) {
-                add(&mut facts, Risk::UnorderedIteration, node);
-            }
-        }
-        "implicit_object_creation_expression" => {
-            if target_typed_creation_type_node(node, source)
-                .is_some_and(|ty| unordered_collection_type(&compact_text(ty, source)))
-            {
                 add(&mut facts, Risk::UnorderedIteration, node);
             }
         }
@@ -793,8 +807,10 @@ fn regex_pattern_arg<'t>(
         .iter()
         .copied()
         .find(|a| {
-            a.child_by_field_name("name")
-                .is_some_and(|n| text(n, source) == "pattern")
+            a.child_by_field_name("name").is_some_and(|n| {
+                let name = text(n, source);
+                name.strip_prefix('@').unwrap_or(name) == "pattern"
+            })
         })
         .or_else(|| args.get(positional_index).copied())?;
     let name_node = arg.child_by_field_name("name");
@@ -5300,5 +5316,73 @@ class C { bool F(string s) => Regex.IsMatch(s, @"(?<=\"")x"""); }"#;
         assert_eq!(facts.parse_errors, 0);
         assert!(facts.risks.contains_key(&Risk::RegexSyntax));
         assert!(!facts.risks.contains_key(&Risk::DynamicRegex));
+    }
+
+    #[test]
+    fn target_typed_new_regex_detects_syntax_and_dynamic_risks() {
+        for (src, expected) in [
+            (
+                r#"class T { void F() { Regex a = new(@"(?<=foo)bar"); } }"#,
+                Risk::RegexSyntax,
+            ),
+            (
+                r#"class T { void F(string dynamicPattern) { Regex b = new(dynamicPattern); } }"#,
+                Risk::DynamicRegex,
+            ),
+            (
+                r#"class T { void F() { Regex? c = new(pattern: @"(?<=foo)bar"); } }"#,
+                Risk::RegexSyntax,
+            ),
+            (
+                r#"class T { static string pat = ""; public Regex Prop { get; } = new(pat); }"#,
+                Risk::DynamicRegex,
+            ),
+            (
+                r#"class T { void F() { Dictionary<string, Regex> m = new() { ["k"] = new(@"(?<=a)b") }; } }"#,
+                Risk::RegexSyntax,
+            ),
+            (
+                r#"class T { void F() { Regex r = new(options: RegexOptions.None, @pattern: @"(?<=a)b"); } }"#,
+                Risk::RegexSyntax,
+            ),
+            (
+                r#"class T { void F() { object o = (Regex)new(@"(?<=a)b"); } }"#,
+                Risk::RegexSyntax,
+            ),
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(
+                facts.risks.contains_key(&expected),
+                "expected {expected:?} for {src}, got {:?}",
+                facts.risks
+            );
+            let other = if expected == Risk::RegexSyntax {
+                Risk::DynamicRegex
+            } else {
+                Risk::RegexSyntax
+            };
+            assert!(
+                !facts.risks.contains_key(&other),
+                "unexpected {other:?} for {src}, got {:?}",
+                facts.risks
+            );
+        }
+
+        for src in [
+            r#"class T { void F() { Regex ok = new(@"^\d+$"); } }"#,
+            r#"class T { void F() { Regex ok2 = new(pattern: /* digits */ @"^\d+$"); } }"#,
+            r#"class T { string pat = ""; public Regex Prop { get { var x = new Foo(pat); return new(@"^\d+$"); } } }"#,
+            r#"class T { System.Text.RegularExpressions.Regex R => ((System.DateTime)new(2024, 1, 1)).Day == 1 ? new("a") : new("b"); }"#,
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(
+                !facts.risks.contains_key(&Risk::RegexSyntax)
+                    && !facts.risks.contains_key(&Risk::DynamicRegex),
+                "unexpected regex risk for {src}: {:?}",
+                facts.risks
+            );
+        }
     }
 }
