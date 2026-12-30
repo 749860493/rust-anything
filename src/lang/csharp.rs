@@ -631,6 +631,11 @@ fn target_typed_creation_type_node<'t>(node: Node<'t>, source: &str) -> Option<N
             | "lambda_expression"
             | "anonymous_method_expression"
             | "local_function_statement" => return None,
+            "cast_expression" => {
+                return (ancestor.child_by_field_name("value") == Some(child))
+                    .then(|| ancestor.child_by_field_name("type"))
+                    .flatten();
+            }
             "initializer_expression" => {
                 return initializer_target_type(node, child, ancestor, source);
             }
@@ -802,8 +807,10 @@ fn regex_pattern_arg<'t>(
         .iter()
         .copied()
         .find(|a| {
-            a.child_by_field_name("name")
-                .is_some_and(|n| text(n, source) == "pattern")
+            a.child_by_field_name("name").is_some_and(|n| {
+                let name = text(n, source);
+                name.strip_prefix('@').unwrap_or(name) == "pattern"
+            })
         })
         .or_else(|| args.get(positional_index).copied())?;
     let name_node = arg.child_by_field_name("name");
@@ -5334,6 +5341,14 @@ class C { bool F(string s) => Regex.IsMatch(s, @"(?<=\"")x"""); }"#;
                 r#"class T { void F() { Dictionary<string, Regex> m = new() { ["k"] = new(@"(?<=a)b") }; } }"#,
                 Risk::RegexSyntax,
             ),
+            (
+                r#"class T { void F() { Regex r = new(options: RegexOptions.None, @pattern: @"(?<=a)b"); } }"#,
+                Risk::RegexSyntax,
+            ),
+            (
+                r#"class T { void F() { object o = (Regex)new(@"(?<=a)b"); } }"#,
+                Risk::RegexSyntax,
+            ),
         ] {
             let facts = scan(src);
             assert_eq!(facts.parse_errors, 0, "{src}");
@@ -5342,12 +5357,23 @@ class C { bool F(string s) => Regex.IsMatch(s, @"(?<=\"")x"""); }"#;
                 "expected {expected:?} for {src}, got {:?}",
                 facts.risks
             );
+            let other = if expected == Risk::RegexSyntax {
+                Risk::DynamicRegex
+            } else {
+                Risk::RegexSyntax
+            };
+            assert!(
+                !facts.risks.contains_key(&other),
+                "unexpected {other:?} for {src}, got {:?}",
+                facts.risks
+            );
         }
 
         for src in [
             r#"class T { void F() { Regex ok = new(@"^\d+$"); } }"#,
             r#"class T { void F() { Regex ok2 = new(pattern: /* digits */ @"^\d+$"); } }"#,
             r#"class T { string pat = ""; public Regex Prop { get { var x = new Foo(pat); return new(@"^\d+$"); } } }"#,
+            r#"class T { System.Text.RegularExpressions.Regex R => ((System.DateTime)new(2024, 1, 1)).Day == 1 ? new("a") : new("b"); }"#,
         ] {
             let facts = scan(src);
             assert_eq!(facts.parse_errors, 0, "{src}");
