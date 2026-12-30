@@ -77,6 +77,9 @@ original throws, and needs a recorded failing case for every function that fails
 
 **Will my app's API change?** No. Callers import the same functions (or the shadow module, which
 runs both and returns the original's result while you build confidence).
+For TypeScript and JavaScript functions that change arguments or print, `shadow` runs the
+port on copies of the arguments. It preserves the distinction between a Node.js `Buffer`
+and a plain `Uint8Array` when comparing the arguments after the call.
 
 **Is Rust always faster?** No, and rust-anything says so. A small function called once per item
 is often slower in Rust, because each call crosses a bridge; V8, the JVM and Go run such functions
