@@ -11,6 +11,8 @@
 
 - With `--normalize key-order`, JSON Lines output now replays when a number changes between runs. Replay still checks the stable fields on each line and the number of rows.
 
+- For cases recorded with `--normalize key-order`, `app replay` still masks JSON keys when a changing number first matches a pattern on replay. Sorting the original keys could reject a valid result or miss a duplicate key after normalization.
+
 - On Windows, `app record` recognizes repository and temporary case paths printed with forward slashes. Those paths could make the original app fail replay in a new process or after moving the repository. On all platforms, a sibling such as `app.backup` keeps its own name when the repository is `app`.
 
 - `app record --http` no longer skips curl examples that group `-G` with other short flags, such as `curl -sG` or `curl -GsS`.

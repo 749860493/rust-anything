@@ -144,6 +144,9 @@ rust-anything app replay . --build "target/release/mytool"
   same number of rows with matching structures. The recording labels the JSON Lines
   template and expands each row so that a changing number cannot hide a nearby field.
   Replay still expects one object or array per line and checks the final newline.
+  If a changing number first matches a regex on replay, the saved wildcard can
+  match the number directly. Replay still applies the regex to object keys before
+  sorting them, both for a single JSON document and for JSON Lines.
   If the same rows come out in a different order, replay checks them in any order,
   including how many times each row occurs. If a key appears
   or disappears, an array changes length or a value becomes an object or array, the recorder
