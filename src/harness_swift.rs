@@ -713,6 +713,18 @@ fn same(expected: &Map<String, Value>, actual: &Map<String, Value>, text: bool) 
     }
 }
 
+/// The recorded cases, read from a file that may start with a UTF-8 BOM: editors on some
+/// platforms write one, and it belongs to the file, not to the first case.
+fn read_cases(path: &Path) -> Result<Vec<Value>> {
+    let text = std::fs::read_to_string(path)?;
+    crate::lang::without_bom(&text)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(crate::harness::parse_deep)
+        .collect::<serde_json::Result<_>>()
+        .with_context(|| format!("reading {}", path.display()))
+}
+
 pub fn diff(crate_dir: &Path, m: &Manifest) -> Result<DiffOutcome> {
     crate::harness::with_recording(crate_dir, |input| diff_from(crate_dir, m, input))
         .map(|(result, _)| result)
@@ -736,12 +748,7 @@ pub(crate) fn diff_from(
             crate::app::cli_path(crate_dir)
         );
     }
-    let cases: Vec<Value> = std::fs::read_to_string(&path)?
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(crate::harness::parse_deep)
-        .collect::<serde_json::Result<_>>()
-        .with_context(|| format!("reading {}", path.display()))?;
+    let cases = read_cases(&path)?;
     let driver = prepare(crate_dir, m, true)?;
     let ran = run_cases(&driver.exe, &cases, "Swift driver (diff)", None)?;
     let mut outcome = DiffOutcome {
@@ -806,11 +813,7 @@ pub fn bench(crate_dir: &Path, m: &Manifest, min_ms: u64) -> Result<Vec<BenchRow
     // The driver reads one JSON array, while `cases.jsonl` holds one case per line. A case the
     // original trapped on cannot be timed: the trap ends the whole process, which is why `diff`
     // restarts the driver after one (review of #1052).
-    let cases: Vec<serde_json::Value> = std::fs::read_to_string(&path)?
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(crate::harness::parse_deep)
-        .collect::<serde_json::Result<Vec<serde_json::Value>>>()?;
+    let cases: Vec<serde_json::Value> = read_cases(&path)?;
     let cases: Vec<serde_json::Value> = cases
         .into_iter()
         .filter(|c| c["error_type"].as_str() != Some("trap"))
@@ -1159,5 +1162,15 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&solo);
+    }
+
+    #[test]
+    fn bench_and_diff_cases_saved_with_a_utf8_bom_are_read() {
+        let dir = crate::app::temp_dir("swift-bom-cases").unwrap();
+        let path = dir.join(CASES);
+        std::fs::write(&path, "\u{feff}{\"fn\":\"twice\",\"args\":[2],\"ok\":4}\n").unwrap();
+        let cases = read_cases(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(cases.len(), 1);
     }
 }
