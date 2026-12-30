@@ -6641,6 +6641,7 @@ export async function resolve(specifier, context, next) {
 /// Encoding shared by the record, diff and shadow scripts. Lossless for what a JS caller
 /// can observe: `undefined`, `NaN`, `-0`, BigInt, Map/Set order, key order, lone surrogates.
 pub const CODEC_JS: &str = r#"
+const snapshotCycles = new WeakSet()
 const enc = (v, stack = []) => {
   if (v === undefined) return { $undefined: true }
   if (typeof v === 'number') {
@@ -6655,7 +6656,7 @@ const enc = (v, stack = []) => {
   if (typeof v === 'function') return { $function: v.name }
   if (typeof v === 'symbol') return { $symbol: String(v.description) }
   if (v === null || typeof v !== 'object') return v
-  if (stack.includes(v)) return { $cycle: true }
+  if (stack.includes(v) || snapshotCycles.has(v)) return { $cycle: true }
   const next = [...stack, v]
   if (Array.isArray(v)) return v.map(x => enc(x, next))
   if (typeof Buffer !== 'undefined' && Buffer.isBuffer(v)) return { $buffer: [...v] }
@@ -6807,11 +6808,14 @@ const exported = (mod, name) => {
 "#;
 
 const SNAPSHOT_JS: &str = r#"
-// Put this sentinel on the encoder's stack so a cycle stays distinct from { $cycle: true } data.
-const snapshotCycle = {}
 const withoutAccessors = (v, stack = []) => {
   if (v === null || typeof v !== 'object') return v
-  if (stack.includes(v)) return snapshotCycle
+  if (stack.includes(v)) {
+    // Different ancestors can be keys in the same Map or members of the same Set.
+    const ref = {}
+    snapshotCycles.add(ref)
+    return ref
+  }
   const next = [...stack, v]
   if (Array.isArray(v)) return v.map(x => withoutAccessors(x, next))
   if (v instanceof Map) return new Map([...v].map(([k, x]) => [withoutAccessors(k, next), withoutAccessors(x, next)]))
@@ -6825,7 +6829,7 @@ const withoutAccessors = (v, stack = []) => {
 const snapshot = (instance, ignore = []) => {
   const fields = withoutAccessors(instance)
   if (Object.getPrototypeOf(fields) === Object.prototype) for (const k of ignore) delete fields[k]
-  return enc(fields, [snapshotCycle])
+  return enc(fields)
 }
 "#;
 
@@ -8659,6 +8663,14 @@ self.link = self
 const literal = { link: { $cycle: true } }
 assert(same(snapshot(self), literal), 'snapshot lost its cycle')
 assert(!same(snapshot(self), snapshot(literal)), 'literal cycle marker in a snapshot')
+const root = { child: {} }
+const child = root.child
+child.refs = new Map([[root, 'first'], [child, 'second']])
+child.members = new Set([root, child])
+const saved = snapshot(root).child
+const cycle = { $cycle: true }
+assert(same(saved.refs, { $map: [[cycle, 'first'], [cycle, 'second']] }), 'lost an ancestor key')
+assert(same(saved.members, { $set: [cycle, cycle] }), 'lost an ancestor member')
 assert(enc(o).count === 1 && reads === 4, 'answers still read getters')
 "#
         );
