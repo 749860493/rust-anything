@@ -237,10 +237,7 @@ pub fn scan(source: &str) -> FileFacts {
         "attribute_specifier" | "attribute_declaration" if has_platform_attribute(node, source) => {
             add(&mut facts, Risk::PlatformSpecific, node)
         }
-        "preproc_call"
-            if text(node, source).trim_start().starts_with("#pragma")
-                && text(node, source).contains("pack") =>
-        {
+        "preproc_call" if is_pragma_pack(node, source) => {
             add(&mut facts, Risk::PlatformSpecific, node)
         }
         "null" => add(&mut facts, Risk::NullReferences, node),
@@ -249,6 +246,36 @@ pub fn scan(source: &str) -> FileFacts {
         _ => {}
     });
     facts
+}
+
+fn is_pragma_pack(node: Node<'_>, source: &str) -> bool {
+    let Some(dir) = node.child_by_field_name("directive") else {
+        return false;
+    };
+    if text(dir, source)
+        .trim_start()
+        .strip_prefix('#')
+        .map(str::trim)
+        != Some("pragma")
+    {
+        return false;
+    }
+    let Some(arg) = node.child_by_field_name("argument") else {
+        return false;
+    };
+    let mut rest = text(arg, source).trim_start();
+    while let Some(after_open) = rest.strip_prefix("/*") {
+        let Some(end) = after_open.find("*/") else {
+            return false;
+        };
+        rest = after_open[end + 2..].trim_start();
+    }
+    rest.strip_prefix("pack").is_some_and(|after| {
+        after
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
+    })
 }
 
 fn is_platform_attr_name(name: &str) -> bool {
@@ -3539,6 +3566,30 @@ __attribute__((noinline)) int quoted(int x) { return x + ("visibility(\"hidden\"
             "[[gnu::packed]] int x;",
             "__attribute__((aligned(16))) int buf;",
             r#"__attribute__((section(".rodata"))) const int x = 1;"#,
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(facts.risks.contains_key(&Risk::PlatformSpecific), "{src}");
+        }
+    }
+
+    #[test]
+    fn pragma_pack_matches_directive_token_not_substring() {
+        for src in [
+            "#pragma comment(lib, \"msgpack.lib\")\n",
+            "#pragma message(\"repack buffers\")\n",
+            "#pragma region package\n#pragma endregion\n",
+            "#pragma once // pack structs\n",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(!facts.risks.contains_key(&Risk::PlatformSpecific), "{src}");
+        }
+
+        for src in [
+            "#pragma pack(1)\n",
+            "# pragma pack(push, 1)\n",
+            "#pragma /* align */ pack(pop)\n",
         ] {
             let facts = scan(src);
             assert_eq!(facts.parse_errors, 0, "{src}");
