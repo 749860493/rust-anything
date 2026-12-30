@@ -3206,12 +3206,12 @@ pub fn shadow(m: &Manifest, original: &str) -> String {
                 }
             })
             .collect();
-        let errors_text = |v: &[String]| -> Vec<String> {
+        let comparison_values = |v: &[String]| -> Vec<String> {
             v.iter()
                 .zip(&all)
                 .map(|(n, t)| {
                     if t == "error" {
-                        format!("errText({n})")
+                        format!("errorValue({n})")
                     } else {
                         n.clone()
                     }
@@ -3282,8 +3282,8 @@ pub fn shadow(m: &Manifest, original: &str) -> String {
         } else {
             format!("return {}", names.join(", "))
         };
-        let mut want = errors_text(&names);
-        let mut got = errors_text(&back);
+        let mut want = comparison_values(&names);
+        let mut got = comparison_values(&back);
         for i in &changed {
             want.push(arg_names[*i].clone());
             let t = f.params[*i].native_type.as_deref().unwrap_or("any");
@@ -3318,7 +3318,21 @@ pub fn shadow(m: &Manifest, original: &str) -> String {
     if need_byte_slice_check {
         out.push_str(BYTE_SLICE_CHECK_GO);
     }
-    out.push_str("\nfunc errText(err error) any {\n\tif err == nil {\n\t\treturn nil\n\t}\n\treturn err.Error()\n}\n");
+    out.push_str("\nfunc errorValue(err error) any {\n\tif err == nil {\n\t\treturn nil\n\t}\n");
+    if remap_sentinels {
+        // Both sides now use the original's sentinels. Compare what errors.Is observes,
+        // including wrapped errors and aliases, even when their messages are identical.
+        out.push_str("\tvar matches []string\n");
+        for s in &sentinels {
+            let n = &s.name;
+            let _ = writeln!(
+                out,
+                "\tif errors.Is(err, orig.{n}) {{\n\t\tmatches = append(matches, \"{n}\")\n\t}}"
+            );
+        }
+        out.push_str("\tif len(matches) != 0 {\n\t\treturn []any{err.Error(), matches}\n\t}\n");
+    }
+    out.push_str("\treturn err.Error()\n}\n");
     out
 }
 
@@ -3930,25 +3944,26 @@ func Label(mode string, orig string) string { return mode + orig }"#,
         assert_eq!(local_types("map[string][]Point"), ["Point"]);
     }
 
-    #[test]
-    fn maps_sentinel_errors_in_wrapper_driver_and_shadow() {
-        let dir =
-            std::env::temp_dir().join(format!("rust-anything-go-sentinels-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+    fn sentinel_manifest(dir: &std::path::Path) -> Manifest {
         std::fs::create_dir_all(dir.join("store")).unwrap();
         let src = r#"package store
 
 import "errors"
+import "fmt"
 
 var (
 	ErrNotFound = errors.New("not found")
 	ErrAlias    error = ErrNotFound
+	ErrMissing  = errors.New("not found")
 	ErrBadInput = errors.New("bad input")
 )
 
 func Lookup(id int) (string, error) {
 	if id < 0 {
 		return "", ErrBadInput
+	}
+	if id >= 3 {
+		return "", fmt.Errorf("lookup: %w", ErrNotFound)
 	}
 	return "", ErrNotFound
 }
@@ -3966,9 +3981,9 @@ func Lookup(id int) (string, error) {
         )
         .unwrap();
         let exports = crate::lang::go::exports("store/store.go", src);
-        let manifest = Manifest {
+        Manifest {
             schema: String::new(),
-            root: dir.clone(),
+            root: dir.to_path_buf(),
             root_written: None,
             unit: "store/".into(),
             language: crate::lang::Lang::Go,
@@ -3986,7 +4001,13 @@ func Lookup(id int) (string, error) {
             end_state: None,
             domain: Default::default(),
             proved_dependencies: Vec::new(),
-        };
+        }
+    }
+
+    #[test]
+    fn maps_sentinel_errors_in_wrapper_driver_and_shadow() {
+        let dir = crate::app::temp_dir("go-sentinels").unwrap();
+        let manifest = sentinel_manifest(&dir);
         let mut api = crate::codegen::parse_port(&crate::codegen::port_rs(&manifest));
         crate::bridge::match_export_names(&manifest, &mut api);
 
@@ -4029,6 +4050,86 @@ func Lookup(id int) (string, error) {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shadow_distinguishes_sentinels_with_the_same_text() {
+        if std::process::Command::new("go")
+            .arg("version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let dir = crate::app::temp_dir("go-shadow-sentinels").unwrap();
+        let manifest = sentinel_manifest(&dir);
+        let module = crate::harness_go::wrapper_module(&manifest);
+        std::fs::write(dir.join("go.mod"), format!("module {module}\n\ngo 1.22\n")).unwrap();
+        std::fs::create_dir(dir.join("shadow")).unwrap();
+        std::fs::write(
+            dir.join("shadow/shadow.go"),
+            shadow(&manifest, &format!("{module}/store")),
+        )
+        .unwrap();
+        // Stand in for the wrapper with its own sentinel values.
+        std::fs::write(
+            dir.join("port.go"),
+            r#"package store
+
+import "errors"
+import "fmt"
+
+var RustAnythingStdout any
+var ErrNotFound = errors.New("not found")
+var ErrAlias = ErrNotFound
+var ErrMissing = errors.New("not found")
+var ErrBadInput = errors.New("bad input")
+
+func Lookup(id int) (string, error) {
+	switch id {
+	case 0: return "", ErrAlias
+	case 1: return "", ErrMissing
+	case 2: return "", errors.New("not found")
+	case 3: return "", fmt.Errorf("lookup: %w", ErrMissing)
+	default: return "", fmt.Errorf("lookup: %w", ErrNotFound)
+	}
+}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("shadow/shadow_test.go"),
+            r#"package store
+
+import "errors"
+import "testing"
+
+func TestLookup(t *testing.T) {
+	for id, mismatch := range []bool{false, true, true, true, false} {
+		before := Mismatches.Load()
+		_, err := Lookup(id)
+		if !errors.Is(err, ErrNotFound) || (Mismatches.Load() != before) != mismatch {
+			t.Errorf("Lookup(%d) returned %v, expected mismatch=%v", id, err, mismatch)
+		}
+	}
+}
+"#,
+        )
+        .unwrap();
+        let output = std::process::Command::new("go")
+            .current_dir(&dir)
+            .args(["test", "./shadow"])
+            .env("GOWORK", "off")
+            .env("RUST_ANYTHING_MODE", "shadow")
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
     }
 
     #[test]

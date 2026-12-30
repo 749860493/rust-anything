@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Go: `shadow` now reports a mismatch when the port returns a different sentinel error with the same message. Regenerate the shadow package to pick up the check.
+
 - Go: `bridge` names the exported methods, declared on an exported type name, that stay in Go, and explains how to expose them through top-level functions.
 
 - On Windows, `js-compat` now reads fixed offsets such as `TZ=GMT+05:30` as Node does. Local dates and times used to come out in UTC.

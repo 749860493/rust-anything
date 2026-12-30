@@ -184,6 +184,10 @@ A trailing `error` result is dropped from the port type: the Rust function retur
 Go one returns an error. Two or more other results cross as one `serde_json::Value` array. An
 `error` parameter, a generic function and a variadic one are refused.
 
+When two exported sentinel errors have the same message, return the intended name from Rust,
+for example `Err("ErrNotFound".into())`. The Go shadow compares the message and which exported
+sentinels match through `errors.Is`, including when the error is wrapped.
+
 A struct with an unexported field or a `json:"-"` field is refused as well, and the reason names the
 field: the wrapper writes only the visible fields, so the port would never see its value.
 
