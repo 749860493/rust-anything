@@ -483,6 +483,7 @@ mod tests {
     #[test]
     fn only_the_named_path_is_taken_from_jvm_dotnet_and_powershell_errors() {
         for error in [
+            "\u{130}\u{130}: Could not find file 'config'.",
             "Exception in thread \"main\" java.nio.file.NoSuchFileException: config",
             "System.IO.FileNotFoundException: Could not find file 'config'.",
             "System.IO.DirectoryNotFoundException: Could not find a part of the path 'config'.",
@@ -540,6 +541,7 @@ mod tests {
         assert!(got.contains("data"), "{got:?}");
         assert!(!got.contains("file") && !got.contains("path"), "{got:?}");
     }
+
     #[test]
     fn a_jvm_filename_with_a_colon_is_not_cut_without_a_reason_separator() {
         let got = named_paths(
