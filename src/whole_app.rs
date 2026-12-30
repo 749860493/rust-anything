@@ -110,7 +110,7 @@ fn framework_pattern(lang: Lang) -> Option<&'static str> {
         }
         Lang::Ruby => r#"(?m)^require\s+["']sinatra["']|Grape::API"#,
         Lang::Java | Lang::Kotlin => {
-            r"\b(?:Javalin\.create\(|Micronaut\.run\(|Quarkus\.(?:run\(\s*(?:\*?\w+\s*)?\)|waitForExit\()|spark\.Spark\b|\bSpark\.(?:get|post|put|delete|port)\()"
+            r"\b(?:Javalin\.create\(|Micronaut\.run\(|Quarkus\.(?:run\(\s*(?:\*?\w+\s*)?\)|waitForExit\()|Jooby\.runApp\(|\bextends Jooby\b|spark\.Spark\b|\bSpark\.(?:get|post|put|delete|port)\()"
         }
         _ => return None,
     })
@@ -2277,6 +2277,30 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
             ),
             (
                 "public class App {\n  public static void main(String[] args) {\n    System.out.println(\"ok\");\n  }\n}\n",
+                "cli",
+            ),
+        ] {
+            let dir = repo(&[("src/main/java/App.java", start)]);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Java).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{start}: {:?}", plan.entry_points);
+        }
+    }
+
+    #[test]
+    fn a_jooby_app_is_a_server() {
+        for (start, shape) in [
+            (
+                "public class App extends Jooby {\n  { get(\"/\", ctx -> \"ok\"); }\n  public static void main(String[] args) {\n    runApp(args, App::new);\n  }\n}\n",
+                "server",
+            ),
+            (
+                "public class App {\n  public static void main(String[] args) {\n    Jooby.runApp(args, App::new);\n  }\n}\n",
+                "server",
+            ),
+            (
+                "public class App {\n  public static void main(String[] args) {}\n}\n",
                 "cli",
             ),
         ] {
