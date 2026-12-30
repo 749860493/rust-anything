@@ -1881,35 +1881,33 @@ fn parse_form_part(
             data: rest.as_bytes().to_vec(),
         });
     }
-    // Split `;type=...` and `;filename=...` parameters outside quoted strings.
+    // An unquoted semicolon ends the value or file path, even for an unknown option.
     let mut segments = split_form_segments(rest).into_iter();
     let first = segments.next()?;
     let mut filename_override: Option<String> = None;
     let mut type_override: Option<String> = None;
-    let mut trailing_literal = String::new();
+    let mut in_type = false;
     for seg in segments {
-        let trimmed = seg.trim();
-        if let Some(v) = trimmed.strip_prefix("type=") {
-            type_override = Some(unquote_form_value(v.trim()));
-        } else if let Some(v) = trimmed.strip_prefix("filename=") {
-            filename_override = Some(unquote_form_value(v.trim()));
-        } else if trimmed.starts_with("headers=") || trimmed.starts_with("encoder=") {
+        let (key, value) = seg.trim_start().split_once('=').unwrap_or_default();
+        if key.eq_ignore_ascii_case("headers") || key.eq_ignore_ascii_case("encoder") {
             return None;
-        } else if let Some(ct) = type_override.as_mut() {
-            // Curl treats parameters after `;type=` (e.g. `;charset=UTF-8`) as part of the media type.
+        } else if key.eq_ignore_ascii_case("filename") {
+            filename_override = Some(unquote_form_value(value.trim()));
+            in_type = false;
+        } else if in_type && let Some(ct) = type_override.as_mut() {
+            // Even another `type=` can be a media parameter, e.g. multipart/related; type=...
             ct.push(';');
-            ct.push_str(trimmed);
-        } else {
-            trailing_literal.push(';');
-            trailing_literal.push_str(seg);
+            ct.push_str(seg);
+        } else if key.eq_ignore_ascii_case("type") {
+            type_override = Some(unquote_form_value(value.trim()));
+            in_type = true;
         }
     }
+    if let Some(ct) = &mut type_override {
+        ct.truncate(ct.trim_end().len());
+    }
     if let Some(path) = first.strip_prefix('@') {
-        let raw_path = if trailing_literal.is_empty() {
-            unquote_form_value(path)
-        } else {
-            format!("{}{trailing_literal}", unquote_form_value(path))
-        };
+        let raw_path = unquote_form_value(path);
         let data = read_bytes(&raw_path)?;
         let default_name = Path::new(&raw_path)
             .file_name()
@@ -1923,11 +1921,7 @@ fn parse_form_part(
             data,
         })
     } else if let Some(path) = first.strip_prefix('<') {
-        let raw_path = if trailing_literal.is_empty() {
-            unquote_form_value(path)
-        } else {
-            format!("{}{trailing_literal}", unquote_form_value(path))
-        };
+        let raw_path = unquote_form_value(path);
         let data = read_bytes(&raw_path)?;
         Some(FormPart {
             name: name.to_string(),
@@ -1936,16 +1930,11 @@ fn parse_form_part(
             data,
         })
     } else {
-        let val = if trailing_literal.is_empty() {
-            unquote_form_value(first)
-        } else {
-            format!("{}{trailing_literal}", unquote_form_value(first))
-        };
         Some(FormPart {
             name: name.to_string(),
             filename: filename_override,
             content_type: type_override,
-            data: val.into_bytes(),
+            data: unquote_form_value(first).into_bytes(),
         })
     }
 }
@@ -5401,6 +5390,49 @@ binary = true
         assert!(ct.iter().any(|r| r.path == "/rust-anything-missing"));
         let ckeys: BTreeSet<String> = ct.iter().map(req_key).collect();
         assert_eq!(ckeys.len(), ct.len());
+    }
+
+    #[test]
+    fn curl_form_options_are_case_insensitive_but_their_values_are_not() {
+        let read = |path: &str| (path == "Photo.jpg").then(|| vec![0xff, 0]);
+        let field = parse_form_part("Meta=Hello;TYPE=application/json", false, &read).unwrap();
+        assert_eq!(field.data, b"Hello");
+        assert_eq!(field.name, "Meta");
+        assert_eq!(field.content_type.as_deref(), Some("application/json"));
+
+        let file = parse_form_part(
+            r#"file=@Photo.jpg;FiLeNaMe="My;Photo.jpg";TyPe=Image/JPEG"#,
+            false,
+            &read,
+        )
+        .unwrap();
+        assert_eq!(file.data, [0xff, 0]);
+        assert_eq!(file.filename.as_deref(), Some("My;Photo.jpg"));
+        assert_eq!(file.content_type.as_deref(), Some("Image/JPEG"));
+
+        for option in ["HeAdErS=X-Test: ok", "ENCODER=base64"] {
+            let value = format!("Hello;type=text/plain;{option}");
+            let spec = format!("x={value}");
+            assert!(parse_form_part(&spec, false, &read).is_none(), "{spec}");
+            let literal = parse_form_part(&spec, true, &read).unwrap();
+            assert_eq!(literal.data, value.as_bytes());
+        }
+    }
+
+    #[test]
+    fn curl_form_media_parameters_end_at_the_next_form_option() {
+        let part = |spec| parse_form_part(spec, false, &|_| None).unwrap();
+        let p = part(r#"x="a;TYPE=b";Type=multipart/related; type="application/json";FileName=A"#);
+        assert_eq!(p.data, b"a;TYPE=b");
+        assert_eq!(p.filename.as_deref(), Some("A"));
+        assert_eq!(
+            p.content_type.as_deref(),
+            Some(r#"multipart/related; type="application/json""#)
+        );
+
+        let p = part("x=Hello;type=text/plain;filename=A;unknown=1;TYPE=Text/CSV");
+        assert_eq!(p.data, b"Hello");
+        assert_eq!(p.content_type.as_deref(), Some("Text/CSV"));
     }
 
     #[test]
