@@ -148,6 +148,10 @@ sees the dict. A type of the port's own (a struct, a `BTreeMap`) is read and wri
 parameter gets the dict without the escape, and a map it returns with a marker key, such as
 `{"$set": ...}`, still reaches Python as that marker.
 
+With `--float-tolerance`, `diff` and `shadow` still distinguish the Python dicts
+`{"$float": "1.0"}` and `{"$float": "1.00"}`. Their values are strings. A float under
+the same key, as in `{"$float": 1.0}`, gets the usual tolerance.
+
 ## Go
 
 | Source type | Port type | Notes |

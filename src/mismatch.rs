@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::app::{Failure, ReplayOutcome};
 use crate::harness::DiffOutcome;
@@ -392,8 +392,10 @@ const MARKERS: [(&str, &str); 11] = [
 ];
 
 /// The value a one-key wire marker object stands for (`bigint` for `{"$bigint": "0"}`).
-fn marker(v: &Value) -> Option<&'static str> {
-    let map = v.as_object().filter(|m| m.len() == 1)?;
+fn marker(map: &Map<String, Value>) -> Option<&'static str> {
+    if map.len() != 1 {
+        return None;
+    }
     let key = map.keys().next()?;
     MARKERS
         .iter()
@@ -401,20 +403,21 @@ fn marker(v: &Value) -> Option<&'static str> {
         .map(|(_, stands_for)| *stands_for)
 }
 
-/// A plain object the codec escaped because it has a marker's shape: `{"$object": {"$bigint": "0"}}`.
-fn escaped_marker(v: &Value) -> Option<&'static str> {
+/// The codec escapes a marker-shaped object with one `$object` layer. Its field names
+/// are literal, but each field's value can still be a marker.
+pub(crate) fn escaped_fields(v: &Value) -> Option<&Map<String, Value>> {
     let map = v.as_object().filter(|m| m.len() == 1)?;
-    marker(map.get("$object")?)
+    map.get("$object")?.as_object()
 }
 
 /// One side is a wire marker and the other the plain object with its shape: the glue passed the
 /// marker on as an object instead of turning it into the value (or the other way round).
 fn marker_mixup(expected: &Value, actual: &Value, path: &str) -> Option<At> {
     let (kind, expected_type, actual_type) = match (
-        marker(expected),
-        escaped_marker(actual),
-        escaped_marker(expected),
-        marker(actual),
+        expected.as_object().and_then(marker),
+        escaped_fields(actual).and_then(marker),
+        escaped_fields(expected).and_then(marker),
+        actual.as_object().and_then(marker),
     ) {
         (Some(stands_for), Some(_), _, _) => ("marker not revived", stands_for, "object"),
         (_, _, Some(_), Some(stands_for)) => ("object read as a marker", "object", stands_for),
@@ -488,6 +491,14 @@ fn walk(expected: &Value, actual: &Value, path: &str, wild: bool) -> Option<At> 
         }
         _ if expected == actual => None,
         (Value::Object(e), Value::Object(a)) => {
+            let escaped_path;
+            let (e, a, path) =
+                if let (Some(x), Some(y)) = (escaped_fields(expected), escaped_fields(actual)) {
+                    escaped_path = key_path(path, "$object");
+                    (x, y, escaped_path.as_str())
+                } else {
+                    (e, a, path)
+                };
             for (k, ev) in e {
                 match a.get(k) {
                     None => {
@@ -1833,6 +1844,23 @@ mod tests {
             &json!({ "error": "Rust panic: index out of bounds", "error_type": "TypeError" }),
         );
         assert_eq!(panic.cause.as_deref(), Some("Rust panic"));
+    }
+
+    #[test]
+    fn escaped_float_keys_locate_the_difference_in_the_string() {
+        let label = |s: &str| json!({"ok": {"$object": {"$float": s}}});
+        let at = locate_value(&label("1.0"), &label("1.00"));
+        assert_eq!(at.path.as_deref(), Some("$.$object.$float"));
+        assert_eq!(at.expected_type.as_deref(), Some("string"));
+        assert_eq!(at.actual_type.as_deref(), Some("string"));
+        assert_eq!(at.offset, Some(Offset { char: 3, byte: 3 }));
+
+        // An escaped "$object" key can itself hold a real encoded float.
+        let nested = |v: Value| json!({"ok": {"$object": {"$object": v}}});
+        let at = locate_value(&nested(json!({"$float": "1.0"})), &nested(json!(1)));
+        assert_eq!(at.path.as_deref(), Some("$.$object.$object"));
+        assert_eq!(at.expected_type.as_deref(), Some("float"));
+        assert_eq!(at.actual_type.as_deref(), Some("int"));
     }
 
     #[test]
