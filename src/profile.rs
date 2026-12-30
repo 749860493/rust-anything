@@ -2423,11 +2423,12 @@ fn report_analyzed(
         {
             // TS only: the shared `TypeCache` reads a file it did not get text for with
             // `original_text`, so a TS hot file is judged from the same text. Other languages
-            // keep `read_to_string`, whose line numbers are the file's own (enable blocks and all).
+            // keep the file's own lines (enable blocks and all), read as `analyze` reads it, so
+            // a legacy encoding (Latin-1, UTF-16 with a byte order mark) still names its exports.
             let text = if lang == Lang::Ts {
                 crate::recording::original_text(&root.join(file))
             } else {
-                std::fs::read_to_string(root.join(file)).ok()
+                crate::analyze::read_source(&root.join(file)).map(|(text, _)| text)
             };
             let exports = text
                 .map(|text| exports_judged_with(root, lang, file, &text, &mut types_cache))
@@ -3440,6 +3441,60 @@ mod tests {
         let calc = r.hot.iter().find(|h| h.name == "calc").unwrap();
         assert_eq!(calc.js_only, None, "{}", calc.advice);
         assert_eq!(crate::go::pick(&r, None).unwrap().function, "calc");
+    }
+
+    /// A Windows-editor source in UTF-16 with a byte order mark is read by `analyze` through
+    /// `read_source` and builds with `javac -encoding UTF-16`. Read as strict UTF-8 here, the
+    /// unit's exports came back empty, so the report called an exported method one only its
+    /// caller could name and `go` passed it over.
+    #[test]
+    fn a_legacy_encoded_hot_file_keeps_its_exports() {
+        let root = crate::app::temp_dir("profile-legacy-hot").unwrap();
+        let file = root.join("src/main/java/demo/Slug.java");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let source = "package demo;\n\
+                      public class Slug {\n\
+                          public static String slug(String text) {\n\
+                              return text + \" caf\u{e9}\";\n\
+                          }\n\
+                      }\n";
+        let mut bytes = vec![0xff, 0xfe];
+        for unit in source.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        std::fs::write(&file, bytes).unwrap();
+        let functions: HashMap<Key, Acc> = [(
+            (
+                "src/main/java/demo/Slug.java".to_string(),
+                "slug".to_string(),
+                3,
+            ),
+            Acc {
+                self_ms: 90.0,
+                total_ms: 90.0,
+                ..Default::default()
+            },
+        )]
+        .into_iter()
+        .collect();
+        let r = report(
+            &root,
+            Lang::Java,
+            &[
+                "java".into(),
+                "-cp".into(),
+                "out".into(),
+                "demo.Main".into(),
+            ],
+            functions,
+            0.0,
+            100.0,
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+        let hot = r.hot.iter().find(|h| h.name == "slug").unwrap();
+        assert!(hot.exported, "{}", hot.advice);
+        assert_eq!(hot.params, ["text"]);
+        assert_eq!(crate::go::pick(&r, None).unwrap().function, "slug");
     }
 
     #[test]
