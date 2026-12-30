@@ -428,6 +428,14 @@ pub(crate) fn diff_from(
     crate::harness::read_sealed_result(crate_dir, &out, "python", &key, output)
 }
 
+/// The recorded cases text without a leading UTF-8 BOM: `bench` hands the text to the Python
+/// driver, which parses each line with `json.loads`, and editors on some platforms save one.
+fn bench_cases(path: &Path) -> Result<String> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    Ok(crate::lang::without_bom(&text).to_string())
+}
+
 pub fn bench(crate_dir: &Path, manifest: &Manifest, min_ms: u64) -> Result<Vec<BenchRow>> {
     let cases = crate_dir.join(CASES);
     if !cases.exists() {
@@ -474,7 +482,7 @@ pub fn bench(crate_dir: &Path, manifest: &Manifest, min_ms: u64) -> Result<Vec<B
             "sources": modules,
             "min_ms": min_ms,
         }),
-        &std::fs::read_to_string(&cases).with_context(|| format!("reading {}", cases.display()))?,
+        &bench_cases(&cases)?,
     );
     let mut cmd = Command::new(python()?);
     crate::enable::original_only(&mut cmd, manifest);
@@ -2461,5 +2469,22 @@ print(json.dumps(out))
             format!("{PYTHON_ENV}={}: not found on PATH", missing_cmd.display())
         );
         assert!(!err.contains("workload"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod bench_bom_tests {
+    use super::*;
+
+    #[test]
+    fn bench_cases_saved_with_a_utf8_bom_are_read() {
+        let dir = crate::app::temp_dir("py-bench-bom").unwrap();
+        let path = dir.join(CASES);
+        std::fs::write(&path, "\u{feff}{\"fn\":\"f\",\"args\":[1],\"ok\":2}\n").unwrap();
+        let text = bench_cases(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = text.lines().next().unwrap();
+        assert!(first.starts_with('{'), "{first:?}");
+        assert!(serde_json::from_str::<Value>(first).is_ok());
     }
 }
