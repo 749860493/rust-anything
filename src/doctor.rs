@@ -1733,6 +1733,14 @@ fn agents(exe: &Path) -> Vec<Check> {
                             setup_fix(agent)
                         ),
                     ),
+                    Unreadable::ServersNotTable(key) => (
+                        format!("`{key}` in {} is not a table", config.display()),
+                        format!(
+                            "make `{key}` in {} a table, then run `{}`",
+                            config.display(),
+                            setup_fix(agent)
+                        ),
+                    ),
                     Unreadable::BothKeys => (
                         format!(
                             "{} has both `mcpServers` and `servers`, and AtomCode rejects a file \
@@ -1843,6 +1851,8 @@ enum Unreadable {
     Syntax(String),
     /// This key is there but is not an object, which `setup` cannot add the server to.
     ServersNotObject(&'static str),
+    /// Codex's server map is there but is not a table, which `setup` cannot add the server to.
+    ServersNotTable(&'static str),
     BothKeys,
 }
 
@@ -1870,11 +1880,13 @@ fn read_entry(agent: Agent, path: &Path) -> Result<Option<Entry>, Unreadable> {
                 flatten_error(&e)
             ))
         })?;
-        let Some(server) = doc
-            .get("mcp_servers")
-            .and_then(|s| s.get(NAME))
-            .and_then(toml_edit::Item::as_table_like)
-        else {
+        let Some(servers) = doc.get("mcp_servers") else {
+            return Ok(None);
+        };
+        let Some(servers) = servers.as_table_like() else {
+            return Err(Unreadable::ServersNotTable("mcp_servers"));
+        };
+        let Some(server) = servers.get(NAME).and_then(toml_edit::Item::as_table_like) else {
             return Ok(None);
         };
         return Ok(Some(Entry {
@@ -1899,11 +1911,18 @@ fn read_entry(agent: Agent, path: &Path) -> Result<Option<Entry>, Unreadable> {
         let doc = setup::parse_jsonc(text)
             .map_err(|e| Unreadable::Syntax(format!("can't read {}: {e}", path.display())))?;
         // Current OpenCode keeps servers under `mcp.servers`; older files list them in `mcp`.
-        let mcp = &doc["mcp"];
-        let servers = if mcp.get("servers").is_some() {
-            &mcp["servers"]
-        } else {
-            mcp
+        let Some(mcp) = doc.get("mcp") else {
+            return Ok(None);
+        };
+        let Some(mcp) = mcp.as_object() else {
+            return Err(Unreadable::ServersNotObject("mcp"));
+        };
+        let servers = match mcp.get("servers") {
+            Some(servers) => match servers.as_object() {
+                Some(servers) => servers,
+                None => return Err(Unreadable::ServersNotObject("mcp.servers")),
+            },
+            None => mcp,
         };
         let Some(server) = servers.get(NAME) else {
             return Ok(None);
@@ -2808,6 +2827,39 @@ mod tests {
         ));
         assert!(matches!(read_entry(Agent::Cursor, &config), Ok(None)));
         std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn opencode_and_codex_server_maps_that_are_not_maps_are_unreadable() {
+        let dir = crate::app::temp_dir("doctor-server-maps").unwrap();
+        let opencode = dir.join("opencode.json");
+        for (text, key) in [
+            (r#"{"mcp": []}"#, "mcp"),
+            (r#"{"mcp": "rust-anything"}"#, "mcp"),
+            (r#"{"mcp": {"servers": []}}"#, "mcp.servers"),
+            (r#"{"mcp": {"servers": "rust-anything"}}"#, "mcp.servers"),
+        ] {
+            std::fs::write(&opencode, text).unwrap();
+            let err = read_entry(Agent::OpenCode, &opencode).expect_err(text);
+            assert!(
+                format!("{err:?}").contains(&format!("ServersNotObject(\"{key}\")")),
+                "{text}: {err:?}"
+            );
+        }
+        // Neither key is there yet: nothing is installed, not a broken file.
+        std::fs::write(&opencode, r#"{"mcp": {}}"#).unwrap();
+        assert!(matches!(read_entry(Agent::OpenCode, &opencode), Ok(None)));
+        // Codex's map is a TOML table; a scalar cannot hold the server, and setup refuses it.
+        let codex = dir.join("config.toml");
+        std::fs::write(&codex, "mcp_servers = \"rust-anything\"\n").unwrap();
+        let err = read_entry(Agent::Codex, &codex).expect_err("a scalar mcp_servers");
+        assert!(
+            format!("{err:?}").contains("ServersNotTable(\"mcp_servers\")"),
+            "{err:?}"
+        );
+        std::fs::write(&codex, "mcp_servers = {}\n").unwrap();
+        assert!(matches!(read_entry(Agent::Codex, &codex), Ok(None)));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
