@@ -6763,15 +6763,23 @@ const captureStdout = () => {
   const stream = process.stdout
   const original = stream.write
   let text = ''
+  let decoder
   stream.write = function (chunk, encoding, callback) {
-    text += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString(typeof encoding === 'string' ? encoding : 'utf8')
+    // Node validates the encoding even for byte chunks. Let Buffer raise
+    // ERR_UNKNOWN_ENCODING before any rejected bytes reach the decoder.
+    if (typeof encoding === 'string' && encoding !== 'buffer' && !Buffer.isEncoding(encoding)) {
+      Buffer.from('', encoding)
+    }
+    // One character can span writes. Keep a leading BOM as part of the output.
+    decoder ??= new TextDecoder('utf-8', { ignoreBOM: true })
+    const bytes = ArrayBuffer.isView(chunk) ? chunk : Buffer.from(chunk, typeof encoding === 'string' ? encoding : 'utf8')
+    text += decoder.decode(bytes, { stream: true })
     const done = typeof encoding === 'function' ? encoding : callback
     if (typeof done === 'function') done()
     return true
   }
-  // Node prints a lone surrogate as U+FFFD, and JSON has no room for one: the text is kept as the
-  // program prints it, as `thrownMessage` keeps a message.
-  return () => { stream.write = original; return text.isWellFormed() ? text : text.toWellFormed() }
+  // Flush any incomplete sequence at the end of this call.
+  return () => { stream.write = original; return text + (decoder?.decode() ?? '') }
 }
 const encodeArgs = (args) => args.map(a => enc(a))
 // The encoded arguments after the call when they are not what they were before it.
