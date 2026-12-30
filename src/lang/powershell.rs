@@ -549,7 +549,55 @@ fn implicit_output(node: Node, source: &str) -> bool {
         }
         _ => {}
     });
-    !assigns && !silent && !text(node, source).trim_start().starts_with("[void]")
+    !assigns && !silent && !is_void_cast(node, source)
+}
+
+fn is_ps_comment(node: Node<'_>) -> bool {
+    node.is_extra() || node.kind() == "comment"
+}
+
+fn single_non_comment_child(node: Node<'_>) -> Option<Node<'_>> {
+    let mut children = named_children(node)
+        .into_iter()
+        .filter(|c| !is_ps_comment(*c));
+    let first = children.next()?;
+    children.next().is_none().then_some(first)
+}
+
+fn cast_type_name(cast: Node<'_>, source: &str) -> Option<String> {
+    let literal = named_children(cast)
+        .into_iter()
+        .find(|c| c.kind() == "type_literal")?;
+    let raw = text(literal, source)
+        .trim()
+        .strip_prefix('[')?
+        .strip_suffix(']')?
+        .trim()
+        .to_ascii_lowercase();
+    Some(raw.strip_prefix("system.").unwrap_or(&raw).to_string())
+}
+
+fn enclosing_cast(mut node: Node<'_>) -> Option<Node<'_>> {
+    while let Some(parent) = node.parent() {
+        if parent.kind() == "cast_expression" {
+            return Some(parent);
+        }
+        if single_non_comment_child(parent) != Some(node) {
+            return None;
+        }
+        node = parent;
+    }
+    None
+}
+
+fn is_void_cast(mut node: Node<'_>, source: &str) -> bool {
+    while node.kind() != "cast_expression" {
+        let Some(child) = single_non_comment_child(node) else {
+            return false;
+        };
+        node = child;
+    }
+    cast_type_name(node, source).as_deref() == Some("void")
 }
 
 pub fn scan(source: &str) -> FileFacts {
@@ -686,15 +734,12 @@ pub fn scan(source: &str) -> FileFacts {
             }
         }
         "hash_literal_expression" => {
-            let ordered = node
-                .parent()
-                .and_then(|p| p.parent())
-                .filter(|p| p.kind() == "cast_expression")
-                .is_some_and(|p| {
-                    text(p, source)
-                        .to_ascii_lowercase()
-                        .starts_with("[ordered]")
-                });
+            let ordered = enclosing_cast(node).is_some_and(|cast| {
+                matches!(
+                    cast_type_name(cast, source).as_deref(),
+                    Some("ordered" | "collections.specialized.ordereddictionary")
+                )
+            });
             if ordered {
                 add(&mut facts, Risk::OrderedCollections, node);
             } else {
@@ -2509,5 +2554,41 @@ A "quote" and # inside.
         assert_eq!(replace.parse_errors, 0);
         assert!(!replace.risks.contains_key(&Risk::DynamicRegex));
         assert!(replace.risks.contains_key(&Risk::RegexSyntax));
+    }
+
+    #[test]
+    fn cast_type_checks_handle_void_suppression_and_ordered_hashes() {
+        for src in [
+            "function f { [Void]$list.Add(1) }",
+            "function f { [System.Void]$list.Add(1) }",
+            "function f { [ void ]$list.Add(1) }",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(!facts.risks.contains_key(&Risk::PipelineOutput), "{src}");
+        }
+
+        let unsuppressed = scan("function f { $list.Add(1) }");
+        assert_eq!(unsuppressed.parse_errors, 0);
+        assert!(unsuppressed.risks.contains_key(&Risk::PipelineOutput));
+
+        for src in [
+            "[System.Collections.Specialized.OrderedDictionary]@{ a = 1 }",
+            "[ ordered ]@{ a = 1 }",
+            "[ordered](@{ a = 1 })",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(facts.risks.contains_key(&Risk::OrderedCollections), "{src}");
+            assert!(
+                !facts.risks.contains_key(&Risk::UnorderedIteration),
+                "{src}"
+            );
+        }
+
+        let sum_hashes = scan("[ordered](@{ a = 1 } + @{ b = 2 })");
+        assert_eq!(sum_hashes.parse_errors, 0);
+        assert!(!sum_hashes.risks.contains_key(&Risk::OrderedCollections));
+        assert!(sum_hashes.risks.contains_key(&Risk::UnorderedIteration));
     }
 }
