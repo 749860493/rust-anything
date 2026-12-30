@@ -1836,17 +1836,23 @@ fn unquote_form_value(s: &str) -> String {
     }
 }
 
+// Curl skips horizontal blanks around words. Other whitespace belongs to the data.
+const FORM_BLANKS: [char; 2] = [' ', '\t'];
+
 // In a curl form field, path or filename, only a matched opening quote protects
 // separators. A quote inside an unquoted value (e.g. 5") is ordinary data.
 fn curl_form_word(s: &str, upload: bool) -> Option<(String, &str)> {
-    let s = s.trim_ascii_start();
+    let s = s.trim_start_matches(FORM_BLANKS);
     let quoted = quoted_form_value(s);
     let tail = quoted.as_ref().map_or(s, |(_, rest)| *rest);
     let (word, options) = tail.split_once(';').unwrap_or((tail, ""));
     if upload && word.contains(',') {
         return None; // A file list needs a nested multipart/mixed body.
     }
-    let value = quoted.map_or_else(|| word.trim_ascii_end().to_string(), |(value, _)| value);
+    let value = quoted.map_or_else(
+        || word.trim_end_matches(FORM_BLANKS).to_string(),
+        |(value, _)| value,
+    );
     Some((value, options))
 }
 
@@ -1901,7 +1907,13 @@ fn parse_form_part(
     let mut in_type = false;
     while !options.is_empty() {
         let (seg, next) = options.split_once(';').unwrap_or((options, ""));
-        let (key, value) = seg.trim_start().split_once('=').unwrap_or_default();
+        let option = seg.trim_start_matches(FORM_BLANKS);
+        if !in_type && option.starts_with('"') {
+            // A quoted unknown word can contain text that looks like more options.
+            options = curl_form_word(options, upload)?.1;
+            continue;
+        }
+        let (key, value) = option.split_once('=').unwrap_or_default();
         if key.eq_ignore_ascii_case("filename") {
             // A quoted filename may extend across the first semicolon.
             let (filename, tail) = curl_form_word(options.split_once('=')?.1, upload)?;
@@ -1922,12 +1934,12 @@ fn parse_form_part(
             ct.push(';');
             ct.push_str(seg);
         } else if key.eq_ignore_ascii_case("type") {
-            type_override = Some(unquote_form_value(value.trim()));
+            type_override = Some(unquote_form_value(value.trim_matches(FORM_BLANKS)));
             in_type = true;
         }
     }
     if let Some(ct) = &mut type_override {
-        ct.truncate(ct.trim_end().len());
+        ct.truncate(ct.trim_end_matches(FORM_BLANKS).len());
     }
     if upload {
         let data = read_bytes(&first)?;
@@ -5455,6 +5467,40 @@ binary = true
     }
 
     #[test]
+    fn curl_form_trims_only_spaces_and_tabs() {
+        let here = Path::new(".");
+        let req = parse_curl("curl -F 'x= \thello\r \t' http://localhost/", here, here).unwrap();
+        let body = req.body_bytes().unwrap().unwrap();
+        assert!(find(&body, b"name=\"x\"\r\n\r\nhello\r\r\n").is_some());
+
+        let part = parse_form_part("x=\t\nhello\x0c ;\rfilename=oops", false, &|_| None).unwrap();
+        assert_eq!(part.data, b"\nhello\x0c");
+        assert!(part.filename.is_none());
+    }
+
+    #[test]
+    fn curl_form_ignores_a_quoted_option_as_one_word() {
+        let field = parse_form_part(
+            r#"x=a; "ignored;filename=oops";type=text/plain"#,
+            false,
+            &|_| None,
+        )
+        .unwrap();
+        assert!(field.filename.is_none());
+        assert_eq!(field.content_type.as_deref(), Some("text/plain"));
+        assert_eq!(field.data, b"a");
+
+        let file = parse_form_part(
+            r#"x=@a.txt;"ignored,b.txt";filename=real.txt"#,
+            false,
+            &|path| (path == "a.txt").then(|| vec![7]),
+        )
+        .unwrap();
+        assert_eq!(file.filename.as_deref(), Some("real.txt"));
+        assert_eq!(file.data, [7]);
+    }
+
+    #[test]
     fn curl_form_skips_file_lists_even_after_options() {
         for spec in [
             "files=@a.txt;unknown=1,b.txt",
@@ -5462,6 +5508,7 @@ binary = true
             "files=@a.txt;type=text/plain,b.txt",
             r#"files=@a.txt;filename=one",b.txt"#,
             r#"files=@a.txt;unknown="one,two""#,
+            r#"files=@a.txt;"ignored",b.txt"#,
             r#"files=@a.txt;filename="one,two",b.txt"#,
             r#"files=@a.txt;filename="one,b.txt"#,
         ] {
