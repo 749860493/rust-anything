@@ -2743,6 +2743,7 @@ func record(inputs, out string) {
 	if err != nil {
 		panic(err)
 	}
+	data = bytes.TrimPrefix(data, []byte("\xEF\xBB\xBF"))
 	var cases []input
 	if err := json.Unmarshal(data, &cases); err != nil {
 		panic(err)
@@ -2804,6 +2805,7 @@ func readCases(path string) []map[string]json.RawMessage {
 	if err != nil {
 		panic(err)
 	}
+	data = bytes.TrimPrefix(data, []byte("\xEF\xBB\xBF"))
 	var out []map[string]json.RawMessage
 	for _, line := range bytes.Split(data, []byte("\n")) {
 		if len(bytes.TrimSpace(line)) == 0 {
@@ -4934,6 +4936,17 @@ func TagWithUint(s string, id uint64) string { return s }
                 "rustAnythingCall(\"TagWithUint\", rustAnythingEncodeBytes(raArg0), raArg1)"
             ),
             "{go}"
+        );
+    }
+    #[test]
+    fn the_driver_reads_cases_saved_with_a_utf8_bom() {
+        let d = DRIVER_GO;
+        let stripped = d
+            .matches("bytes.TrimPrefix(data, []byte(\"\\xEF\\xBB\\xBF\"))")
+            .count();
+        assert!(
+            stripped >= 2,
+            "record and readCases must strip a BOM, found {stripped}"
         );
     }
 }
