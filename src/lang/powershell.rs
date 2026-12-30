@@ -2562,6 +2562,8 @@ A "quote" and # inside.
             "function f { [Void]$list.Add(1) }",
             "function f { [System.Void]$list.Add(1) }",
             "function f { [ void ]$list.Add(1) }",
+            "function f { [void](New-Item a) }",
+            "function f { [void][Reflection.Assembly]::LoadWithPartialName('x') }",
         ] {
             let facts = scan(src);
             assert_eq!(facts.parse_errors, 0, "{src}");
