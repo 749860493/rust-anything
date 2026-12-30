@@ -2014,6 +2014,54 @@ fn read_input_file(candidates: &[PathBuf]) -> Option<Vec<u8>> {
         .and_then(|p| std::fs::read(p).ok())
 }
 
+// Interpret a small subset of printf without running a command from the docs.
+// Only the format interprets escapes. A %s argument supplies literal bytes.
+fn printf_stdin(args: &[String]) -> Option<Vec<u8>> {
+    let (format, mut values) = match args {
+        [end, format, values @ ..] if end == "--" => (format, values),
+        [format, values @ ..] if !format.starts_with('-') || format == "-" => (format, values),
+        _ => return None,
+    };
+    let mut out = Vec::new();
+    loop {
+        let before = values.len();
+        let mut bytes = format.bytes().peekable();
+        while let Some(byte) = bytes.next() {
+            let part: &[u8] = match byte {
+                b'\\' => match bytes.next()? {
+                    b'\\' => b"\\",
+                    b'n' => b"\n",
+                    b'r' => b"\r",
+                    b't' => b"\t",
+                    b'0' if !bytes.peek().is_some_and(u8::is_ascii_digit) => b"\0",
+                    _ => return None,
+                },
+                b'%' => match bytes.next()? {
+                    b'%' => b"%",
+                    b's' => match values.split_first() {
+                        Some((value, rest)) => {
+                            values = rest;
+                            value.as_bytes()
+                        }
+                        None => b"",
+                    },
+                    _ => return None,
+                },
+                _ => std::slice::from_ref(&byte),
+            };
+            // Reusing a long format for many short arguments can expand a
+            // single line beyond the limit for input files.
+            if part.len() > MAX_INPUT_FILE as usize - out.len() {
+                return None;
+            }
+            out.extend_from_slice(part);
+        }
+        if values.is_empty() || values.len() == before {
+            return Some(out);
+        }
+    }
+}
+
 fn parse_example(
     line: &str,
     names: &[String],
@@ -2048,10 +2096,7 @@ fn parse_example(
                     }
                     text.into_bytes()
                 }
-                Some("printf") if feed.len() == 2 => feed[1]
-                    .replace("\\n", "\n")
-                    .replace("\\t", "\t")
-                    .into_bytes(),
+                Some("printf") => printf_stdin(&feed[1..])?,
                 Some("cat") if feed.len() == 2 => lookup(&feed[1])?,
                 _ => return None,
             };
@@ -8279,6 +8324,47 @@ mod tests {
         let mut plain = Config::new("app");
         keep_across_lines(&mut plain, None, &outcome, found());
         assert_eq!(plain.across_lines, None);
+    }
+
+    #[test]
+    fn printf_pipes_supply_the_documented_stdin() {
+        let here = Path::new(".");
+        for (line, expected) in [
+            (r"printf 'a\r\nb\r\n' | tool", "a\r\nb\r\n"),
+            (r"printf '100%%\\n\tend' | tool", "100%\\n\tend"),
+            (r"printf '%s\n' 'a\n' 'b c' '' | tool", "a\\n\nb c\n\n"),
+            (r"printf '%s=%s\n' a b c | tool", "a=b\nc=\n"),
+            (r"printf '%s' | tool", ""),
+            (r"printf -- '-%s\0' a b | tool", "-a\0-b\0"),
+            (r"printf '%%' unused | tool", "%"),
+            (r"printf '%s' '%s%%' '東京' | tool", "%s%%東京"),
+        ] {
+            let case = parse_example(line, &["tool".into()], None, here, here).unwrap();
+            assert_eq!(case.stdin.as_deref(), Some(expected.as_bytes()), "{line}");
+        }
+    }
+
+    #[test]
+    fn printf_pipes_skip_formats_we_cannot_reproduce() {
+        let here = Path::new(".");
+        for line in [
+            r"printf '%d' | tool",
+            r"printf 'partial %' | tool",
+            r"printf '\x41' | tool",
+            r"printf '\077' | tool",
+            r"printf -v name | tool",
+        ] {
+            assert!(
+                parse_example(line, &["tool".into()], None, here, here).is_none(),
+                "{line}"
+            );
+        }
+        let line = format!(
+            "printf '{}%s'{} | tool",
+            "x".repeat(1024),
+            " a".repeat(1024)
+        );
+        assert!(parse_example(&line, &["tool".into()], None, here, here).is_none());
     }
 
     #[test]
