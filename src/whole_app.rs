@@ -94,7 +94,7 @@ pub struct Decision {
     pub recommendation: String,
 }
 
-const SERVER: &str = r#"WebApplication\.Create(?:Slim)?Builder|\bHttpListener\(|\.UseKestrel\(|\$_SERVER\[\s*['"]REQUEST_(?:METHOD|URI)|\$_(?:GET|POST)\[|\.listen\(|createServer\(|ListenAndServe|HTTPServer\(|HttpServer\.create|uvicorn\.run|\bapp\.run\(|SpringApplication\.run|TCPServer\.new|WEBrick::HTTPServer|Sinatra::Base|FastAPI\(|Flask\(|\bexpress\(\)|new Hono\(|new Koa\(|\blisten\(\s*\w+\s*,\s*\w+\s*\)|\bserve\(\s*listener|\bembeddedServer\(|\brunApplication<|\b(?:Bun|Deno)\.serve\(|\bweb\.run_app\(|[=(,:]\s*get_[aw]sgi_application\(|\.(?:Run|Start|Listen)\(\s*"(?:localhost|\d+(?:\.\d+){3})?:\d+""#;
+const SERVER: &str = r#"WebApplication\.Create(?:Slim)?Builder|\bHttpListener\(|\.UseKestrel\(|\$_SERVER\[\s*['"]REQUEST_(?:METHOD|URI)|\$_(?:GET|POST)\[|\.listen\(|createServer\(|ListenAndServe|HTTPServer\(|HttpServer\.create|uvicorn\.run|\bapp\.run\(|SpringApplication\.run|TCPServer\.new|WEBrick::HTTPServer|Sinatra::Base|FastAPI\(|Flask\(|\bexpress\(\)|new Hono\(|new Koa\(|new Elysia\(|\blisten\(\s*\w+\s*,\s*\w+\s*\)|\bserve\(\s*listener|\bembeddedServer\(|\brunApplication<|\b(?:Bun|Deno)\.serve\(|\bweb\.run_app\(|[=(,:]\s*get_[aw]sgi_application\(|\.(?:Run|Start|Listen)\(\s*"(?:localhost|\d+(?:\.\d+){3})?:\d+""#;
 
 /// How an app of a web framework starts when it calls none of `SERVER`.
 fn framework_pattern(lang: Lang) -> Option<&'static str> {
@@ -2125,6 +2125,19 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(plan.shape, "server", "{:?}", plan.entry_points);
         assert_eq!(plan.entry_points[0].kind, "server");
+    }
+
+    #[test]
+    fn an_elysia_app_is_a_server() {
+        let dir = repo(&[(
+            "src/index.ts",
+            "import { Elysia } from 'elysia';\nexport default new Elysia();\n",
+        )]);
+        let report = crate::analyze::analyze_lang(&dir, Lang::Ts).unwrap();
+        let plan = whole_app(&dir, &report);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(plan.shape, "server", "{:?}", plan.entry_points);
+        assert_eq!(plan.entry_points[0].path, "src/index.ts");
     }
 
     #[test]
