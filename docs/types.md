@@ -97,6 +97,14 @@ reproduce the original's engine on it (V8's syntax, its errors and its matching)
 for each such parameter, and a [domain](../skills/rust-anything/languages/typescript.md#declare-the-domain)
 narrows what `record`, `fuzz` and `gate` draw for it.
 
+### Byte arrays
+
+In a structured argument, a `Uint8Array` crosses as `{"$bytes": [1, 2]}` and a Node.js
+`Buffer` as `{"$buffer": [1, 2]}`. At the same property, array index or matching `Map`
+key, `index.cjs` copies bytes into the old array when its kind and length stay the same.
+When a port switches between `Uint8Array` and `Buffer`, the wrapper replaces that value
+and leaves the old array untouched.
+
 ## Python
 
 Types are read from the hints. `typing.` and quotes around a forward reference are dropped.

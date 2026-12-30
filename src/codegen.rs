@@ -1929,6 +1929,7 @@ const CODEC_CJS: &str = r#"
 // the same markers recordings use. Plain marker-shaped objects are escaped under `$object`.
 const MARKERS = ['$undefined', '$utf16', '$num', '$bigint', '$date', '$regexp', '$bytes', '$buffer', '$map', '$set', '$object']
 const single = (v, key) => Object.keys(v).length === 1 && key in v
+const isBuffer = v => typeof Buffer !== 'undefined' && Buffer.isBuffer(v)
 const looksLikeMarker = v => {
   const keys = Object.keys(v)
   return keys.length === 1 && MARKERS.includes(keys[0])
@@ -1942,7 +1943,7 @@ const enc = (v, key = '', skipToJson = false) => {
   if (Array.isArray(v)) return v.map((x, i) => enc(x, String(i)))
   if (v instanceof Date) return { $date: Number.isNaN(v.getTime()) ? 'Invalid' : v.toISOString() }
   if (v instanceof RegExp) return { $regexp: { source: v.source, flags: v.flags } }
-  if (typeof Buffer !== 'undefined' && Buffer.isBuffer(v)) return { $buffer: Array.from(v) }
+  if (isBuffer(v)) return { $buffer: Array.from(v) }
   if (v instanceof Uint8Array) return { $bytes: Array.from(v) }
   if (v instanceof Map) return { $map: [...v].map(([k, x]) => [enc(k), enc(x)]) }
   if (v instanceof Set) return { $set: [...v].map(x => enc(x)) }
@@ -1989,7 +1990,8 @@ const fromUnits = (units) => {
 /// object (nested objects keep their identity where the shape did not change), what it printed
 /// goes to `process.stdout`, then the result is returned or the error thrown.
 const EFFECTS_CJS: &str = r#"const kindOf = v => Array.isArray(v) ? 'array' : v instanceof Map ? 'map' : v instanceof Set ? 'set'
-  : v instanceof Date ? 'date' : v instanceof RegExp ? 'regexp' : ArrayBuffer.isView(v) ? 'typed'
+  : v instanceof Date ? 'date' : v instanceof RegExp ? 'regexp'
+  : ArrayBuffer.isView(v) ? (isBuffer(v) ? 'buffer' : 'typed')
   : v !== null && typeof v === 'object' ? 'object' : 'value'
 const merge = (old, fresh) => kindOf(old) !== 'value' && kindOf(old) === kindOf(fresh) && copyBack(old, fresh) ? old : fresh
 const copyBack = (target, source) => {
@@ -2022,6 +2024,7 @@ const copyBack = (target, source) => {
     case 'regexp':
       // Reuse an unchanged pattern with its caller's lastIndex. Otherwise merge takes the new one.
       return target.source === source.source && target.flags === source.flags
+    case 'buffer':
     case 'typed':
       if (target.length !== source.length) return false
       for (let i = 0; i < source.length; i++) target[i] = source[i]
@@ -3561,17 +3564,24 @@ console.log(JSON.stringify(out))
         }
     }
 
-    #[test]
-    fn the_cjs_wrapper_copies_back_changed_regexes() {
+    fn check_cjs_update(test: &str) {
         let m = fn_manifest(Kind::Napi, &["update"]);
         let api =
             parse_port("/// Port of `update`.\npub fn update(arg: &mut serde_json::Value) {\n}\n");
         let script = [
             "function load(require) {\n",
             &index_cjs(&m, &api),
+            "\n}\nconst assert = require('node:assert/strict')\n",
+            test,
+        ]
+        .concat();
+        check_cjs(&script);
+    }
+
+    #[test]
+    fn the_cjs_wrapper_copies_back_changed_regexes() {
+        check_cjs_update(
             r#"
-}
-const assert = require('node:assert/strict')
 const re = (source, flags) => ({ $regexp: { source, flags } })
 load(() => ({ update: raw => {
   const value = JSON.parse(raw)
@@ -3604,9 +3614,41 @@ assert.equal(shared.lastIndex, 2)
 assert.deepEqual(patterns[3], {})
 assert.deepEqual(patterns[4], /c/)
 "#,
-        ]
-        .concat();
-        check_cjs(&script);
+        );
+    }
+
+    #[test]
+    fn the_cjs_wrapper_replaces_bytes_when_their_kind_changes() {
+        check_cjs_update(
+            r#"
+load(() => ({ update: raw => {
+  const value = JSON.parse(raw)
+  value.bytes = { $buffer: [9] }
+  value.buffer = { $bytes: [8] }
+  value.same[0].$bytes[0] = 7
+  value.same[1].$buffer[0] = 6
+  return JSON.stringify({ after: { 0: value }, error: null, ret: null, stdout: '' })
+} }))
+const bytes = Uint8Array.of(1)
+const buffer = Buffer.from([2])
+const keptBytes = Uint8Array.of(3)
+const keptBuffer = Buffer.from([4])
+const arg = { bytes, buffer, same: [keptBytes, keptBuffer] }
+module.exports.update(arg)
+assert.deepEqual(arg.bytes, Buffer.from([9]))
+assert.deepEqual(arg.buffer, Uint8Array.of(8))
+assert.equal(bytes[0], 1)
+assert.equal(buffer[0], 2)
+assert.equal(arg.same[0], keptBytes)
+assert.equal(arg.same[1], keptBuffer)
+assert.deepEqual(arg.same, [Uint8Array.of(7), Buffer.from([6])])
+// A direct argument cannot be replaced. Its bytes still need to be written back.
+load(() => ({ update: () => JSON.stringify({ after: { 0: { $bytes: [5] } }, error: null, ret: null, stdout: '' }) }))
+const direct = Buffer.from([0])
+module.exports.update(direct)
+assert.equal(direct[0], 5)
+"#,
+        );
     }
 
     #[test]
