@@ -515,6 +515,18 @@ fn environment(lang: Lang) -> &'static [&'static str] {
             "posix_uname(",
             "getmygid(",
             "date_default_timezone_get(",
+            // Free disk space, process times, the locale, the operating system and the running PHP
+            // binary, as Python's `shutil.disk_usage(`, `os.times(`, `locale.localeconv(`,
+            // `platform.system(` and `sys.executable`.
+            "disk_free_space(",
+            "diskfreespace(",
+            "disk_total_space(",
+            "getrusage(",
+            "localeconv(",
+            "nl_langinfo(",
+            "PHP_OS",
+            "PHP_OS_FAMILY",
+            "PHP_BINARY",
         ],
         Lang::Csharp => &[
             "Environment.GetEnvironmentVariable",
@@ -1615,6 +1627,10 @@ const WHOLE_MEMBERS: &[&str] = &[
     // PHP superglobals are not `$_ENV_CACHE` or `$_SERVER_URL`.
     "$_ENV",
     "$_SERVER",
+    // `PHP_OS` is not `PHP_OS_FAMILY`.
+    "PHP_OS",
+    "PHP_OS_FAMILY",
+    "PHP_BINARY",
     // PowerShell automatic variables match whole names (#1576, #1745).
     // PowerShell automatic variables match whole names (#1576, #1745, #1926).
     "$pid",
@@ -1750,9 +1766,9 @@ fn find_all<'a>(lang: Lang, hay: &'a str, needle: &'a str) -> impl Iterator<Item
 
 /// Where `search` occurs in `hay`. PHP keywords, functions and classes are the same name in any
 /// case (`ECHO`, `Time()`, `new datetime()`), so there the case is ignored; PHP variables
-/// (`$_ENV`) keep theirs.
+/// (`$_ENV`) and constants (`PHP_OS`) keep theirs.
 fn occurrences<'a>(lang: Lang, hay: &'a str, search: &'a str) -> impl Iterator<Item = usize> + 'a {
-    let fold = lang == Lang::Php && !search.starts_with('$');
+    let fold = lang == Lang::Php && !search.starts_with('$') && !search.starts_with("PHP_");
     let exact = (!fold).then(|| hay.match_indices(search).map(|(i, _)| i));
     let folded = fold.then(|| {
         hay.char_indices().map(|(i, _)| i).filter(move |&i| {
@@ -6368,6 +6384,47 @@ function f(): string {
                 let code = format!("function f($x) {{ return {longer}() . $x; }}");
                 assert_eq!(reason(Lang::Php, &["x"], &code), None, "{longer}");
             }
+        }
+    }
+
+    #[test]
+    fn php_reads_of_the_machine_and_its_php_are_environment_reads() {
+        for read in [
+            "disk_free_space('/')",
+            "diskfreespace('/')",
+            "\\Disk_Total_Space('/')",
+            "getrusage()['ru_nswap']",
+            "localeconv()['decimal_point']",
+            "nl_langinfo(RADIXCHAR)",
+            "PHP_OS",
+            "\\PHP_OS",
+            "PHP_OS_FAMILY",
+            "PHP_BINARY",
+        ] {
+            let code = format!("function f($x) {{ return {read} . $x; }}");
+            let why = reason(Lang::Php, &["x"], &code);
+            assert!(
+                why.as_deref()
+                    .is_some_and(|why| why.contains("environment")),
+                "{read}: {why:?}"
+            );
+        }
+        // Longer names, members of a class and a function named like the constant are other names,
+        // and a string is text.
+        for other in [
+            "my_getrusage()",
+            "$disk->disk_free_space('/')",
+            "Locale::localeconv()",
+            "PHP_OS_NAMES",
+            "MY_PHP_OS",
+            "PHP_OS_FAMILY_NAMES",
+            "PHP_BINARY_READ",
+            "Target::PHP_OS",
+            "php_os($x)",
+            "'PHP_OS'",
+        ] {
+            let code = format!("function f($x) {{ return {other} . $x; }}");
+            assert_eq!(reason(Lang::Php, &["x"], &code), None, "{other}");
         }
     }
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- PHP: `disk_free_space()`, `disk_total_space()`, `getrusage()`, `localeconv()`, `nl_langinfo()`, `PHP_OS`, `PHP_OS_FAMILY` and `PHP_BINARY` count as reading the environment, like `php_uname()`, so `bridge` keeps a function that uses one in PHP. The recording held this machine's value, such as the path of its PHP binary.
+
 - `app record` now reads `printf '%s\n' one two | mytool` from documented examples. It also records CRLF, escaped backslashes and `%%` correctly in `printf` formats. Record again to update the saved input.
 
 - `gate --sandbox` replays recorded behavior with the same network and file write limits as `record --sandbox` on supported host drivers, also as `sandbox` in the MCP tool `gate` (#2930). Builds, batch checks and held-out inputs stay outside the sandbox. The first line of the verdict says so, and the result is not the default replay receipt.
