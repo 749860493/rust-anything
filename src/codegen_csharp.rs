@@ -170,6 +170,22 @@ fn param_list(f: &ExportedFn) -> String {
         .join(", ")
 }
 
+/// The type a changed argument is converted to before `WriteBack`: a set is read as a list so
+/// elements the caller's own comparer distinguishes are not collapsed by the default comparer.
+fn write_back_conversion(ty: &str) -> String {
+    let t = ty.trim();
+    let t = t.strip_suffix('?').unwrap_or(t);
+    for prefix in ["HashSet<", "ISet<", "SortedSet<"] {
+        if let Some(elem) = t
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_suffix('>'))
+        {
+            return format!("global::System.Collections.Generic.List<{elem}>");
+        }
+    }
+    ty.to_string()
+}
+
 fn codec(class: &str, visibility: &str) -> String {
     CODEC_CS
         .replace("__CODEC__", class)
@@ -239,7 +255,7 @@ pub fn wrapper(m: &Manifest, api: &crate::codegen::PortApi) -> String {
          internal static global::System.Text.Json.JsonElement Effects(string name, object?[] args) => Invoke(name, args);\n\n        \
          internal static T Convert<T>(global::System.Text.Json.JsonElement e) => {codec_name}.Deserialize<T>(e);\n\n        \
          internal static global::System.Exception Failure(string message) => {codec_name}.Error(message);\n\n        \
-         /// <summary>Writes source into the caller's own array, list or dictionary, so the call's change is seen.</summary>\n        \
+         /// <summary>Writes source into the caller's own array, list, dictionary or set, so the call's change is seen.</summary>\n        \
          internal static void WriteBack(object? target, object? source)\n        {{\n            \
          if (target == null || source == null)\n            {{\n                return;\n            }}\n            \
          if (target is global::System.Array t && source is global::System.Array s)\n            {{\n                \
@@ -251,7 +267,16 @@ pub fn wrapper(m: &Manifest, api: &crate::codegen::PortApi) -> String {
          else if (target is global::System.Collections.IList tl && source is global::System.Collections.IList sl)\n            {{\n                \
          var items = new global::System.Collections.Generic.List<object?>();\n                \
          foreach (var item in sl)\n                {{\n                    items.Add(item);\n                }}\n                \
-         tl.Clear();\n                foreach (var item in items)\n                {{\n                    tl.Add(item);\n                }}\n            }}\n        }}\n    }}\n}}\n",
+         tl.Clear();\n                foreach (var item in items)\n                {{\n                    tl.Add(item);\n                }}\n            }}\n            \
+         else if (target is global::System.Collections.IEnumerable && source is global::System.Collections.IEnumerable)\n            {{\n                \
+         // A set (`HashSet<T>`, `ISet<T>`) is neither an IList nor an IDictionary: it changes through\n                \
+         // Clear and UnionWith. Without this the caller's set stayed as it was.\n                \
+         var set = target.GetType();\n                \
+         var union = global::System.Array.Find(set.GetMethods(), m => m.Name == \"UnionWith\" && m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType.IsInstanceOfType(source));\n                \
+         var clear = set.GetMethod(\"Clear\", global::System.Type.EmptyTypes);\n                \
+         if (union != null && clear != null)\n                {{\n                    \
+         clear.Invoke(target, null);\n                    \
+         union.Invoke(target, new object?[] {{ source }});\n                }}\n            }}\n        }}\n    }}\n}}\n",
         codec = codec(&codec_name, "internal"),
         lib = m.lib_name(),
     );
@@ -285,7 +310,7 @@ pub fn wrapper(m: &Manifest, api: &crate::codegen::PortApi) -> String {
                 name = crate::codegen::quoted(&f.name)
             );
             for (i, p) in crate::codegen::changed_params(f, api) {
-                let ty = p.native_type.as_deref().unwrap_or("object");
+                let ty = write_back_conversion(p.native_type.as_deref().unwrap_or("object"));
                 let _ = writeln!(
                     body,
                     "    {n}.WriteBack({name}, {n}.Convert<{ty}>({after}[{i}]));",
@@ -1674,5 +1699,86 @@ mod tests {
         };
         assert_eq!(wrapper_path(&make("native")), "cs/Native.cs");
         assert_eq!(wrapper_path(&make("foo_native")), "cs/FooNative.cs");
+    }
+}
+
+#[cfg(test)]
+mod set_write_back_tests {
+    use super::*;
+
+    /// A `HashSet<T>` parameter is neither an array, an IList nor an IDictionary, so `WriteBack`
+    /// used to leave the caller's set as it was after the port changed it. The generated writer
+    /// now updates a set through Clear and UnionWith.
+    #[test]
+    fn write_back_updates_a_hash_set_parameter() {
+        let param = crate::ts::exports::Param {
+            name: "xs".into(),
+            native_type: Some("HashSet<int>".into()),
+            ts_type: "int[]".into(),
+            ..Default::default()
+        };
+        let m = Manifest {
+            schema: String::new(),
+            root: std::path::PathBuf::new(),
+            root_written: None,
+            unit: "M.cs".into(),
+            language: crate::lang::Lang::Csharp,
+            kind: crate::bridge::Kind::Ffi,
+            crate_name: "m-rs".into(),
+            exports: vec![ExportedFn {
+                name: "AddOne".into(),
+                prototype: Some("M.AddOne(HashSet<int> xs)".into()),
+                params: vec![param],
+                mutates: vec!["xs".into()],
+                ..Default::default()
+            }],
+            classes: Vec::new(),
+            js_only: Vec::new(),
+            batches: Vec::new(),
+            allocator: Default::default(),
+            float_tolerance: None,
+            ignore_key_order: false,
+            messages: false,
+            no_messages: false,
+            end_state: None,
+            domain: Default::default(),
+            proved_dependencies: Vec::new(),
+        };
+        let cs = wrapper(&m, &Default::default());
+        assert!(
+            cs.contains(
+                "WriteBack(xs, global::RustAnything.MRsNative.Convert<global::System.Collections.Generic.List<int>>(after[0]));"
+            ),
+            "{cs}"
+        );
+        let w = cs.find("internal static void WriteBack").unwrap();
+        let branch = &cs[w..];
+        for line in [
+            "else if (target is global::System.Collections.IEnumerable && source is global::System.Collections.IEnumerable)",
+            "var set = target.GetType();",
+            "var union = global::System.Array.Find(set.GetMethods(), m => m.Name == \"UnionWith\" && m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType.IsInstanceOfType(source));",
+            "var clear = set.GetMethod(\"Clear\", global::System.Type.EmptyTypes);",
+            "clear.Invoke(target, null);",
+            "union.Invoke(target, new object?[] { source });",
+        ] {
+            assert!(branch.contains(line), "missing `{line}`:\n{branch}");
+        }
+    }
+
+    #[test]
+    fn nullable_sets_also_convert_to_a_list() {
+        assert_eq!(
+            write_back_conversion("HashSet<int>?"),
+            "global::System.Collections.Generic.List<int>"
+        );
+        assert_eq!(
+            write_back_conversion("ISet<string>?"),
+            "global::System.Collections.Generic.List<string>"
+        );
+        assert_eq!(
+            write_back_conversion("SortedSet<int>?"),
+            "global::System.Collections.Generic.List<int>"
+        );
+        assert_eq!(write_back_conversion("List<int>?"), "List<int>?");
     }
 }
