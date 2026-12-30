@@ -373,6 +373,13 @@ rust-anything app lift .
   An empty file adds no data, while `--data-urlencode name=` sends `name=`. With an existing
   query, curl appends even an empty field. For example, `-G --data-urlencode q@empty.bin`
   turns `/x?a=1` into `/x?a=1&` and leaves `/x?a=1&` unchanged.
+  With `-F` or `--form`, an unquoted semicolon ends the field value or file path. Option
+  names ignore case, so `-F 'file=@photo.jpg;FileName=Cover.jpg;TYPE=image/jpeg'` uploads
+  `photo.jpg` as `Cover.jpg`. Curl trims spaces and tabs around an unquoted value.
+  Use `--form-string 'note= a;b '` to keep both the spaces and the semicolon.
+  To upload a file with a comma in its path, quote the path as in `-F 'file=@"a,b.txt"'`.
+  The recorder skips multi-file lists such as `-F 'files=@a.txt,b.txt'` and examples
+  that set per-part `headers=` or `encoder=`.
 - A server that keeps state in files gets a fresh copy for every start: `--fresh db.json` (a file
   or folder, repeatable) is snapshotted into `http/files/` and copied into a new working
   directory each time the original, the front door or a build starts. **Files a server writes are
