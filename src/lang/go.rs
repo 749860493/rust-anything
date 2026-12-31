@@ -866,6 +866,7 @@ pub fn scan(source: &str) -> FileFacts {
     // a parameter or struct field of type `map[..]..`.
     let mut maps: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut named_maps = std::collections::HashSet::new();
+    let imports = go_import_bindings(root, source);
     syntax::walk(root, |node| {
         if matches!(node.kind(), "type_spec" | "type_alias")
             && node
@@ -889,7 +890,9 @@ pub fn scan(source: &str) -> FileFacts {
                     .into_iter()
                     .filter(|c| !syntax::is_comment(*c));
                 for (name, expr) in lhs.zip(rhs) {
-                    if name.kind() == "identifier" && is_map_expr(expr, source, &named_maps) {
+                    if name.kind() == "identifier"
+                        && is_map_expr(expr, source, &named_maps, &imports)
+                    {
                         maps.insert(text(name, source).to_string());
                     }
                 }
@@ -909,7 +912,7 @@ pub fn scan(source: &str) -> FileFacts {
                     .into_iter()
                     .filter(|c| !syntax::is_comment(*c));
                 for (name, expr) in node.children_by_field_name("name", &mut cursor).zip(rhs) {
-                    if is_map_expr(expr, source, &named_maps) {
+                    if is_map_expr(expr, source, &named_maps, &imports) {
                         maps.insert(text(name, source).to_string());
                     }
                 }
@@ -990,7 +993,7 @@ pub fn scan(source: &str) -> FileFacts {
             // slice has "map" in its name and ranges in index order.
             if node
                 .child_by_field_name("right")
-                .is_some_and(|r| is_map_range_target(r, source, &named_maps, &maps))
+                .is_some_and(|r| is_map_range_target(r, source, &named_maps, &maps, &imports))
             {
                 add(&mut facts, Risk::UnorderedIteration, node);
             }
@@ -1020,11 +1023,12 @@ fn is_map_range_target(
     source: &str,
     named_maps: &HashSet<&str>,
     maps: &HashSet<String>,
+    imports: &HashMap<String, String>,
 ) -> bool {
     let Some(node) = unwrap_parens(node) else {
         return false;
     };
-    if is_map_expr(node, source, named_maps) {
+    if is_map_expr(node, source, named_maps, imports) {
         return true;
     }
     match node.kind() {
@@ -1036,7 +1040,12 @@ fn is_map_range_target(
     }
 }
 
-fn is_map_expr(node: Node<'_>, source: &str, named_maps: &HashSet<&str>) -> bool {
+fn is_map_expr(
+    node: Node<'_>,
+    source: &str,
+    named_maps: &HashSet<&str>,
+    imports: &HashMap<String, String>,
+) -> bool {
     let Some(node) = unwrap_parens(node) else {
         return false;
     };
@@ -1057,10 +1066,12 @@ fn is_map_expr(node: Node<'_>, source: &str, named_maps: &HashSet<&str>) -> bool
                 });
             }
             func.kind() == "selector_expression"
-                && func
-                    .child_by_field_name("operand")
-                    .and_then(unwrap_parens)
-                    .is_some_and(|op| op.kind() == "identifier" && text(op, source) == "maps")
+                && func.child_by_field_name("operand").is_some_and(|op| {
+                    op.kind() == "identifier"
+                        && imports.get(text(op, source)).is_some_and(|path| {
+                            matches!(path.as_str(), "maps" | "golang.org/x/exp/maps")
+                        })
+                })
         }
         _ => false,
     }
@@ -8027,7 +8038,8 @@ require golang.org/x/sync v0.8.0
             "package demo\nfunc f(counts map[string]int) { for k := range (/* map */ counts) { _ = k } }\n",
             "package demo\ntype S struct { items map[string]int }\nfunc f(s S) { for k := range (s.items) { _ = k } }\n",
             "package demo\ntype S struct { items map[string]int }\nfunc f(s S) { for k := range s./* field */items { _ = k } }\n",
-            "package demo\nfunc f(m map[string]int) { for k := range (maps.Clone)(m) { _ = k } }\n",
+            "package demo\nimport \"maps\"\nfunc f(m map[string]int) { for k := range (maps.Clone)(m) { _ = k } }\n",
+            "package demo\nimport stdmaps \"maps\"\nfunc f(m map[string]int) { for k := range (stdmaps.Clone)(m) { _ = k } }\n",
         ] {
             let facts = scan(src);
             assert_eq!(facts.parse_errors, 0, "{src}");
@@ -8037,6 +8049,9 @@ require golang.org/x/sync v0.8.0
         for src in [
             "package demo\nfunc f(xs []int) { for _, x := range (xs) { _ = x } }\n",
             "package demo\ntype S struct { items map[string]int; other []int }\nfunc f(s S) { for _, x := range s./* slice */other { _ = x } }\n",
+            "package demo\nfunc f(maps struct{ Clone func() []int }) { for range (maps.Clone)() {} }\n",
+            "package demo\nfunc f(maps struct{ Clone func() []int }) { xs := (maps).Clone(); for range xs {} }\n",
+            "package demo\nimport \"maps\"\nfunc f(maps struct{ Clone func() []int }) { xs := (maps).Clone(); for range xs {} }\n",
         ] {
             let facts = scan(src);
             assert_eq!(facts.parse_errors, 0, "{src}");
