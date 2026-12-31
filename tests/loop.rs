@@ -1988,6 +1988,168 @@ fn recording_transforms_runtime_typescript_in_imported_files() {
     );
 }
 
+/// Bridges `unit` and records `input` with it, in a new package without a "type" field unless
+/// `files` has its `package.json`.
+fn record_typescript(
+    name: &str,
+    files: &[(&str, &str)],
+    unit: &str,
+    input: &str,
+) -> (common::Scratch, std::path::PathBuf, anyhow::Result<()>) {
+    let root = common::Scratch::unique(&format!("rust-anything-{name}"));
+    std::fs::write(root.join("package.json"), "{\"name\":\"typeless\"}").unwrap();
+    for (file, source) in files {
+        std::fs::write(root.join(file), source).unwrap();
+    }
+    let inputs = root.join("inputs.jsonl");
+    std::fs::write(&inputs, format!("{input}\n")).unwrap();
+    let dir = root.join("bridge");
+    bridge::bridge(&bridge::Options {
+        root: &root,
+        unit,
+        kind: Some(Kind::Napi),
+        out: Some(dir.clone()),
+        name: None,
+        force: false,
+        keep: Vec::new(),
+        lang: None,
+        batch: Vec::new(),
+        as_json: Vec::new(),
+        allocator: Default::default(),
+    })
+    .unwrap();
+    let recorded = harness::record(&RecordOptions {
+        crate_dir: &dir,
+        count: 0,
+        inputs: Some(&inputs),
+        module: None,
+        resolve_from: None,
+        node_args: &[],
+        sandbox: false,
+    })
+    .map(|_| ());
+    (root, dir, recorded)
+}
+
+/// What the only case in `dir` recorded.
+fn only_result(dir: &Path) -> serde_json::Value {
+    let cases = std::fs::read_to_string(dir.join(harness::CASES)).unwrap();
+    assert_eq!(cases.lines().count(), 1, "{cases}");
+    serde_json::from_str::<serde_json::Value>(cases.trim()).unwrap()["ok"].clone()
+}
+
+/// Without a "type" field Node reads a `.ts` file's source to tell ESM from CommonJS.
+#[test]
+fn recording_transforms_typescript_in_a_package_without_a_type() {
+    if !common::have("node") {
+        return;
+    }
+    let (_root, dir, recorded) = record_typescript(
+        "ts-typeless",
+        &[
+            (
+                "main.ts",
+                "import { two } from './esm'\nimport common from './common'\nenum Kind { One = 1 }\nexport function sum(n: number): number { return n + Kind.One + two + common.ten }\n",
+            ),
+            (
+                "esm.ts",
+                "enum Kind { Two = 2 }\nexport const two: number = Kind.Two\n",
+            ),
+            (
+                "common.ts",
+                "enum Kind { Ten = 10 }\nmodule.exports = { ten: Kind.Ten as number }\n",
+            ),
+        ],
+        "main.ts",
+        "{\"fn\":\"sum\",\"args\":[100]}",
+    );
+    recorded.unwrap();
+    assert_eq!(only_result(&dir), 113);
+}
+
+#[test]
+fn recording_transforms_a_file_whose_only_syntax_is_an_angle_bracket_assertion() {
+    if !common::have("node") {
+        return;
+    }
+    let (_root, dir, recorded) = record_typescript(
+        "ts-assertion",
+        &[
+            ("package.json", "{\"type\":\"module\"}"),
+            (
+                "main.ts",
+                "export function same(x: number): number { return <number>x }\n",
+            ),
+        ],
+        "main.ts",
+        "{\"fn\":\"same\",\"args\":[7]}",
+    );
+    recorded.unwrap();
+    assert_eq!(only_result(&dir), 7);
+}
+
+#[test]
+fn recording_leaves_a_broken_file_to_node_that_only_fails_if_it_loads_it() {
+    if !common::have("node") {
+        return;
+    }
+    let record = |name: &str, condition: &str| {
+        let main = format!(
+            "enum Kind {{ One = 1 }}\nif ({condition}) await import('./broken.mts')\nexport function next(n: number): number {{ return n + Kind.One }}\n"
+        );
+        record_typescript(
+            name,
+            &[("main.mts", &main), ("broken.mts", "const = ;\n")],
+            "main.mts",
+            "{\"fn\":\"next\",\"args\":[41]}",
+        )
+    };
+    let (_root, dir, recorded) = record("ts-broken-unused", "false");
+    recorded.unwrap();
+    assert_eq!(only_result(&dir), 42);
+    let (_root, _, recorded) = record("ts-broken-loaded", "true");
+    let error = format!("{:#}", recorded.unwrap_err());
+    assert!(error.contains("broken.mts"), "{error}");
+}
+
+#[test]
+fn bench_transforms_the_original_as_the_recording_did() {
+    if !common::have("node") {
+        return;
+    }
+    let (_root, dir, recorded) = record_typescript(
+        "ts-bench",
+        &[
+            (
+                "main.mts",
+                "import { one } from './dep.mts'\nenum Kind { Two = 2 }\nexport function add(n: number): number { return n + Kind.Two + one }\n",
+            ),
+            (
+                "dep.mts",
+                "enum Kind { One = 1 }\nexport const one: number = Kind.One\n",
+            ),
+        ],
+        "main.mts",
+        "{\"fn\":\"add\",\"args\":[1]}",
+    );
+    recorded.unwrap();
+    assert_eq!(only_result(&dir), 4);
+    let opts = harness::BenchOptions {
+        crate_dir: &dir,
+        min_ms: 1,
+        resolve_from: None,
+        node_args: &[],
+    };
+    let baseline = harness::baseline(&opts, false).unwrap();
+    assert_eq!(baseline.len(), 1, "{baseline:?}");
+    assert!(baseline[0].original_ns > 0.0, "{baseline:?}");
+    std::fs::write(dir.join("index.cjs"), "exports.add = (n) => n + 3\n").unwrap();
+    common::mark_built(&dir);
+    let rows = harness::bench(&opts).unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(!rows[0].failing, "{rows:?}");
+}
+
 #[test]
 fn recording_substitutes_typescript_extensions_from_emitted_module_imports() {
     if !common::have("node") {

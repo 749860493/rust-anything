@@ -80,20 +80,21 @@ if (reachFiles) {
 }
 "#;
 
-/// Added to Node's resolve hook: the copy's text for a file that has one.
+/// Added to Node's resolve hook: the copy's text for a file that has one. A transformed file's text
+/// goes in before Node looks at the file, as Node strips the types of a `.ts` file in a package
+/// without a "type" field to tell its format, and refuses the original there.
 pub const LOAD_JS: &str = r#"
 import { readFileSync } from 'node:fs'
 const jsonMap = (env) => env ? JSON.parse(readFileSync(env, 'utf8')) : {}
 const reachFiles = jsonMap(process.env.RUST_ANYTHING_REACH)
 const transformedFiles = jsonMap(process.env.RUST_ANYTHING_TS_TRANSFORMS)
 export async function load(url, context, next) {
-  const loaded = await next(url, context)
-  if (!url.startsWith('file:') || loaded.source == null) return loaded
-  const file = fileURLToPath(url)
+  const file = url.startsWith('file:') ? fileURLToPath(url) : undefined
   const transformed = transformedFiles[file]
-  if (transformed !== undefined) return { ...loaded, source: readFileSync(transformed, 'utf8') }
+  if (transformed !== undefined) return next(url, { ...context, source: readFileSync(transformed, 'utf8') })
+  const loaded = await next(url, context)
   const copy = reachFiles[file]
-  return copy !== undefined ? { ...loaded, source: copy } : loaded
+  return copy !== undefined && loaded.source != null ? { ...loaded, source: copy } : loaded
 }
 "#;
 

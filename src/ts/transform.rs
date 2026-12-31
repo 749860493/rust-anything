@@ -4,7 +4,7 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{Declaration, FormalParameter, ModuleDeclaration, Program};
+use oxc_ast::ast::{Declaration, FormalParameter, ModuleDeclaration, Program, TSTypeAssertion};
 use oxc_ast_visit::{Visit, walk};
 use oxc_codegen::Codegen;
 use oxc_parser::Parser;
@@ -42,6 +42,12 @@ impl<'a, 's> Visit<'a> for RuntimeTypescript<'s> {
     fn visit_formal_parameter(&mut self, it: &FormalParameter<'a>) {
         self.needed |= it.accessibility.is_some() || it.readonly || it.r#override;
         walk::walk_formal_parameter(self, it);
+    }
+
+    // `<T>x`: Node strips `x as T`, but not this.
+    fn visit_ts_type_assertion(&mut self, it: &TSTypeAssertion<'a>) {
+        self.needed = true;
+        walk::walk_ts_type_assertion(self, it);
     }
 }
 
@@ -136,6 +142,13 @@ mod tests {
             out.contains("require('./dep')") || out.contains("require(\"./dep\")"),
             "{out}"
         );
+        parses_as_module(&out);
+    }
+
+    #[test]
+    fn removes_angle_bracket_assertions() {
+        let out = javascript("export const f = (x: any) => <number>x\n");
+        assert!(!out.contains("number"), "{out}");
         parses_as_module(&out);
     }
 
