@@ -1029,14 +1029,10 @@ fn bound_names(node: tree_sitter::Node, source: &str, out: &mut Vec<String>) {
         "import_statement" => {
             for child in crate::lang::syntax::named_children(node) {
                 let local = match child.kind() {
-                    "aliased_import" => match child.child_by_field_name("alias") {
-                        Some(alias) => alias,
-                        None => continue,
-                    },
-                    "wildcard_import" | "dotted_name" => continue,
-                    _ => child,
+                    "aliased_import" => child.child_by_field_name("alias"),
+                    _ => child.named_child(0),
                 };
-                if local.kind() == "identifier" {
+                if let Some(local) = local {
                     out.push(source[local.byte_range()].to_string());
                 }
             }
@@ -1669,6 +1665,26 @@ mod tests {
         assert!(
             account.left_out.iter().any(|l| l.name == "f"),
             "{account:?}"
+        );
+    }
+
+    #[test]
+    fn a_plain_import_of_the_same_name_replaces_a_reexport() {
+        for tail in [
+            "import f\n",
+            "import f.sub\n",
+            "if True:\n    import os, f\n",
+        ] {
+            let shapes = python_shapes(&format!("from .words import f\n{tail}"));
+            assert!(
+                !matches!(shapes.get("f"), Some(Shape::From { .. })),
+                "shape kept for `{tail}`: {shapes:?}"
+            );
+        }
+        let shapes = python_shapes("from .words import f\nimport os.f\nimport f as g\n");
+        assert!(
+            matches!(shapes.get("f"), Some(Shape::From { .. })),
+            "{shapes:?}"
         );
     }
 }
