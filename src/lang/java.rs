@@ -2247,6 +2247,12 @@ fn is_ordered_map_type(name: &str) -> bool {
     )
 }
 
+fn is_ordered_map_factory(name: &str) -> bool {
+    name.strip_prefix("new")
+        .map(|made| made.trim_end_matches("WithExpectedSize"))
+        .is_some_and(is_ordered_map_type)
+}
+
 fn terminal_type_name<'t>(mut node: Node<'t>, source: &'t str) -> Option<&'t str> {
     loop {
         match node.kind() {
@@ -2306,7 +2312,7 @@ fn ordered_map_supplier(node: Node, source: &str, name: &str) -> bool {
                 .filter(|c| !is_java_comment(*c))
                 .last();
             if last.is_none_or(|c| c.kind() != "new") {
-                return false;
+                return last.is_some_and(|c| is_ordered_map_factory(text(c, source)));
             }
             let Some(target) = named_children(supplier)
                 .into_iter()
@@ -2336,6 +2342,11 @@ fn ordered_map_supplier(node: Node, source: &str, name: &str) -> bool {
                     return false;
                 };
                 body = unwrap_supplier_expr(expr);
+            }
+            if body.kind() == "method_invocation" {
+                return body
+                    .child_by_field_name("name")
+                    .is_some_and(|name| is_ordered_map_factory(text(name, source)));
             }
             if body.kind() != "object_creation_expression" {
                 return false;
@@ -4421,6 +4432,9 @@ class Reader { static String home() { return getenv("HOME"); } }"#;
             "import java.util.*; import java.util.function.*; import java.util.stream.*; class T { void f(Stream<String> s) { s.collect(Collectors.toMap(k -> k, v -> v, (a, b) -> a, (Supplier<Map<String, String>>) LinkedHashMap<String, String>::new)); } }",
             "import java.util.*; import java.util.function.*; import java.util.stream.*; class T { void f(Stream<String> s) { s.collect(Collectors.toMap(k -> k, v -> v, (a, b) -> a, ((Supplier<Map<String, String>>) (() -> new TreeMap<>())))); } }",
             "import java.util.*; import java.util.function.*; import java.util.stream.*; class T { void f(Stream<String> s) { s.collect(Collectors.groupingBy(k -> k, (Supplier<Map<String, List<String>>>) TreeMap::new, Collectors.toList())); } }",
+            "import com.google.common.collect.Maps; import java.util.stream.*; class T { void f(Stream<String> s) { s.collect(Collectors.toMap(k -> k, v -> v, (a, b) -> a, Maps::newLinkedHashMap)); } }",
+            "import com.google.common.collect.Maps; import java.util.stream.*; class T { void f(Stream<String> s) { s.collect(Collectors.groupingBy(k -> k, () -> Maps.newTreeMap(), Collectors.toList())); } }",
+            "import com.google.common.collect.Maps; import java.util.stream.*; class T { void f(Stream<String> s) { s.collect(Collectors.toMap(k -> k, v -> v, (a, b) -> a, () -> Maps.newLinkedHashMapWithExpectedSize(8))); } }",
         ] {
             let facts = scan(src);
             assert_eq!(facts.parse_errors, 0, "{src}");
@@ -4441,6 +4455,10 @@ class Reader { static String home() { return getenv("HOME"); } }"#;
             ),
             (
                 "import java.util.*;\nimport java.util.stream.*;\nclass T { void f(Stream<String> s) {\n    s.collect(Collectors.toMap(k -> k, v -> v, (a, b) -> a,\n        HashMap::new /* not TreeMap */));\n} }",
+                vec![4],
+            ),
+            (
+                "import com.google.common.collect.Maps;\nimport java.util.stream.*;\nclass T { void f(Stream<String> s) {\n    s.collect(Collectors.toMap(k -> k, v -> v, (a, b) -> a, Maps::newHashMap));\n} }",
                 vec![4],
             ),
             (
