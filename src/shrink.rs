@@ -94,6 +94,7 @@ struct Slot<'a> {
     types: &'a [LocalType],
     /// The only values the argument takes, when they are listed.
     listed: Option<Vec<Value>>,
+    python: bool,
 }
 
 impl<'a> Signatures<'a> {
@@ -124,6 +125,7 @@ impl<'a> Signatures<'a> {
             );
         }
         let mut out = Proposals::new(case);
+        out.python = m.language == Lang::Python;
         let mut slots = Vec::new();
         if let Some(name) = case["class"].as_str() {
             let class = m
@@ -190,6 +192,7 @@ impl<'a> Signatures<'a> {
                     param,
                     types,
                     listed: self.listed(Some(name), param),
+                    python: self.manifest.language == Lang::Python,
                 });
             }
         }
@@ -262,6 +265,7 @@ impl<'a> Signatures<'a> {
                 param,
                 types,
                 listed: self.listed(function, param),
+                python: self.manifest.language == Lang::Python,
             });
         }
     }
@@ -287,11 +291,37 @@ impl Slot<'_> {
         };
         let list = self.param.rest && matches!(shape::parse(&one.ts_type), Shape::Array(_));
         let given = if list { json!([value]) } else { value.clone() };
+        // Python records whole floats as `{"$float": "40.0"}` markers; unchanged markers in a
+        // container are still numbers to the signature.
+        let given = if self.python {
+            number_markers(&given)
+        } else {
+            given
+        };
         crate::fuzz::call_conforms(&[given], &[one], self.types)
     }
 }
 
+/// Replaces Python `{"$float": ".."}` markers with their JSON numbers, keeping everything else.
+fn number_markers(v: &Value) -> Value {
+    match v {
+        Value::Array(a) => Value::Array(a.iter().map(number_markers).collect()),
+        Value::Object(o) if o.len() == 1 && o.contains_key("$float") => o["$float"]
+            .as_str()
+            .and_then(|s| s.parse::<f64>().ok())
+            .and_then(serde_json::Number::from_f64)
+            .map_or_else(|| v.clone(), Value::Number),
+        Value::Object(o) => Value::Object(
+            o.iter()
+                .map(|(k, v)| (k.clone(), number_markers(v)))
+                .collect(),
+        ),
+        _ => v.clone(),
+    }
+}
+
 struct Proposals {
+    python: bool,
     size: Size,
     found: Vec<(Size, Value)>,
     seen: HashSet<String>,
@@ -303,6 +333,7 @@ impl Proposals {
     fn new(case: &Value) -> Self {
         let bytes = case.to_string().len().max(1);
         Self {
+            python: false,
             size: size_of(case),
             found: Vec::new(),
             seen: HashSet::new(),
@@ -354,7 +385,7 @@ impl Proposals {
             let Some(value) = crate::boundaries::at(arg, &path) else {
                 continue;
             };
-            let (edits, more) = smaller(value);
+            let (edits, more) = smaller(value, self.python);
             self.truncated |= more;
             let size = size_of_value(value);
             for edit in edits {
@@ -423,7 +454,7 @@ fn inside(v: &Value) -> Vec<Vec<Step>> {
 }
 
 /// Smaller values of the same kind, and whether some were left out.
-fn smaller(v: &Value) -> (Vec<Value>, bool) {
+fn smaller(v: &Value, python: bool) -> (Vec<Value>, bool) {
     match (form(v), v) {
         (Form::Opaque, _) => (Vec::new(), false),
         (Form::Marker("$num", _), _) => (vec![json!(0.0)], false),
@@ -457,6 +488,14 @@ fn smaller(v: &Value) -> (Vec<Value>, bool) {
             };
             (ranges.into_iter().map(wrap).collect(), more)
         }
+        (Form::Marker("$float", text), _) if python => (
+            text.as_str()
+                .and_then(|digits| digits.parse::<f64>().ok())
+                .and_then(serde_json::Number::from_f64)
+                .map(|n| smaller_number(&n))
+                .unwrap_or_default(),
+            false,
+        ),
         (Form::Marker(..), _) => (Vec::new(), false),
         (Form::Plain, Value::Bool(b)) => (b.then(|| json!(false)).into_iter().collect(), false),
         (Form::Plain, Value::Number(n)) => (smaller_number(n), false),
@@ -1300,6 +1339,24 @@ mod tests {
     }
 
     #[test]
+    fn a_python_whole_float_marker_shrinks_like_a_number() {
+        let m = manifest("python", &[function("f", &[("n", "number")])], &[]);
+        let start = json!({ "fn": "f", "args": [{ "$float": "40.0" }] });
+        let port = |c: &Value| {
+            let n = c["args"][0]
+                .get("$float")
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<f64>().ok())
+                .or_else(|| c["args"][0].as_f64())
+                .unwrap_or_default();
+            ok(i32::from(n < 36.0))
+        };
+        let s = shrink(&m, &start, &|_| ok(1), &port);
+        assert_eq!(s.case["args"], json!([36.0]), "{s:?}");
+        assert!(s.changed && s.complete, "{s:?}");
+    }
+
+    #[test]
     fn a_malformed_line_does_not_stop_the_program() {
         let m = manifest("python", &[function("f", &[("v", "unknown")])], &[]);
         let sig = signatures(&m, &[]);
@@ -1321,5 +1378,41 @@ mod tests {
             assert_eq!(sig.candidates(&case).unwrap(), Candidates::default());
         }
         assert!(sig.candidates(&json!([])).is_err());
+    }
+
+    #[test]
+    fn a_ts_object_marker_is_not_shrunk_as_a_float() {
+        let m = manifest("ts", &[function("f", &[("v", "unknown")])], &[]);
+        let start = json!({ "fn": "f", "args": [{ "$float": "40.0" }] });
+        let s = shrink(&m, &start, &|_| ok(1), &|_| ok(2));
+        assert_eq!(s.case["args"], json!([{ "$float": "40.0" }]), "{s:?}");
+        assert!(!s.changed, "{s:?}");
+    }
+
+    #[test]
+    fn a_python_list_with_two_float_markers_shrinks_one_marker() {
+        let m = manifest("python", &[function("f", &[("xs", "number[]")])], &[]);
+        let start = json!({ "fn": "f", "args": [[{ "$float": "40.0" }, { "$float": "40.0" }]] });
+        let value = |v: &Value| {
+            v.get("$float")
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<f64>().ok())
+                .or_else(|| v.as_f64())
+                .unwrap_or_default()
+        };
+        let port = |c: &Value| {
+            let xs = c["args"][0].as_array().unwrap();
+            ok(i32::from(xs.iter().all(|v| value(v) < 36.0)))
+        };
+        let s = shrink(&m, &start, &|_| ok(1), &port);
+        assert!(s.changed, "{s:?}");
+        assert!(
+            s.case["args"][0]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| value(v) <= 36.0),
+            "{s:?}"
+        );
     }
 }
