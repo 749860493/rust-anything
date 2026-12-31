@@ -460,6 +460,37 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
         default_suffix += 1;
         default_local = format!("raDefault{default_suffix}");
     }
+    // A wrapper in module scope can hide a global even inside the helper closure.
+    // Keep the imports and the globals used by the shadow and CODEC_JS available.
+    let reserved = [
+        "console",
+        "createRequire",
+        "globalThis",
+        "process",
+        "structuredClone",
+        "undefined",
+        "Array",
+        "ArrayBuffer",
+        "BigInt",
+        "Buffer",
+        "DataView",
+        "Date",
+        "Error",
+        "JSON",
+        "Map",
+        "Math",
+        "Number",
+        "Object",
+        "Reflect",
+        "RegExp",
+        "Set",
+        "String",
+        "Uint8Array",
+        "WebAssembly",
+    ];
+    let imports: std::collections::HashSet<_> =
+        (0..files.len()).map(|i| format!("legacy{i}")).collect();
+    let conflicts = |name: &str| reserved.contains(&name) || imports.contains(name);
     let mut aliases: std::collections::BTreeMap<&str, String> = Default::default();
     let mut n = 0;
     for name in manifest
@@ -467,10 +498,11 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
         .iter()
         .map(|f| f.name.as_str())
         .chain(manifest.js_only.iter().map(|j| j.name.as_str()))
+        .chain(manifest.classes.iter().map(|c| c.name.as_str()))
     {
         let local = if name == "default" {
             default_local.clone()
-        } else if crate::ts::exports::valid_module_binding(name) {
+        } else if crate::ts::exports::valid_module_binding(name) && !conflicts(name) {
             name.to_string()
         } else {
             n += 1;
@@ -486,6 +518,19 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
             format!("export {{ {local} as {name} }}\n")
         } else {
             format!("export {{ {local} as {} }}\n", serde_json::json!(name))
+        }
+    };
+
+    let export_wrapper = |name: &str, local: &str| {
+        let export = export_as(name, local);
+        // Preserve the wrapper's inferred name without modifying forwarded values.
+        if conflicts(name) {
+            format!(
+                "Object.defineProperty({local}, 'name', {{ value: {} }})\n{export}",
+                serde_json::json!(name)
+            )
+        } else {
+            export
         }
     };
 
@@ -803,11 +848,12 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
             name = f.name,
         ));
         if local != f.name {
-            code.push_str(&export_as(&f.name, local));
+            code.push_str(&export_wrapper(&f.name, local));
         }
     }
     for c in &manifest.classes {
         let i = files.iter().position(|file| *file == c.file).unwrap_or(0);
+        let local = aliases[c.name.as_str()].as_str();
         let methods: String = c
             .methods
             .iter()
@@ -815,7 +861,7 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
             .collect();
         code.push_str(&format!(
             "\n/** `{name}`: a TS instance and a Rust instance side by side; callers get the TS results. */\n\
-             export class {name} {{\n\
+             {export}class {local} {{\n\
              \x20 #legacy: any = null\n\
              \x20 #native: any = null\n\
              \x20 constructor(...args: any[]) {{\n\
@@ -848,8 +894,12 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
              \x20 }}\n\
              }}\n",
             name = c.name,
+            export = if local == c.name { "export " } else { "" },
             shadow_helper = shadow_helper
         ));
+        if local != c.name {
+            code.push_str(&export_wrapper(&c.name, local));
+        }
     }
     let defaults: Vec<&&str> = files
         .iter()
@@ -2154,6 +2204,9 @@ assert.equal(s.shadowStats.calls, 3)"#,
                       export function same(a: string, b: string): boolean { return a.toLowerCase() === b.toLowerCase() }\n\
                       export function check(s: string): boolean { return s.length > 0 }\n\
                       export function WeakSet(x: number): number { return x + 1 }\n\
+                      export function createRequire(x: number): number { return x + 2 }\n\
+                      export function legacy0(x: number): number { return x + 3 }\n\
+                      export function raExport1(x: number): number { return x + 4 }\n\
                       export function raShadow(s: string): string { return s.toUpperCase() }\n";
         let (root, crate_dir) = bridged("codec-ts", "codec.ts", source);
         let shadow = super::shadow(&crate_dir, None).unwrap();
@@ -2162,7 +2215,8 @@ assert.equal(s.shadowStats.calls, 3)"#,
             .arg(
                 "import { pathToFileURL } from 'node:url'\n\
                  const mod = await import(pathToFileURL(process.argv[1]).href)\n\
-                 console.log(mod.enc('abc'), mod.same('A', 'a'), mod.check('x'), mod.raShadow('ok'), mod.WeakSet(14))",
+                 console.log(mod.enc('abc'), mod.same('A', 'a'), mod.check('x'), mod.raShadow('ok'), mod.WeakSet(14),\n\
+                             mod.createRequire(1), mod.legacy0(1), mod.raExport1(1))",
             )
             .arg(&shadow.path)
             .current_dir(&root)
@@ -2176,7 +2230,51 @@ assert.equal(s.shadowStats.calls, 3)"#,
         );
         assert_eq!(
             String::from_utf8_lossy(&out.stdout).trim(),
-            "cba true true OK 15"
+            "cba true true OK 15 3 4 5"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn typescript_shadow_keeps_globals_available_when_comparing_exports() {
+        if !std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
+        let source = "export function Object(n: number): number { return n + 1 }\n\
+                      export class Set { next(n: number): number { return n + 2 } }\n";
+        let (root, crate_dir) = bridged("globals-ts", "globals.ts", source);
+        std::fs::write(
+            crate_dir.join("index.cjs"),
+            "exports.Object = n => n + 1\nexports.Set = class { next(n) { return n + 3 } }\n",
+        )
+        .unwrap();
+        let shadow = super::shadow(&crate_dir, None).unwrap();
+        let out = std::process::Command::new("node")
+            .args(["--no-warnings", "--input-type=module", "-e"])
+            .arg(
+                "import { pathToFileURL } from 'node:url'\n\
+                 const s = await import(pathToFileURL(process.argv[1]).href)\n\
+                 const seen = []\n\
+                 s.onMismatch(m => seen.push(m.fn))\n\
+                 console.log(s.Object.name, s.Object(1), s.Set.name, new s.Set().next(1), s.shadowStats.calls, seen.join(','))",
+            )
+            .arg(&shadow.path)
+            .current_dir(&root)
+            .env("RUST_ANYTHING_MODE", "shadow")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "Object 2 Set 3 2 Set.next"
         );
         let _ = std::fs::remove_dir_all(root);
     }
