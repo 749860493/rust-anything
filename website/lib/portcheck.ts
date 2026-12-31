@@ -37,6 +37,8 @@ const END = { at: 'regular-expressions', rust: ['Regex::new(r"^a$")?.is_match("a
 const FLOOR = { operator: true as const, at: 'rounding-and-division', rust: ['-7 / 2', '-3'] as Side, why: 'Rust cuts toward zero. div_euclid goes down like the original when the divisor is positive.' }
 const MODULO = { operator: true as const, skip: FORMAT, at: 'rounding-and-division', rust: ['-7 % 3', '-1'] as Side, why: 'In Rust the sign comes from the first number. rem_euclid gives the original\'s answer when the divisor is positive.' }
 const TWO_PLACES = { at: 'rounding-and-division', rust: ['format!("{:.2}", 0.125)', '0.12'] as Side }
+const AS_PRINTED = { at: 'rounding-and-division', rust: ['format!("{:.2}", 1.005)', '1.00'] as Side, why: 'The original rounds the number you see, Rust the stored one, and that is a little less than 1.005.' }
+const AS_PRINTED_NUMBER = { ...AS_PRINTED, rust: ['(1.005_f64 * 100.0).round() / 100.0', '1'] as Side }
 const EMPTY = { at: 'text', rust: ['"abc".split("").count()', '5'] as Side, why: 'Rust adds an empty piece at both ends. chars() gives one piece per character.' }
 const SPACE = { at: 'text', rust: ['"\\u{a0}a".trim().chars().count()', '1'] as Side, why: 'Rust also removes the no-break space that web pages and Word like to use.' }
 const UPPER = { at: 'text', rust: ['"ß".to_uppercase()', 'SS'] as Side, why: 'The text can get longer in Rust.' }
@@ -49,6 +51,7 @@ const BLANKS = { at: 'numbers-from-text', rust: ['" 42 ".parse::<i64>()', ERROR]
 export const RULES: Rule[] = [
   { lang: 'js', find: /\.toFixed\(/, old: ['(0.125).toFixed(2)', '0.13'], ...TWO_PLACES, why: 'JavaScript moves a half up, Rust goes to the even digit.' },
   { lang: 'js', find: /\bMath\.round\(/, old: ['Math.round(-2.5)', '-2'], rust: ['(-2.5_f64).round()', '-3'], why: 'JavaScript moves a half up, Rust moves it away from zero.', at: 'rounding-and-division' },
+  { lang: 'js', find: /\bIntl\.NumberFormat\(|\.toLocaleString\(/, old: ['(1.005).toLocaleString("en-US", { maximumFractionDigits: 2 })', '1.01'], ...AS_PRINTED, why: 'Only for numbers: JavaScript rounds the number you see, Rust the stored one, and that is a little less than 1.005.' },
   { lang: 'js', find: /\.length\b/, old: ['"😀".length', '2'], ...EMOJI, why: 'Only for text: Rust counts bytes. encode_utf16().count() counts like JavaScript.' },
   { lang: 'js', find: /\.(?:slice|substring|substr)\(/, old: ['"naïve".slice(0, 3)', 'naï'], ...CUT, why: 'Only for text: Rust cuts bytes and stops inside a letter. s.get(0..3) gives None instead.' },
   { lang: 'js', find: /\.sort\(\s*\)/, old: ['[10, 9, 1].sort()', '1,10,9'], rust: ['v.sort()', '1,9,10'], why: 'Without a function, JavaScript sorts numbers as text.', at: 'sorting' },
@@ -76,7 +79,7 @@ export const RULES: Rule[] = [
   { lang: 'python', find: /[\w)\]]\s*(?<!\/)\/(?!\/)=?\s*[A-Za-z_(]/, old: ['1.0 / 0.0', 'ZeroDivisionError'], rust: ['1.0 / 0.0', 'inf'], operator: true, why: 'Python stops at a division by zero, Rust goes on with inf or NaN.', at: 'dividing-by-zero' },
 
   { lang: 'java', find: /\bMath\.round\(/, old: ['Math.round(-2.5)', '-2'], rust: ['(-2.5_f64).round()', '-3'], why: 'Java moves a half up, Rust moves it away from zero.', at: 'rounding-and-division' },
-  { lang: 'java', find: /%[\d,]*\.\d+f/, old: ['String.format("%.2f", 0.125)', '0.13'], ...TWO_PLACES, why: 'Java moves a half up, Rust goes to the even digit.' },
+  { lang: 'java', find: /%[\d,]*\.\d+f/, old: ['String.format("%.2f", 1.005)', '1.01'], ...AS_PRINTED },
   { lang: 'java', find: /\.length\(\s*\)/, old: ['"😀".length()', '2'], ...EMOJI, why: 'Rust counts bytes. encode_utf16().count() counts like Java.' },
   { lang: 'java', find: /\.substring\(/, old: ['"naïve".substring(0, 3)', 'naï'], ...CUT, why: 'Rust cuts bytes and stops inside a letter. s.get(0..3) gives None instead.' },
   { lang: 'java', find: /\.trim\(\s*\)/, old: ['"\\u00a0a".trim().length()', '2'], ...SPACE },
@@ -86,6 +89,7 @@ export const RULES: Rule[] = [
   { lang: 'java', find: /\bPattern\.compile\([^\n]*\$"/, old: ['Pattern.compile("^a$").matcher("a\\n").find()', 'true'], ...END },
 
   { lang: 'csharp', find: /\bMath\.Round\(/, old: ['Math.Round(2.5)', '2'], rust: ['2.5_f64.round()', '3'], why: 'C# goes to the even number. round_ties_even() does the same.', at: 'rounding-and-division' },
+  { lang: 'csharp', find: /"[#0,]*\.[0#]+"|\{[^{}\n]*:[#0,]*\.[0#]+\}/, old: ['1.005.ToString("0.00")', '1.01'], ...AS_PRINTED },
   { lang: 'csharp', find: /\.Length\b/, old: ['"😀".Length', '2'], ...EMOJI, why: 'Only for text: Rust counts bytes. encode_utf16().count() counts like C#.' },
   { lang: 'csharp', find: /\.Substring\(/, old: ['"naïve".Substring(0, 3)', 'naï'], ...CUT, why: 'Rust cuts bytes and stops inside a letter. s.get(0..3) gives None instead.' },
   { lang: 'csharp', find: /\.ToUpper(?:Invariant)?\(\s*\)/, old: ['"ß".ToUpperInvariant()', 'ß'], ...UPPER },
@@ -100,7 +104,8 @@ export const RULES: Rule[] = [
   { lang: 'go', find: /\bstrings\.Split\([^\n]*,\s*""\s*\)/, old: ['len(strings.Split("abc", ""))', '3'], ...EMPTY },
   { lang: 'go', find: /\bregexp\.\w+\([^\n]*\\[dw]/, old: ['regexp.MustCompile(`^\\d$`).MatchString("٣")', 'false'], ...DIGIT },
 
-  { lang: 'php', find: /\bnumber_format\(/, old: ['number_format(0.125, 2)', '0.13'], ...TWO_PLACES, why: 'PHP moves a half up, Rust goes to the even digit.' },
+  { lang: 'php', find: /\bnumber_format\(/, old: ['number_format(1.005, 2)', '1.01'], ...AS_PRINTED },
+  { lang: 'php', find: /(?<![\w>:$])round\((?:[^()\n]|\((?:[^()\n]|\([^()\n]*\))*\))*,/, old: ['round(1.005, 2)', '1.01'], ...AS_PRINTED_NUMBER },
   { lang: 'php', find: /\(int\)|\bintval\(/, old: ['(int) "12abc"', '12'], ...PREFIX },
   { lang: 'php', find: /\bsubstr\(/, old: ['substr("hello", 1, 99)', 'ello'], rust: ['&"hello"[1..100]', STOPS], why: 'PHP takes what is there. s.get(1..100) gives None instead of stopping.', at: 'text' },
   { lang: 'php', find: /(?<![\w>:])trim\(/, old: ['strlen(trim("\\u{a0}a"))', '3'], rust: ['"\\u{a0}a".trim().len()', '1'], why: SPACE.why, at: 'text' },
@@ -112,6 +117,7 @@ export const RULES: Rule[] = [
 
   { lang: 'ruby', find: /[\w)\]]\s\/\s[\w(]|\.div\(/, old: ['-7 / 2', '-4'], ...FLOOR },
   { lang: 'ruby', find: /[\w)\]]\s*%\s*[\w(](?!\S*[[({]\s*['"])/, old: ['-7 % 3', '2'], ...MODULO },
+  { lang: 'ruby', find: /\.round\(\s*(?!half\b)\w/, old: ['1.005.round(2)', '1.01'], ...AS_PRINTED_NUMBER },
   { lang: 'ruby', find: /\.(?:length|size)\b/, old: ['"é".length', '1'], ...LEN, why: 'Only for text: Rust counts bytes. chars().count() counts like Ruby.' },
   { lang: 'ruby', find: /[\w)\]"']\[[^\][\n]*(?:\.\.|\d\s*,)[^\][\n]*\]|\.slice\(/, old: ['"naïve"[0, 3]', 'naï'], ...CUT, why: 'Only for text: Rust cuts bytes and stops inside a letter. s.get(0..3) gives None instead.' },
   { lang: 'ruby', find: /\.to_[if]\b/, old: ['"12abc".to_i', '12'], ...PREFIX },

@@ -20,6 +20,8 @@ description: The same line gives another answer in Rust than in Python, JavaScri
 
 Rust rounds in two ways. `round()` goes away from zero and `format!("{:.0}")` goes to the even number, so `2.5` becomes `3` or `2`. For Python's and C#'s `round`, use `round_ties_even()`. For Python's and Ruby's division, use `div_euclid` and `rem_euclid` when the divisor is positive.
 
+`1.005` with two decimals is `1.00` in Rust and `1.01` with Java's `String.format`, `round` in PHP and Ruby, C#'s `"0.00"` and `Intl.NumberFormat` in JavaScript. [Rounding to 2 decimals](/blog/rounding-to-2-decimals) has the reason and a Rust function that does it their way.
+
 ## Numbers as text
 
 | What you run | Rust | Other languages |

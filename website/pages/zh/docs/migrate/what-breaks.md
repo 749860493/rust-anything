@@ -20,6 +20,8 @@ description: 同一行代码，在 Rust 中得到的结果与 Python、JavaScrip
 
 Rust 有两种舍入方式：`round()` 向远离零的方向舍入，`format!("{:.0}")` 则舍入到偶数，所以 `2.5` 可能变成 `3`，也可能变成 `2`。想得到与 Python 和 C# 的 `round` 相同的结果，请用 `round_ties_even()`。想得到与 Python 和 Ruby 除法相同的结果，在除数为正数时请用 `div_euclid` 和 `rem_euclid`。
 
+`1.005` 保留两位小数，Rust 得到 `1.00`，而 Java 的 `String.format`、PHP 和 Ruby 的 `round`、C# 的 `"0.00"` 以及 JavaScript 的 `Intl.NumberFormat` 得到 `1.01`。原因和对应的 Rust 函数见[英文文章](/blog/rounding-to-2-decimals)。
+
 ## 数字转成文本
 
 | 运行的内容 | Rust | 其他语言 |

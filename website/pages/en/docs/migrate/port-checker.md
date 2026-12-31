@@ -17,13 +17,13 @@ description: "Before you convert Python, JavaScript, Java, C#, Go, PHP or Ruby t
 
 | Language | It marks |
 | --- | --- |
-| JavaScript, TypeScript | `toFixed`, `Math.round`, `length`, `slice`, `sort()`, `parseInt`, `Number`, `replace`, `split("")`, `trim`, `JSON`, `String`, `\d` and `\w` |
+| JavaScript, TypeScript | `toFixed`, `Math.round`, `Intl.NumberFormat`, `length`, `slice`, `sort()`, `parseInt`, `Number`, `replace`, `split("")`, `trim`, `JSON`, `String`, `\d` and `\w` |
 | Python | `round`, `//`, `%`, `/`, `**`, `len`, slices, `str` and f-strings, `int`, `float`, `json`, `$` in a regex |
 | Java | `Math.round`, `%.2f`, `length`, `substring`, `trim`, `split("")`, `valueOf`, `\\d` and `$` in a regex |
-| C# | `Math.Round`, `Length`, `Substring`, `ToUpper`, sorting, `Parse`, `JsonSerializer`, `$` in a regex |
+| C# | `Math.Round`, `ToString("0.00")`, `Length`, `Substring`, `ToUpper`, sorting, `Parse`, `JsonSerializer`, `$` in a regex |
 | Go | `ToUpper`, `FormatFloat` and `Sprint`, `json.Marshal`, `Split(s, "")`, `\d` in a regex |
-| PHP | `number_format`, `(int)`, `substr`, `trim`, `strtoupper`, `json_encode`, `json_decode`, `\d` and `$` in a regex |
-| Ruby | `/`, `%`, `length`, `[0, 3]`, `to_i`, `to_s` and `#{}`, `strip`, `split("")`, `JSON.parse`, `\d` and `$` in a regex |
+| PHP | `round`, `number_format`, `(int)`, `substr`, `trim`, `strtoupper`, `json_encode`, `json_decode`, `\d` and `$` in a regex |
+| Ruby | `round(2)`, `/`, `%`, `length`, `[0, 3]`, `to_i`, `to_s` and `#{}`, `strip`, `split("")`, `JSON.parse`, `\d` and `$` in a regex |
 
 We ran each pair of answers on 31 December 2026: Rust 1.100, Node.js 24, Python 3.13, Java 21, .NET 11, Go 1.24, PHP 8.5 and Ruby 4.0. The longer list, with the fix for each group, is in [What breaks](/docs/migrate/what-breaks).
 
