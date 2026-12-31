@@ -137,6 +137,7 @@ export const en = {
       '/docs/whole-apps/lift': 'Lift',
       '/docs/whole-apps/servers': 'Servers',
       '/docs/whole-apps/libraries': 'Libraries',
+      '/docs/whole-apps/port-to-blood': 'Port to Blood',
       '/docs/guides/porting': 'Porting guide',
       '/docs/guides/rollout': 'Rollout',
       '/docs/compare/overview': 'Which tool do I need?',

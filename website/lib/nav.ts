@@ -100,6 +100,7 @@ export const docsNav: NavGroup[] = [
       { title: 'Lift', path: '/docs/whole-apps/lift' },
       { title: 'Servers', path: '/docs/whole-apps/servers' },
       { title: 'Libraries', path: '/docs/whole-apps/libraries' },
+      { title: 'Port to Blood', path: '/docs/whole-apps/port-to-blood' },
     ],
   },
   {
