@@ -9,6 +9,8 @@ description: 一个 Java 服务迁移到 Rust 能得到什么：同一个服务�
 
 2026 年 12 月，亚马逊让这个话题受到关注。AWS 的一位高管说，因为内存紧缺，公司正在用 AI 把 Java 软件改写成 Rust。按这位高管给出的数字，仅换语言就能省下 10% 到 30% 的内存，有些服务在进一步调优后最多可省 90%（[Yahoo Finance，转引 The Information](https://finance.yahoo.com/technology/ai/articles/ai-software-rewrites-cut-dram-145234490.html)）。
 
+Google 对自家的构建工具 Bazel 也有类似的计划。团队打算用 Rust 一块一块地替换 Java 代码，并希望在大多命中缓存的构建上省下一半的峰值内存。在迁移完成之前，Java 版本一直作为判断对错的参照（[Bazel issue 32824](https://github.com/bazelbuild/bazel/issues/32824)）。这是 2026 年 11 月的计划，还不是结果。
+
 ## 好理由和坏理由
 
 | 理由 | Rust 有望帮上忙吗？ |

@@ -9,6 +9,8 @@ description: What a Java service gains in Rust, measured on the same service wit
 
 Amazon made this a topic in December 2026. An AWS executive said the company uses AI to rewrite Java software in Rust, because memory got scarce. By the executive's numbers the language alone saves 10 to 30% of the memory, and some services need up to 90% less after further tuning ([Yahoo Finance, quoting The Information](https://finance.yahoo.com/technology/ai/articles/ai-software-rewrites-cut-dram-145234490.html)).
 
+Google has a similar plan for Bazel, its build tool. The team wants to replace the Java code with Rust piece by piece and hopes to save half of the peak memory on builds that mostly hit the cache. The Java version stays as the reference for what is right until the end ([Bazel issue 32824](https://github.com/bazelbuild/bazel/issues/32824)). That is a plan from November 2026, not a result.
+
 ## Good and bad reasons
 
 | Reason | Is Rust likely to help? |
