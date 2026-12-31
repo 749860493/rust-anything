@@ -1324,28 +1324,34 @@ fn py_helpers() -> String {
         .find("\ndef same_effects(")
         .expect("harness_py::DRIVER_PY must define same_effects after same");
     let driver_same = driver[start..start + end].trim_end();
-    // A project export can replace a global like enc even inside error_text or a
-    // recursive call. Close over the driver's own functions and imports instead.
-    let mut helpers = String::from("\nimport json\n\n\ndef _driver_encoders():\n");
-    for line in driver_enc.trim_start().lines().chain(driver_error.lines()) {
+    // An export named enc or error_args can replace a global even inside another
+    // helper. Keep the driver's encoders and comparisons in the same closure.
+    let mut helpers = String::from("\nimport json\n\n\ndef _driver_helpers():\n");
+    for line in driver_enc
+        .trim_start()
+        .lines()
+        .chain(driver_error.lines())
+        .chain(driver_same.lines())
+    {
         if !line.is_empty() {
             helpers.push_str("    ");
             helpers.push_str(line);
         }
         helpers.push('\n');
     }
-    format!("{helpers}    return enc, error_text\n{PY_HELPERS}\n\n{driver_same}\n")
+    format!("{helpers}{PY_HELPERS}\n")
 }
 
 /// Shadow uses the driver's encoders and comparison rules.
 const PY_HELPERS: &str = r#"
 
+    def canon(v, sort):
+        return json.dumps(v, sort_keys=sort, ensure_ascii=False)
 
-_driver_enc, _driver_error_text = _driver_encoders()
+    return enc, error_text, canon, same
 
 
-def canon(v, sort):
-    return json.dumps(v, sort_keys=sort, ensure_ascii=False)
+_driver_enc, _driver_error_text, _driver_canon, _driver_same = _driver_helpers()
 
 
 def _shadow_error(e):
@@ -1382,7 +1388,7 @@ def _near(x, y):
 
 def _close(e, a):
     if _TOLERANCE is None:
-        return canon(e, _SORT) == canon(a, _SORT)
+        return _driver_canon(e, _SORT) == _driver_canon(a, _SORT)
     x, y = _as_float(e), _as_float(a)
     if x is not None and y is not None:
         return _near(x, y)
@@ -1401,7 +1407,7 @@ def _close(e, a):
             and (_SORT or list(e) == list(a))
             and all(k in a and _close(v, a[k]) for k, v in e.items())
         )
-    return canon(e, _SORT) == canon(a, _SORT)
+    return _driver_canon(e, _SORT) == _driver_canon(a, _SORT)
 
 
 def _after_call(args, kwargs, output):
@@ -1415,7 +1421,7 @@ def _agrees(want, got):
     """The original's result and the port's agree as `diff` would have them agree."""
     if "error" in want or "error" in got:
         errors = ({"error": want["error"]} if "error" in want else {}, {"error": got["error"]} if "error" in got else {})
-        if not same(errors[0], errors[1], _SORT, _MESSAGES):
+        if not _driver_same(errors[0], errors[1], _SORT, _MESSAGES):
             return False
     rest = [{k: v for k, v in side.items() if k != "error"} for side in (want, got)]
     return _close(rest[0], rest[1])
@@ -1802,7 +1808,7 @@ print(json.dumps([xs, seen, s.stats]))
             (
                 "shadow",
                 super::py_helpers(),
-                &["_driver_encoders", "_shadow_error", "same"][..],
+                &["_driver_helpers", "_shadow_error"][..],
             ),
             (
                 "from-tests hook",
@@ -2691,6 +2697,54 @@ print(json.dumps(seen))
 "#,
         );
         assert_eq!(result, serde_json::json!([[2]]));
+    }
+
+    #[test]
+    fn python_shadow_keeps_comparisons_private_when_project_exports_share_their_names() {
+        if python().is_none() {
+            return;
+        }
+        for name in ["error_args", "error_type", "same", "canon"] {
+            let source = format!(
+                r#"
+def {name}(text: str) -> str:
+    return text.split(":", 1)[0]
+
+def check(n: int) -> int:
+    if n:
+        raise ValueError(n)
+    return n
+"#
+            );
+            let result = python_shadow(
+                &format!("compare-{name}-py"),
+                &source,
+                &source.replace(
+                    "raise ValueError(n)",
+                    "raise ValueError('2' if n == 2 else n)",
+                ),
+                &format!(
+                    r#"
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import orig_shadow as s
+
+seen = []
+s.on_mismatch(lambda m: seen.append(m["args"]))
+for n in (2, 1):
+    try:
+        s.check(n)
+    except ValueError as error:
+        assert error.args == (n,)
+    else:
+        raise AssertionError("lost the original exception")
+assert s.{name}("key:value") == "key"
+print(json.dumps([seen, s.stats["calls"]]))
+"#
+                ),
+            );
+            assert_eq!(result, serde_json::json!([[[2]], 3]), "{name}");
+        }
     }
 
     #[test]

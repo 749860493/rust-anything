@@ -86,6 +86,8 @@
 
 - Python `shadow` now catches changes to exception arguments that leave the message unchanged, such as raising `ValueError("2")` in place of `ValueError(2)`. Regenerate the shadow module to pick up the check.
 
+- Python `shadow` could replace the original exception with an `AttributeError` or recurse when comparing calls in a project that exports `error_args`, `error_type`, `same` or `canon`. Regenerate the shadow module to keep those comparisons private.
+
 - Python: `gate` recognizes values from local modules the unit imports, including through another module. It used to flag those values as recorded answers in Rust literals and included data files (#2934, reported by @jags111).
 
 - On Windows, Python `record --from-tests` could miss every call when the test runner imported a module through an extended path. Run `record` again to capture those calls.

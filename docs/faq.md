@@ -58,6 +58,9 @@ by a Rust panic as well as by a returned error. So a different message fails the
 Python also checks separately recorded exception arguments. For example, `ValueError(2)`
 and `ValueError("2")` print the same text, but callers see different types in `e.args[0]`.
 Both `diff` and `shadow` report the difference even without `--messages`.
+In shadow mode the caller still receives the original exception. If your Python
+project exports `same`, `canon`, `error_type` or `error_args`, regenerate older shadow
+modules so comparisons no longer call those exports.
 
 For an `OSError`, the comparison includes
 `filename`, `filename2` and `winerror`, even without `--messages`. For example, a port that
