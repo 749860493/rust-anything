@@ -536,8 +536,9 @@ fn measured_already(before: &[&str]) -> bool {
 /// The `mod` declarations of `lib.rs` with the attributes right above them, leaving out modules
 /// that hold bindings (`#[napi]`, `#[pyfunction]`...), and `mod port;` when it has none.
 fn lib_modules(lib: &str, src: &Path) -> Vec<String> {
-    const BINDINGS: [&str; 7] = [
+    const BINDINGS: [&str; 8] = [
         "#[napi",
+        "#[wasm_bindgen",
         "#[pyfunction",
         "#[pymodule",
         "#[pyclass",
@@ -1166,6 +1167,23 @@ mod tests {
             mods,
             vec!["#[path = \"wire.rs\"]\nmod wire;\n", "mod port;\n"]
         );
+    }
+
+    #[test]
+    fn a_wasm_binding_module_is_left_out_of_the_replay() {
+        let dir = std::env::temp_dir().join(format!("ra-hotpath-wasm-mods-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("wire.rs"),
+            "#[wasm_bindgen(js_name = \"f\")]\npub fn f() {}\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("helper.rs"), "pub fn h() {}\n").unwrap();
+        let lib =
+            "use wasm_bindgen::prelude::*;\n\npub mod port;\npub mod wire;\npub mod helper;\n";
+        let mods = lib_modules(lib, &dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(mods, vec!["mod port;\n", "mod helper;\n"]);
     }
 
     #[test]
