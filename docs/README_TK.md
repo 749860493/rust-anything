@@ -312,32 +312,15 @@ Kod bazaňyzy Rust-a geçirýärsiňizmi? Rust-a geçiş boýunça maslahat hyzm
 
 <p align="center"><sub><b>Rust Anything-iň hiç hili coin-i ýa-da token-i ýok.</b> Muny teklip edýän ýa-da satýan islendik adamyň bu taslama ýa-da men bilen baglanyşygy ýok, şonuň üçin bu atlary ulanýan şübheli hiç zada ynanmaň.</sub></p>
 
-<p align="center">
-  <a href="https://coderabbit.link/er-kam">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/company-dark.svg">
-      <img src="assets/sponsors/company-light.svg" width="800" alt="Kompaniýa hemaýatkäri: CodeRabbit">
-    </picture>
-  </a>
-</p>
+<!-- sponsors:start, made by scripts/sponsors.mjs -->
+
+<p align="center"><b>Platina hemaýatkär</b></p>
 
 <p align="center">
-  <a href="https://www.hydralabs.ai/pricing" rel="sponsored">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/hydralabs-dark.svg">
-      <img src="assets/sponsors/hydralabs-light.svg" width="800" alt="Kompaniýa hemaýatkäri: HydraLabs">
-    </picture>
-  </a>
+  <a href="https://coderabbit.link/er-kam" rel="sponsored"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/wall/coderabbit-dark.svg"><img src="assets/sponsors/wall/coderabbit-light.svg" width="360" alt="CodeRabbit"></picture></a>
 </p>
 
-<p align="center">
-  <a href="https://neon.com" rel="sponsored">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/neon-dark.svg">
-      <img src="assets/sponsors/neon-light.svg" width="800" alt="Kompaniýa hemaýatkäri: Neon">
-    </picture>
-  </a>
-</p>
+<p align="center"><b>Altyn hemaýatkärler</b></p>
 
 <div align="center">
 
@@ -348,31 +331,31 @@ Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://ex
 </div>
 
 <p align="center">
-  <a href="https://contextmode.ai">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/partner-dark.svg">
-      <img src="assets/sponsors/partner-light.svg" width="800" alt="Partner: Context Mode">
-    </picture>
-  </a>
+  <a href="https://www.hydralabs.ai/pricing" rel="sponsored"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/wall/hydralabs-dark.svg"><img src="assets/sponsors/wall/hydralabs-light.svg" width="190" alt="HydraLabs"></picture></a>
+  <a href="https://neon.com" rel="sponsored"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/wall/neon-dark.svg"><img src="assets/sponsors/wall/neon-light.svg" width="190" alt="Neon"></picture></a>
+  <a href="https://browser302.com/?ref=erkamyaman" rel="sponsored"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/wall/browser302-dark.svg"><img src="assets/sponsors/wall/browser302-light.svg" width="190" alt="Browser302"></picture></a>
 </p>
 
-<p align="center">
-  <a href="https://www.atakdomain.com/">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/domain-dark.svg">
-      <img src="assets/sponsors/domain-light.svg" width="800" alt="Domain sponsor: Atak Domain">
-    </picture>
-  </a>
-</p>
+<p align="center"><b>Hyzmatdaşlar</b></p>
 
 <p align="center">
-  <a href="https://github.com/sponsors/erkamyaman">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/sponsors-dark.svg">
-      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="Hemaýatkärler: Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Ashley Hunter, Fatih Uzuntaş, bugrcvi, starwish.ing, omerrgoren, Azazel">
-    </picture>
-  </a>
+  <a href="https://contextmode.ai" rel="sponsored"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/wall/context-mode-dark.svg"><img src="assets/sponsors/wall/context-mode-light.svg" width="190" alt="Context Mode"></picture></a>
+  <a href="https://www.atakdomain.com/" rel="sponsored"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/wall/atak-domain-dark.svg"><img src="assets/sponsors/wall/atak-domain-light.svg" width="190" alt="Atak Domain"></picture></a>
 </p>
+
+<p align="center"><b>Hemaýatkärler</b></p>
+
+<p align="center">
+  <a href="https://github.com/sponsors/erkamyaman"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/wall/people-dark.svg"><img src="assets/sponsors/wall/people-light.svg" width="800" alt="Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Fatih Uzuntaş, bugrcvi, Azazel, Poyraz Avsever, HyunJI"></picture></a>
+</p>
+
+<p align="center"><b>Öňki hemaýatkärler</b></p>
+
+<p align="center">
+  <a href="https://github.com/sponsors/erkamyaman"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/wall/past-dark.svg"><img src="assets/sponsors/wall/past-light.svg" width="800" alt="Ashley Hunter, starwish.ing, omerrgoren"></picture></a>
+</p>
+
+<!-- sponsors:end -->
 
 <p align="center">
   <a href="https://github.com/sponsors/erkamyaman"><img src="https://img.shields.io/badge/Hema%C3%BDatk%C3%A4r_bolu%C5%88-%E2%9D%A4-db61a2?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Hemaýatkär boluň"></a>

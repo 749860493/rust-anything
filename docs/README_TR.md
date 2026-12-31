@@ -312,32 +312,15 @@ Bir kod tabanını Rust'a mı taşıyorsunuz? Rust geçişleri için danışmanl
 
 <p align="center"><sub><b>Rust Anything'in hiçbir coin'i ya da token'ı yok.</b> Böyle bir şey teklif eden ya da satan kimsenin bu projeyle ya da benimle bir ilgisi yok; bu isimleri kullanan şüpheli ya da güvenilmez hiçbir şeye güvenmeyin.</sub></p>
 
-<p align="center">
-  <a href="https://coderabbit.link/er-kam">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/company-dark.svg">
-      <img src="assets/sponsors/company-light.svg" width="800" alt="Şirket sponsoru: CodeRabbit">
-    </picture>
-  </a>
-</p>
+<!-- sponsors:start, made by scripts/sponsors.mjs -->
+
+<p align="center"><b>Platin sponsor</b></p>
 
 <p align="center">
-  <a href="https://www.hydralabs.ai/pricing" rel="sponsored">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/hydralabs-dark.svg">
-      <img src="assets/sponsors/hydralabs-light.svg" width="800" alt="Şirket sponsoru: HydraLabs">
-    </picture>
-  </a>
+  <a href="https://coderabbit.link/er-kam" rel="sponsored"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/wall/coderabbit-dark.svg"><img src="assets/sponsors/wall/coderabbit-light.svg" width="360" alt="CodeRabbit"></picture></a>
 </p>
 
-<p align="center">
-  <a href="https://neon.com" rel="sponsored">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/neon-dark.svg">
-      <img src="assets/sponsors/neon-light.svg" width="800" alt="Şirket sponsoru: Neon">
-    </picture>
-  </a>
-</p>
+<p align="center"><b>Altın sponsorlar</b></p>
 
 <div align="center">
 
@@ -348,31 +331,31 @@ Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://ex
 </div>
 
 <p align="center">
-  <a href="https://contextmode.ai">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/partner-dark.svg">
-      <img src="assets/sponsors/partner-light.svg" width="800" alt="Partner: Context Mode">
-    </picture>
-  </a>
+  <a href="https://www.hydralabs.ai/pricing" rel="sponsored"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/wall/hydralabs-dark.svg"><img src="assets/sponsors/wall/hydralabs-light.svg" width="190" alt="HydraLabs"></picture></a>
+  <a href="https://neon.com" rel="sponsored"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/wall/neon-dark.svg"><img src="assets/sponsors/wall/neon-light.svg" width="190" alt="Neon"></picture></a>
+  <a href="https://browser302.com/?ref=erkamyaman" rel="sponsored"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/wall/browser302-dark.svg"><img src="assets/sponsors/wall/browser302-light.svg" width="190" alt="Browser302"></picture></a>
 </p>
 
-<p align="center">
-  <a href="https://www.atakdomain.com/">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/domain-dark.svg">
-      <img src="assets/sponsors/domain-light.svg" width="800" alt="Domain sponsor: Atak Domain">
-    </picture>
-  </a>
-</p>
+<p align="center"><b>İş ortakları</b></p>
 
 <p align="center">
-  <a href="https://github.com/sponsors/erkamyaman">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/sponsors-dark.svg">
-      <img src="assets/sponsors/sponsors-light.svg" width="800" alt="Sponsorlar: Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Ashley Hunter, Fatih Uzuntaş, bugrcvi, starwish.ing, omerrgoren, Azazel">
-    </picture>
-  </a>
+  <a href="https://contextmode.ai" rel="sponsored"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/wall/context-mode-dark.svg"><img src="assets/sponsors/wall/context-mode-light.svg" width="190" alt="Context Mode"></picture></a>
+  <a href="https://www.atakdomain.com/" rel="sponsored"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/wall/atak-domain-dark.svg"><img src="assets/sponsors/wall/atak-domain-light.svg" width="190" alt="Atak Domain"></picture></a>
 </p>
+
+<p align="center"><b>Sponsorlar</b></p>
+
+<p align="center">
+  <a href="https://github.com/sponsors/erkamyaman"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/wall/people-dark.svg"><img src="assets/sponsors/wall/people-light.svg" width="800" alt="Santosh Yadav, Hakan Soytürk, Ali Yilmaz, Fatih Uzuntaş, bugrcvi, Azazel, Poyraz Avsever, HyunJI"></picture></a>
+</p>
+
+<p align="center"><b>Geçmiş sponsorlar</b></p>
+
+<p align="center">
+  <a href="https://github.com/sponsors/erkamyaman"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/wall/past-dark.svg"><img src="assets/sponsors/wall/past-light.svg" width="800" alt="Ashley Hunter, starwish.ing, omerrgoren"></picture></a>
+</p>
+
+<!-- sponsors:end -->
 
 <p align="center">
   <a href="https://github.com/sponsors/erkamyaman"><img src="https://img.shields.io/badge/Sponsor_olun-%E2%9D%A4-db61a2?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor olun"></a>

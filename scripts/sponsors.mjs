@@ -1,158 +1,209 @@
-import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const OUT = join(dirname(fileURLToPath(import.meta.url)), '..', 'docs', 'assets', 'sponsors')
-const MAINTAINER = 'erkamyaman'
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+const WALL = 'docs/assets/sponsors/wall'
+const RAW = `https://raw.githubusercontent.com/erkamyaman/rust-anything/main/${WALL}`
+const SPONSOR_PAGE = 'https://github.com/sponsors/erkamyaman'
 
-const COMPANIES = [
-  { file: 'company', login: 'coderabbitai', name: 'CodeRabbit', url: 'coderabbit.ai' },
-  // Official emblem from https://www.hydralabs.ai/assets/hydralabs-emblem-white-smooth.svg
-  { file: 'hydralabs', logo: 'hydralabs.png', name: 'HydraLabs', url: 'hydralabs.ai' },
+const read = (path) => readFileSync(join(ROOT, path))
+const png = (path) => `data:image/png;base64,${read(path).toString('base64')}`
+
+const BROWSER302 = `<rect x="1.25" y="1.25" width="29.5" height="29.5" rx="8.25" fill="#0B0D11" stroke="#F8FAFC" stroke-opacity=".22" stroke-width="1.25"/><path d="M7.4 11.1l8.5-4.9 5.6 3.2-8.5 4.9-5.6-3.2Z" fill="#F8FAFC"/><path d="M7.4 11.1l5.6 3.2v9.6l-5.6-3.2v-9.6Z" fill="#94A3B8" fill-opacity=".82"/><path d="M15.3 15l9.3-5.4V20l-9.3 5.4V15Z" fill="#16C76A"/><path d="M17.7 16.4l4.6-2.7v4.9l-4.6 2.7v-4.9Z" fill="#0B0D11"/><circle cx="20" cy="17.5" r="1.4" fill="#16C76A"/>`
+
+const vector = (viewBox, body) => ({ viewBox, body })
+const svgFile = (path, colors = {}) => {
+  let text = read(path).toString()
+  for (const [from, to] of Object.entries(colors)) text = text.replaceAll(from, to)
+  return vector(text.match(/viewBox="([^"]+)"/)[1], text.replace(/^[\s\S]*?<svg[^>]*>/, '').replace(/<\/svg>\s*$/, ''))
+}
+const neonMark = (theme) => svgFile(`docs/assets/sponsors/neon-logo-${theme}.svg`).body.match(/<path[^>]*>/)[0]
+
+const COMPANIES = {
+  coderabbit: { tier: 'platinum', name: 'CodeRabbit', link: 'https://coderabbit.link/er-kam', avatar: 'coderabbitai' },
+  hydralabs: { tier: 'gold', name: 'HydraLabs', link: 'https://www.hydralabs.ai/pricing', image: () => png('website/public/brands/hydralabs.png') },
+  neon: { tier: 'gold', name: 'Neon', link: 'https://neon.com', logo: (theme) => vector('-4 -4 52 52', neonMark(theme)) },
+  browser302: { tier: 'gold', name: 'Browser302', link: 'https://browser302.com/?ref=erkamyaman', logo: () => vector('0 0 32 32', BROWSER302) },
+  'context-mode': { tier: 'partner', name: 'Context Mode', link: 'https://contextmode.ai', logo: () => svgFile('website/public/brands/contextmode.svg') },
+  'atak-domain': {
+    tier: 'partner',
+    name: 'Atak Domain',
+    link: 'https://www.atakdomain.com/',
+    logo: (theme) => svgFile('docs/assets/sponsors/atak-domain.svg', theme === 'dark' ? { '#352e76': '#ffffff', '#404040': '#e6e6e6' } : {}),
+  },
+}
+
+const EXA = `<div align="center">
+
+![Exa logo](https://exa.imgix.net/site/brand/exa-mark-email.png)
+
+Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://exa.ai/?utm_source=github&utm_medium=readme&utm_campaign=oss_builder_grant&utm_content=oss_6d73649a4b7e721f497273e1d0dbd75c>)
+
+</div>`
+
+const PEOPLE = [
+  ['santoshyadavdev', 'Santosh Yadav'],
+  ['hakansoyturk', 'Hakan Soytürk'],
+  ['aliyilmazco', 'Ali Yilmaz'],
+  ['fatihuzuntas', 'Fatih Uzuntaş'],
+  ['bugrcvi', 'bugrcvi'],
+  ['AzazelDeathWorks', 'Azazel'],
+  ['poyrazavsever', 'Poyraz Avsever'],
+  ['stella-h-choi', 'HyunJI'],
+]
+const PAST = [
+  ['ashley-hunter', 'Ashley Hunter'],
+  ['trycortexai', 'starwish.ing'],
+  ['omerrgoren', 'omerrgoren'],
 ]
 
-const DOMAIN = { name: 'Atak Domain', logo: join(OUT, 'atak-domain.svg'), dark: { '#352e76': '#ffffff', '#404040': '#e6e6e6' } }
-
-const KNOWN_ORDER = ['santoshyadavdev', 'hakansoyturk', 'aliyilmazco', 'ashley-hunter', 'fatihuzuntas', 'bugrcvi', 'trycortexai', 'omerrgoren', 'AzazelDeathWorks']
-const DISPLAY = { trycortexai: 'starwish.ing', omerrgoren: 'omerrgoren' }
-const ALSO = [{ login: 'AzazelDeathWorks', name: 'Azazel' }]
-const rank = (login) => {
-  const i = KNOWN_ORDER.indexOf(login)
-  return i === -1 ? KNOWN_ORDER.length : i
+const TITLES = {
+  EN: ['Platinum Sponsor', 'Gold Sponsors', 'Partners', 'Sponsors', 'Past Sponsors'],
+  AR: ['الراعي البلاتيني', 'الرعاة الذهبيون', 'الشركاء', 'الرعاة', 'رعاة سابقون'],
+  AZ: ['Platin sponsor', 'Qızıl sponsorlar', 'Tərəfdaşlar', 'Sponsorlar', 'Keçmiş sponsorlar'],
+  DE: ['Platin-Sponsor', 'Gold-Sponsoren', 'Partner', 'Sponsoren', 'Frühere Sponsoren'],
+  ES: ['Patrocinador platino', 'Patrocinadores oro', 'Colaboradores', 'Patrocinadores', 'Patrocinadores anteriores'],
+  FA: ['حامی پلاتینی', 'حامیان طلایی', 'همکاران', 'حامیان', 'حامیان پیشین'],
+  FIL: ['Platinum sponsor', 'Mga gold sponsor', 'Mga partner', 'Mga sponsor', 'Mga dating sponsor'],
+  FR: ['Sponsor platine', 'Sponsors or', 'Partenaires', 'Sponsors', 'Anciens sponsors'],
+  HI: ['प्लैटिनम प्रायोजक', 'गोल्ड प्रायोजक', 'पार्टनर', 'प्रायोजक', 'पूर्व प्रायोजक'],
+  ID: ['Sponsor platinum', 'Sponsor emas', 'Mitra', 'Sponsor', 'Sponsor sebelumnya'],
+  IT: ['Sponsor platino', 'Sponsor oro', 'Partner', 'Sponsor', 'Ex sponsor'],
+  JA: ['プラチナスポンサー', 'ゴールドスポンサー', 'パートナー', 'スポンサー', '過去のスポンサー'],
+  KK: ['Платина демеуші', 'Алтын демеушілер', 'Серіктестер', 'Демеушілер', 'Бұрынғы демеушілер'],
+  KO: ['플래티넘 후원자', '골드 후원자', '파트너', '후원자', '이전 후원자'],
+  KY: ['Платина демөөрчү', 'Алтын демөөрчүлөр', 'Өнөктөштөр', 'Демөөрчүлөр', 'Мурунку демөөрчүлөр'],
+  PT: ['Patrocinador platina', 'Patrocinadores ouro', 'Parceiros', 'Patrocinadores', 'Patrocinadores anteriores'],
+  RU: ['Платиновый спонсор', 'Золотые спонсоры', 'Партнёры', 'Спонсоры', 'Бывшие спонсоры'],
+  TA: ['பிளாட்டினம் ஆதரவாளர்', 'தங்க ஆதரவாளர்கள்', 'கூட்டாளர்கள்', 'ஆதரவாளர்கள்', 'முன்னாள் ஆதரவாளர்கள்'],
+  TH: ['ผู้สนับสนุนระดับแพลทินัม', 'ผู้สนับสนุนระดับทอง', 'พันธมิตร', 'ผู้สนับสนุน', 'ผู้สนับสนุนที่ผ่านมา'],
+  TK: ['Platina hemaýatkär', 'Altyn hemaýatkärler', 'Hyzmatdaşlar', 'Hemaýatkärler', 'Öňki hemaýatkärler'],
+  TR: ['Platin sponsor', 'Altın sponsorlar', 'İş ortakları', 'Sponsorlar', 'Geçmiş sponsorlar'],
+  TT: ['Платина спонсор', 'Алтын спонсорлар', 'Партнерлар', 'Спонсорлар', 'Элеккеге спонсорлар'],
+  UG: ['پلاتىنا ھامىي', 'ئالتۇن ھامىيلار', 'ھەمكارلار', 'ھامىيلار', 'بۇرۇنقى ھامىيلار'],
+  UK: ['Платиновий спонсор', 'Золоті спонсори', 'Партнери', 'Спонсори', 'Колишні спонсори'],
+  UZ: ['Platina homiy', 'Oltin homiylar', 'Hamkorlar', 'Homiylar', 'Sobiq homiylar'],
+  VI: ['Nhà tài trợ bạch kim', 'Nhà tài trợ vàng', 'Đối tác', 'Nhà tài trợ', 'Nhà tài trợ trước đây'],
+  ZH: ['铂金赞助商', '金牌赞助商', '合作伙伴', '赞助者', '往期赞助者'],
+  'ZH-TW': ['白金贊助商', '金牌贊助商', '合作夥伴', '個人贊助者', '過往贊助者'],
 }
-
-function individuals() {
-  try {
-    const query = `{ user(login: "${MAINTAINER}") { sponsors(first: 100) { nodes { ... on User { login name } ... on Organization { login name } } } } }`
-    const out = execFileSync('gh', ['api', 'graphql', '-f', `query=${query}`], { encoding: 'utf8' })
-    const companies = new Set(COMPANIES.map((c) => c.login))
-    const listed = JSON.parse(out)
-      .data.user.sponsors.nodes.filter((n) => n.login && !companies.has(n.login))
-      .map((n) => ({ login: n.login, name: DISPLAY[n.login] || n.name || n.login }))
-    return [...listed, ...ALSO.filter((p) => !listed.some((n) => n.login === p.login))]
-      .sort((a, b) => rank(a.login) - rank(b.login))
-  } catch (e) {
-    console.error(`gh api failed (${e.message.split('\n')[0]}), keeping the list in this script`)
-    return [
-      { login: 'santoshyadavdev', name: 'Santosh Yadav' },
-      { login: 'hakansoyturk', name: 'Hakan Soytürk' },
-      { login: 'aliyilmazco', name: 'Ali Yilmaz' },
-      { login: 'ashley-hunter', name: 'Ashley Hunter' },
-      { login: 'fatihuzuntas', name: 'Fatih Uzuntaş' },
-      { login: 'bugrcvi', name: 'bugrcvi' },
-      { login: 'trycortexai', name: 'starwish.ing' },
-      { login: 'omerrgoren', name: 'omerrgoren' },
-      ...ALSO,
-    ]
-  }
-}
-
-async function avatar(login, size) {
-  const res = await fetch(`https://github.com/${login}.png?size=${size}`)
-  if (!res.ok) throw new Error(`avatar ${login}: ${res.status}`)
-  const type = res.headers.get('content-type') ?? 'image/png'
-  return `data:${type};base64,${Buffer.from(await res.arrayBuffer()).toString('base64')}`
-}
-
-const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
 const THEMES = {
-  dark: { text: '#9198a1', muted: '#9198a1', ring: '#9198a1', line: '#3d444d' },
-  light: { text: '#1f2328', muted: '#59636e', ring: '#59636e', line: '#d1d9e0' },
+  dark: { text: '#e6edf3', muted: '#9198a1' },
+  light: { text: '#1f2328', muted: '#59636e' },
 }
-
 const FONT = `font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif"`
+const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
-function companySvg(c, img, t) {
-  const W = 800
-  const H = 190
-  const R = 52
-  const cx = W / 2 - 130
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" ${FONT}>
-  <text x="${W / 2}" y="26" text-anchor="middle" font-size="13" font-weight="600" letter-spacing="1.5" fill="${t.muted}">COMPANY SPONSOR</text>
-  <defs><clipPath id="c"><circle cx="${cx}" cy="${H / 2 + 14}" r="${R}"/></clipPath></defs>
-  <circle cx="${cx}" cy="${H / 2 + 14}" r="${R + 5}" fill="none" stroke="${t.ring}" stroke-width="2" opacity="0.6"/>
-  <image href="${img}" x="${cx - R}" y="${H / 2 + 14 - R}" width="${R * 2}" height="${R * 2}" clip-path="url(#c)"/>
-  <text x="${cx + R + 28}" y="${H / 2 + 22}" font-size="44" font-weight="700" fill="${t.text}">${esc(c.name)}</text>
-  <text x="${cx + R + 30}" y="${H / 2 + 50}" font-size="16" fill="${t.muted}">${esc(c.url)}</text>
-</svg>
-`
+const avatars = new Map()
+async function avatar(login) {
+  if (!avatars.has(login)) {
+    const res = await fetch(`https://github.com/${login}.png?size=200`)
+    if (!res.ok) throw new Error(`avatar ${login}: ${res.status}`)
+    avatars.set(login, `data:${res.headers.get('content-type')};base64,${Buffer.from(await res.arrayBuffer()).toString('base64')}`)
+  }
+  return avatars.get(login)
 }
 
-function domainSvg(d, name, t) {
-  const W = 800
-  const H = 150
-  const h = 72
-  let logo = readFileSync(d.logo, 'utf8')
-  if (name === 'dark') for (const [from, to] of Object.entries(d.dark)) logo = logo.replaceAll(from, to)
-  const [, , vw, vh] = logo.match(/viewBox="([^"]+)"/)[1].split(/\s+/).map(Number)
-  const w = (h * vw) / vh
-  logo = logo.replace(/^<svg /, `<svg x="${(W - w) / 2}" y="${46}" width="${w}" height="${h}" `)
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" ${FONT}>
-  <text x="${W / 2}" y="26" text-anchor="middle" font-size="13" font-weight="600" letter-spacing="1.5" fill="${t.muted}">DOMAIN SPONSOR</text>
-  <title>${esc(d.name)}</title>
-  ${logo.trim()}
-</svg>
-`
+const round = (id, href, x, y, size) =>
+  `<clipPath id="${id}"><circle cx="${x + size / 2}" cy="${y + size / 2}" r="${size / 2}"/></clipPath><image href="${href}" x="${x}" y="${y}" width="${size}" height="${size}" clip-path="url(#${id})"/>`
+
+async function mark(company, theme, x, y, size, wide = size) {
+  if (company.logo) {
+    const { viewBox, body } = company.logo(theme)
+    return `<svg x="${x + (size - wide) / 2}" y="${y}" width="${wide}" height="${size}" viewBox="${viewBox}" fill="none">${body}</svg>`
+  }
+  return round('c', company.image ? company.image() : await avatar(company.avatar), x, y, size)
 }
 
-function neonSvg(name, t) {
-  const W = 800
-  const h = 56
-  const logo = readFileSync(join(OUT, `neon-logo-${name}.svg`), 'utf8')
-  const [, , vw, vh] = logo.match(/viewBox="([^"]+)"/)[1].split(/\s+/).map(Number)
-  const w = (h * vw) / vh
-  const placed = logo.replace(/<svg width="[^"]+" height="[^"]+"/, `<svg x="${(W - w) / 2}" y="${26 + h}" width="${w}" height="${h}"`)
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="190" viewBox="0 0 ${W} 190" ${FONT}>
-  <title>Sponsored by Neon</title>
-  <text x="${W / 2}" y="26" text-anchor="middle" font-size="13" font-weight="600" letter-spacing="1.5" fill="${t.muted}">SPONSORED BY</text>
-  ${placed.trim()}
-</svg>
-`
+const svg = (width, height, title, body) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" ${FONT}><title>${esc(title)}</title>${body}</svg>\n`
+
+const SHAPES = {
+  platinum: { width: 360, height: 120 },
+  gold: { width: 190, height: 128, size: 76, font: 16 },
+  partner: { width: 190, height: 104, size: 56, wide: 168, font: 14 },
 }
 
-function peopleSvg(people, imgs, t) {
-  const W = 800
-  const R = 36
-  const cell = 128
-  const perRow = 6
+async function companyCard(company, theme) {
+  const t = THEMES[theme]
+  const shape = SHAPES[company.tier]
+  if (company.tier === 'platinum') {
+    return svg(shape.width, shape.height, company.name, `${await mark(company, theme, 12, 12, 96)}<text x="128" y="75" font-size="42" font-weight="700" fill="${t.text}">${esc(company.name)}</text>`)
+  }
+  const x = (shape.width - shape.size) / 2
+  return svg(
+    shape.width,
+    shape.height,
+    company.name,
+    `${await mark(company, theme, x, 8, shape.size, shape.wide)}<text x="${shape.width / 2}" y="${shape.size + 32}" text-anchor="middle" font-size="${shape.font}" font-weight="600" fill="${t.muted}">${esc(company.name)}</text>`,
+  )
+}
+
+async function peopleCard(people, theme, { size, cell, perRow, font }) {
+  const width = 800
+  const line = size + font + 34
   const rows = Math.ceil(people.length / perRow)
-  const H = 46 + rows * 150
-  let body = `<text x="${W / 2}" y="26" text-anchor="middle" font-size="13" font-weight="600" letter-spacing="1.5" fill="${t.muted}">SPONSORS</text>\n`
-  let defs = ''
-  people.forEach((p, i) => {
+  let body = ''
+  for (const [i, [login, name]] of people.entries()) {
     const row = Math.floor(i / perRow)
     const inRow = Math.min(perRow, people.length - row * perRow)
-    const col = i - row * perRow
-    const x = W / 2 - ((inRow - 1) * cell) / 2 + col * cell
-    const y = 56 + row * 150 + R
-    defs += `<clipPath id="a${i}"><circle cx="${x}" cy="${y}" r="${R}"/></clipPath>`
-    body += `  <circle cx="${x}" cy="${y}" r="${R + 4}" fill="none" stroke="${t.ring}" stroke-width="2" opacity="0.55"/>
-  <image href="${imgs[i]}" x="${x - R}" y="${y - R}" width="${R * 2}" height="${R * 2}" clip-path="url(#a${i})"/>
-  <text x="${x}" y="${y + R + 28}" text-anchor="middle" font-size="15" font-weight="600" fill="${t.text}">${esc(p.name)}</text>
-`
-  })
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" ${FONT}>
-  <defs>${defs}</defs>
-${body}</svg>
-`
+    const x = width / 2 - (inRow * cell) / 2 + (i - row * perRow) * cell + cell / 2
+    const y = 4 + row * line
+    body += `${round(`p${i}`, await avatar(login), x - size / 2, y, size)}<text x="${x}" y="${y + size + font + 8}" text-anchor="middle" font-size="${font}" fill="${THEMES[theme].muted}">${esc(name)}</text>`
+  }
+  return svg(width, rows * line, people.map(([, name]) => name).join(', '), body)
 }
 
-mkdirSync(OUT, { recursive: true })
-const people = individuals()
-const companyImgs = await Promise.all(COMPANIES.map((c) => {
-  if (!c.logo) return avatar(c.login, 240)
-  const png = readFileSync(join(OUT, '../../../website/public/brands', c.logo))
-  return `data:image/png;base64,${png.toString('base64')}`
-}))
-const peopleImgs = await Promise.all(people.map((p) => avatar(p.login, 160)))
-for (const [name, t] of Object.entries(THEMES)) {
-  for (const [i, company] of COMPANIES.entries()) {
-    writeFileSync(join(OUT, `${company.file}-${name}.svg`), companySvg(company, companyImgs[i], t))
+const picture = (base, file, width, alt) => `<picture><source media="(prefers-color-scheme: dark)" srcset="${base}/${file}-dark.svg"><img src="${base}/${file}-light.svg" width="${width}" alt="${esc(alt)}"></picture>`
+
+export function wall({ base, companies, exa, titles }) {
+  const [platinum, gold, partner, people, past] = titles
+  const title = (text) => `<p align="center"><b>${text}</b></p>`
+  const row = (tier) => {
+    const cards = companies.filter((id) => COMPANIES[id].tier === tier)
+    const links = cards.map((id) => {
+      const { name, link } = COMPANIES[id]
+      return `  <a href="${link}" rel="sponsored">${picture(base, id, SHAPES[tier].width, name)}</a>`
+    })
+    return `<p align="center">\n${links.join('\n')}\n</p>`
   }
-  writeFileSync(join(OUT, `sponsors-${name}.svg`), peopleSvg(people, peopleImgs, t))
-  writeFileSync(join(OUT, `domain-${name}.svg`), domainSvg(DOMAIN, name, t))
-  writeFileSync(join(OUT, `neon-${name}.svg`), neonSvg(name, t))
+  const names = (list) => list.map(([, name]) => name).join(', ')
+  return [
+    title(platinum), row('platinum'),
+    title(gold), ...(exa ? [EXA] : []), row('gold'),
+    title(partner), row('partner'),
+    title(people), `<p align="center">\n  <a href="${SPONSOR_PAGE}">${picture(base, 'people', 800, names(PEOPLE))}</a>\n</p>`,
+    title(past), `<p align="center">\n  <a href="${SPONSOR_PAGE}">${picture(base, 'past', 800, names(PAST))}</a>\n</p>`,
+  ].join('\n\n')
 }
-console.log(`sponsors: ${COMPANIES.length} company, ${people.length} individual -> ${OUT}`)
+
+const START = '<!-- sponsors:start, made by scripts/sponsors.mjs -->'
+const END = '<!-- sponsors:end -->'
+
+function put(file, block) {
+  const text = readFileSync(file, 'utf8')
+  const from = text.indexOf(START)
+  const to = text.indexOf(END)
+  if (from < 0 || to < from) throw new Error(`${file} has no sponsors block`)
+  writeFileSync(file, `${text.slice(0, from + START.length)}\n\n${block}\n\n${text.slice(to)}`)
+}
+
+mkdirSync(join(ROOT, WALL), { recursive: true })
+for (const theme of Object.keys(THEMES)) {
+  for (const [id, company] of Object.entries(COMPANIES)) writeFileSync(join(ROOT, WALL, `${id}-${theme}.svg`), await companyCard(company, theme))
+  writeFileSync(join(ROOT, WALL, `people-${theme}.svg`), await peopleCard(PEOPLE, theme, { size: 64, cell: 100, perRow: 8, font: 12 }))
+  writeFileSync(join(ROOT, WALL, `past-${theme}.svg`), await peopleCard(PAST, theme, { size: 40, cell: 92, perRow: 8, font: 11 }))
+}
+
+const all = Object.keys(COMPANIES)
+put(join(ROOT, 'README.md'), wall({ base: WALL, companies: all, exa: true, titles: TITLES.EN }))
+for (const file of readdirSync(join(ROOT, 'docs'))) {
+  const lang = file.match(/^README_(.+)\.md$/)?.[1]
+  if (lang && TITLES[lang]) put(join(ROOT, 'docs', file), wall({ base: WALL.replace('docs/', ''), companies: all, exa: true, titles: TITLES[lang] }))
+}
+
+const [, , unslop] = process.argv
+if (unslop) put(unslop, wall({ base: RAW, companies: ['coderabbit', 'browser302', 'atak-domain'], exa: false, titles: ['Platinum Sponsor', 'Gold Sponsor', 'Partner', 'Sponsors', 'Past Sponsors'] }))
+console.log(`sponsors: ${all.length} companies, ${PEOPLE.length} people, ${PAST.length} past`)
