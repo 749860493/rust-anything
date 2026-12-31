@@ -44,6 +44,8 @@
 
 - `record --from-tests` now stores relative TS/JS test paths on Windows and decodes file URLs. A space or parenthesis in a path could leave an escaped or truncated filename in `cases.jsonl`.
 
+- TypeScript and JavaScript shadows could fail to load or throw during comparison when an export shared a name with an import or a global such as `createRequire`, `legacy0`, `Set` or `Object`. Regenerate the shadow to keep those names separate.
+
 - TS/JS: `record`, `diff` and `shadow` now read stdout as one UTF-8 stream per call. Splitting a character across writes could make a correct port fail and a port printing replacement characters pass.
 
 - Go: `shadow` now reports a mismatch when the port returns a different sentinel error with the same message. Regenerate the shadow package to pick up the check.

@@ -81,6 +81,10 @@ original throws, and needs a recorded failing case for every function that fails
 
 **Will my app's API change?** No. Callers import the same functions (or the shadow module, which
 runs both and returns the original's result while you build confidence).
+If your TypeScript or JavaScript module exports a name the shadow uses internally,
+such as `createRequire` or `Set`, callers can still import it by that name.
+Regenerate older shadows if you see a duplicate declaration when loading them.
+
 For TypeScript, JavaScript and Python functions that change arguments or print, `shadow`
 runs the port on copies of the arguments. It preserves the distinction between a Node.js
 `Buffer` and a plain `Uint8Array` when comparing the arguments after the call.
