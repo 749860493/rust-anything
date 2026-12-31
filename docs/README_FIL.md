@@ -339,10 +339,15 @@ Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://ex
   <a href="https://browser302.com/?ref=erkamyaman" rel="sponsored"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/wall/browser302-dark.svg"><img src="assets/sponsors/wall/browser302-light.svg" width="190" alt="Browser302"></picture></a>
 </p>
 
-<p align="center"><b>Mga partner</b></p>
+<p align="center"><b>Partner</b></p>
 
 <p align="center">
   <a href="https://contextmode.ai" rel="sponsored"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/wall/context-mode-dark.svg"><img src="assets/sponsors/wall/context-mode-light.svg" width="190" alt="Context Mode"></picture></a>
+</p>
+
+<p align="center"><b>Domain sponsor</b></p>
+
+<p align="center">
   <a href="https://www.atakdomain.com/" rel="sponsored"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/wall/atak-domain-dark.svg"><img src="assets/sponsors/wall/atak-domain-light.svg" width="190" alt="Atak Domain"></picture></a>
 </p>
 

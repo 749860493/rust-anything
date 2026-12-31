@@ -27,7 +27,7 @@ const COMPANIES = {
   browser302: { tier: 'gold', name: 'Browser302', link: 'https://browser302.com/?ref=erkamyaman', logo: () => vector('0 0 32 32', BROWSER302) },
   'context-mode': { tier: 'partner', name: 'Context Mode', link: 'https://contextmode.ai', logo: () => svgFile('website/public/brands/contextmode.svg') },
   'atak-domain': {
-    tier: 'partner',
+    tier: 'domain',
     name: 'Atak Domain',
     link: 'https://www.atakdomain.com/',
     logo: (theme) => svgFile('docs/assets/sponsors/atak-domain.svg', theme === 'dark' ? { '#352e76': '#ffffff', '#404040': '#e6e6e6' } : {}),
@@ -59,37 +59,37 @@ const PAST = [
 ]
 
 const TITLES = {
-  EN: ['Platinum Sponsor', 'Gold Sponsors', 'Partners', 'Sponsors', 'Past Sponsors'],
-  AR: ['الراعي البلاتيني', 'الرعاة الذهبيون', 'الشركاء', 'الرعاة', 'رعاة سابقون'],
-  AZ: ['Platin sponsor', 'Qızıl sponsorlar', 'Tərəfdaşlar', 'Sponsorlar', 'Keçmiş sponsorlar'],
-  DE: ['Platin-Sponsor', 'Gold-Sponsoren', 'Partner', 'Sponsoren', 'Frühere Sponsoren'],
-  ES: ['Patrocinador platino', 'Patrocinadores oro', 'Colaboradores', 'Patrocinadores', 'Patrocinadores anteriores'],
-  FA: ['حامی پلاتینی', 'حامیان طلایی', 'همکاران', 'حامیان', 'حامیان پیشین'],
-  FIL: ['Platinum sponsor', 'Mga gold sponsor', 'Mga partner', 'Mga sponsor', 'Mga dating sponsor'],
-  FR: ['Sponsor platine', 'Sponsors or', 'Partenaires', 'Sponsors', 'Anciens sponsors'],
-  HI: ['प्लैटिनम प्रायोजक', 'गोल्ड प्रायोजक', 'पार्टनर', 'प्रायोजक', 'पूर्व प्रायोजक'],
-  ID: ['Sponsor platinum', 'Sponsor emas', 'Mitra', 'Sponsor', 'Sponsor sebelumnya'],
-  IT: ['Sponsor platino', 'Sponsor oro', 'Partner', 'Sponsor', 'Ex sponsor'],
-  JA: ['プラチナスポンサー', 'ゴールドスポンサー', 'パートナー', 'スポンサー', '過去のスポンサー'],
-  KK: ['Платина демеуші', 'Алтын демеушілер', 'Серіктестер', 'Демеушілер', 'Бұрынғы демеушілер'],
-  KO: ['플래티넘 후원자', '골드 후원자', '파트너', '후원자', '이전 후원자'],
-  KY: ['Платина демөөрчү', 'Алтын демөөрчүлөр', 'Өнөктөштөр', 'Демөөрчүлөр', 'Мурунку демөөрчүлөр'],
-  PT: ['Patrocinador platina', 'Patrocinadores ouro', 'Parceiros', 'Patrocinadores', 'Patrocinadores anteriores'],
-  RU: ['Платиновый спонсор', 'Золотые спонсоры', 'Партнёры', 'Спонсоры', 'Бывшие спонсоры'],
-  TA: ['பிளாட்டினம் ஆதரவாளர்', 'தங்க ஆதரவாளர்கள்', 'கூட்டாளர்கள்', 'ஆதரவாளர்கள்', 'முன்னாள் ஆதரவாளர்கள்'],
-  TH: ['ผู้สนับสนุนระดับแพลทินัม', 'ผู้สนับสนุนระดับทอง', 'พันธมิตร', 'ผู้สนับสนุน', 'ผู้สนับสนุนที่ผ่านมา'],
-  TK: ['Platina hemaýatkär', 'Altyn hemaýatkärler', 'Hyzmatdaşlar', 'Hemaýatkärler', 'Öňki hemaýatkärler'],
-  TR: ['Platin sponsor', 'Altın sponsorlar', 'İş ortakları', 'Sponsorlar', 'Geçmiş sponsorlar'],
-  TT: ['Платина спонсор', 'Алтын спонсорлар', 'Партнерлар', 'Спонсорлар', 'Элеккеге спонсорлар'],
-  UG: ['پلاتىنا ھامىي', 'ئالتۇن ھامىيلار', 'ھەمكارلار', 'ھامىيلار', 'بۇرۇنقى ھامىيلار'],
-  UK: ['Платиновий спонсор', 'Золоті спонсори', 'Партнери', 'Спонсори', 'Колишні спонсори'],
-  UZ: ['Platina homiy', 'Oltin homiylar', 'Hamkorlar', 'Homiylar', 'Sobiq homiylar'],
-  VI: ['Nhà tài trợ bạch kim', 'Nhà tài trợ vàng', 'Đối tác', 'Nhà tài trợ', 'Nhà tài trợ trước đây'],
-  ZH: ['铂金赞助商', '金牌赞助商', '合作伙伴', '赞助者', '往期赞助者'],
-  'ZH-TW': ['白金贊助商', '金牌贊助商', '合作夥伴', '個人贊助者', '過往贊助者'],
+  EN: ['Platinum Sponsor', 'Gold Sponsors', 'Partner', 'Domain Sponsor', 'Sponsors', 'Past Sponsors'],
+  AR: ['الراعي البلاتيني', 'الرعاة الذهبيون', 'الشريك', 'راعي النطاق', 'الرعاة', 'رعاة سابقون'],
+  AZ: ['Platin sponsor', 'Qızıl sponsorlar', 'Tərəfdaş', 'Domen sponsoru', 'Sponsorlar', 'Keçmiş sponsorlar'],
+  DE: ['Platin-Sponsor', 'Gold-Sponsoren', 'Partner', 'Domain-Sponsor', 'Sponsoren', 'Frühere Sponsoren'],
+  ES: ['Patrocinador platino', 'Patrocinadores oro', 'Colaborador', 'Patrocinador del dominio', 'Patrocinadores', 'Patrocinadores anteriores'],
+  FA: ['حامی پلاتینی', 'حامیان طلایی', 'همکار', 'حامی دامنه', 'حامیان', 'حامیان پیشین'],
+  FIL: ['Platinum sponsor', 'Mga gold sponsor', 'Partner', 'Domain sponsor', 'Mga sponsor', 'Mga dating sponsor'],
+  FR: ['Sponsor platine', 'Sponsors or', 'Partenaire', 'Sponsor du nom de domaine', 'Sponsors', 'Anciens sponsors'],
+  HI: ['प्लैटिनम प्रायोजक', 'गोल्ड प्रायोजक', 'पार्टनर', 'डोमेन प्रायोजक', 'प्रायोजक', 'पूर्व प्रायोजक'],
+  ID: ['Sponsor platinum', 'Sponsor emas', 'Mitra', 'Sponsor domain', 'Sponsor', 'Sponsor sebelumnya'],
+  IT: ['Sponsor platino', 'Sponsor oro', 'Partner', 'Sponsor del dominio', 'Sponsor', 'Ex sponsor'],
+  JA: ['プラチナスポンサー', 'ゴールドスポンサー', 'パートナー', 'ドメインスポンサー', 'スポンサー', '過去のスポンサー'],
+  KK: ['Платина демеуші', 'Алтын демеушілер', 'Серіктес', 'Домен демеушісі', 'Демеушілер', 'Бұрынғы демеушілер'],
+  KO: ['플래티넘 후원자', '골드 후원자', '파트너', '도메인 후원자', '후원자', '이전 후원자'],
+  KY: ['Платина демөөрчү', 'Алтын демөөрчүлөр', 'Өнөктөш', 'Домен демөөрчүсү', 'Демөөрчүлөр', 'Мурунку демөөрчүлөр'],
+  PT: ['Patrocinador platina', 'Patrocinadores ouro', 'Parceiro', 'Patrocinador do domínio', 'Patrocinadores', 'Patrocinadores anteriores'],
+  RU: ['Платиновый спонсор', 'Золотые спонсоры', 'Партнёр', 'Спонсор домена', 'Спонсоры', 'Бывшие спонсоры'],
+  TA: ['பிளாட்டினம் ஆதரவாளர்', 'தங்க ஆதரவாளர்கள்', 'கூட்டாளர்', 'டொமைன் ஆதரவாளர்', 'ஆதரவாளர்கள்', 'முன்னாள் ஆதரவாளர்கள்'],
+  TH: ['ผู้สนับสนุนระดับแพลทินัม', 'ผู้สนับสนุนระดับทอง', 'พันธมิตร', 'ผู้สนับสนุนโดเมน', 'ผู้สนับสนุน', 'ผู้สนับสนุนที่ผ่านมา'],
+  TK: ['Platina hemaýatkär', 'Altyn hemaýatkärler', 'Hyzmatdaş', 'Domen hemaýatkäri', 'Hemaýatkärler', 'Öňki hemaýatkärler'],
+  TR: ['Platin sponsor', 'Altın sponsorlar', 'İş ortağı', 'Domain sponsoru', 'Sponsorlar', 'Geçmiş sponsorlar'],
+  TT: ['Платина спонсор', 'Алтын спонсорлар', 'Партнер', 'Домен спонсоры', 'Спонсорлар', 'Элеккеге спонсорлар'],
+  UG: ['پلاتىنا ھامىي', 'ئالتۇن ھامىيلار', 'ھەمكار', 'دائىرە نامى ھامىيسى', 'ھامىيلار', 'بۇرۇنقى ھامىيلار'],
+  UK: ['Платиновий спонсор', 'Золоті спонсори', 'Партнер', 'Спонсор домену', 'Спонсори', 'Колишні спонсори'],
+  UZ: ['Platina homiy', 'Oltin homiylar', 'Hamkor', 'Domen homiysi', 'Homiylar', 'Sobiq homiylar'],
+  VI: ['Nhà tài trợ bạch kim', 'Nhà tài trợ vàng', 'Đối tác', 'Nhà tài trợ tên miền', 'Nhà tài trợ', 'Nhà tài trợ trước đây'],
+  ZH: ['铂金赞助商', '金牌赞助商', '合作伙伴', '域名赞助商', '赞助者', '往期赞助者'],
+  'ZH-TW': ['白金贊助商', '金牌贊助商', '合作夥伴', '網域贊助商', '個人贊助者', '過往贊助者'],
 }
 
-const SINGULAR = { 'Gold Sponsors': 'Gold Sponsor', Partners: 'Partner' }
+const SINGULAR = { 'Gold Sponsors': 'Gold Sponsor' }
 
 const OTHER_REPOS = {
   'unslop-anything': ['coderabbit', 'browser302', 'atak-domain'],
@@ -138,6 +138,7 @@ const SHAPES = {
   platinum: { width: 360, height: 120 },
   gold: { width: 190, height: 128, size: 76, font: 16 },
   partner: { width: 190, height: 104, size: 56, wide: 168, font: 14 },
+  domain: { width: 190, height: 104, size: 56, wide: 168, font: 14 },
 }
 
 async function companyCard(company, theme) {
@@ -173,7 +174,7 @@ async function peopleCard(people, theme, { size, cell, perRow, font }) {
 const picture = (base, file, width, alt) => `<picture><source media="(prefers-color-scheme: dark)" srcset="${base}/${file}-dark.svg"><img src="${base}/${file}-light.svg" width="${width}" alt="${esc(alt)}"></picture>`
 
 function wall({ base, companies, exa = false, titles }) {
-  const [platinum, gold, partner, people, past] = titles
+  const [platinum, gold, partner, domain, people, past] = titles
   const title = (text) => `<p align="center"><b>${text}</b></p>`
   const section = (tier, text) => {
     const cards = companies.filter((id) => COMPANIES[id].tier === tier)
@@ -190,6 +191,7 @@ function wall({ base, companies, exa = false, titles }) {
     ...section('platinum', platinum),
     ...section('gold', gold),
     ...section('partner', partner),
+    ...section('domain', domain),
     title(people), `<p align="center">\n  <a href="${SPONSOR_PAGE}">${picture(base, 'people', 800, names(PEOPLE))}</a>\n</p>`,
     title(past), `<p align="center">\n  <a href="${SPONSOR_PAGE}">${picture(base, 'past', 800, names(PAST))}</a>\n</p>`,
   ].join('\n\n')
