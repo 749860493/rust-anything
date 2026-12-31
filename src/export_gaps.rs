@@ -117,8 +117,45 @@ fn targets(lang: Lang, file: &str, module: &str) -> Vec<String> {
     }
     let name = module.trim_start_matches('.');
     let dots = module.len() - name.len();
+    if dots == 0 {
+        // A path root: the repository root or a folder above the importing file (`src/`).
+        if name.is_empty() {
+            return Vec::new();
+        }
+        // CPython finds built-in modules before sys.path; no local file stands in for them.
+        if name
+            .split('.')
+            .next()
+            .is_some_and(|top| crate::lang::python::BUILT_IN.contains(&top))
+        {
+            return Vec::new();
+        }
+        let rel = name
+            .split('.')
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("/");
+        let mut folders: Vec<&str> = file.split('/').collect();
+        folders.pop();
+        let mut out = Vec::new();
+        // The importing file's own folder is not a sys.path root: `from json import loads`
+        // inside pkg/ must not resolve to pkg/json.py. Keep the repository root and the
+        // ancestors above the package; a root-level file has only the repository root.
+        let tops = if folders.is_empty() { 1 } else { folders.len() };
+        for take in 0..tops {
+            let prefix = folders[..take].join("/");
+            let base = if prefix.is_empty() {
+                rel.clone()
+            } else {
+                format!("{prefix}/{rel}")
+            };
+            out.push(format!("{base}.py"));
+            out.push(format!("{base}/__init__.py"));
+        }
+        return out;
+    }
     let mut folders: Vec<&str> = file.split('/').collect();
-    if dots == 0 || dots > folders.len() {
+    if dots > folders.len() {
         return Vec::new();
     }
     folders.truncate(folders.len() - dots);
@@ -130,6 +167,107 @@ fn targets(lang: Lang, file: &str, module: &str) -> Vec<String> {
             .trim_start_matches('/')
             .to_string(),
     ]
+}
+
+/// The existing file Python would import for `module`: search the import roots in order for a
+/// regular package (`__init__.py`) before a same-named module; a package or module found in an
+/// earlier root wins, while namespace directories only collect across roots. Relative imports
+/// resolve from the importing file's package folder.
+fn python_import_target(lang: Lang, file: &str, module: &str, files: &[&String]) -> Vec<String> {
+    if lang != Lang::Python {
+        return targets(lang, file, module);
+    }
+    let exists = |t: &str| files.iter().any(|f| f.as_str() == t);
+    let exists_dir = |d: &str| {
+        files
+            .iter()
+            .any(|f| f.as_str().starts_with(&format!("{d}/")))
+    };
+    let join = |base: &str, name: &str| {
+        if base.is_empty() {
+            name.to_string()
+        } else {
+            format!("{base}/{name}")
+        }
+    };
+    let name = module.trim_start_matches('.');
+    let dots = module.len() - name.len();
+    if dots > 0 {
+        // Relative: the importing file's package folder is the single root.
+        let mut folders: Vec<&str> = file.split('/').collect();
+        if dots > folders.len() {
+            return Vec::new();
+        }
+        folders.truncate(folders.len() - dots);
+        let base = folders.join("/");
+        let rel = name
+            .split('.')
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("/");
+        let dir = join(&base, &rel);
+        let pkg = format!("{dir}/__init__.py");
+        if exists(&pkg) {
+            return vec![pkg];
+        }
+        let py = format!("{dir}.py");
+        if exists(&py) {
+            return vec![py];
+        }
+        return Vec::new();
+    }
+    if name.is_empty() {
+        return Vec::new();
+    }
+    let parts: Vec<&str> = name.split('.').filter(|part| !part.is_empty()).collect();
+    if parts.is_empty()
+        || parts
+            .first()
+            .is_some_and(|top| crate::lang::python::BUILT_IN.contains(top))
+    {
+        return Vec::new();
+    }
+    let mut folders: Vec<&str> = file.split('/').collect();
+    folders.pop();
+    let tops = if folders.is_empty() { 1 } else { folders.len() };
+    let mut search: Vec<String> = (0..tops).map(|take| folders[..take].join("/")).collect();
+    for (i, part) in parts.iter().enumerate() {
+        let mut package = None;
+        for base in &search {
+            let dir = join(base, part);
+            if exists(&format!("{dir}/__init__.py")) {
+                package = Some(dir);
+                break;
+            }
+        }
+        if let Some(dir) = package {
+            if i + 1 == parts.len() {
+                return vec![format!("{dir}/__init__.py")];
+            }
+            search = vec![dir];
+            continue;
+        }
+        for base in &search {
+            let py = format!("{}.py", join(base, part));
+            if exists(&py) {
+                return if i + 1 == parts.len() {
+                    vec![py]
+                } else {
+                    Vec::new()
+                };
+            }
+        }
+        let dirs: Vec<String> = search
+            .iter()
+            .map(|base| join(base, part))
+            .filter(|dir| exists_dir(dir))
+            .collect();
+        if dirs.is_empty() {
+            return Vec::new();
+        }
+        search = dirs;
+    }
+    Vec::new()
 }
 
 pub fn account(root: &Path, lang: Lang, named: &[(&str, &str)], files: &[String]) -> Account {
@@ -195,7 +333,7 @@ pub fn account(root: &Path, lang: Lang, named: &[(&str, &str)], files: &[String]
             }
             let shape = shapes.get(head);
             let ported_there = matches!(shape, Some(Shape::From { module, name })
-                if targets(lang, file, module)
+                if python_import_target(lang, file, module, &files)
                     .into_iter()
                     .any(|target| named.contains(&(target, name.as_str()))));
             if ported_there && matches!(shape, Some(Shape::From { name, .. }) if name == head) {
@@ -839,6 +977,144 @@ fn python_shape(
     }
 }
 
+/// Names a module-level statement can bind, so a later rebinding supersedes an earlier re-export.
+fn bound_names(node: tree_sitter::Node, source: &str, out: &mut Vec<String>) {
+    match node.kind() {
+        "function_definition" | "class_definition" => {
+            if let Some(name) = node.child_by_field_name("name") {
+                out.push(source[name.byte_range()].to_string());
+            }
+            return;
+        }
+        "lambda" => return,
+        "assignment" | "augmented_assignment" | "for_statement" => {
+            if let Some(left) = node.child_by_field_name("left") {
+                target_names(left, source, out);
+            }
+        }
+        "named_expression" => {
+            if let Some(name) = node.child_by_field_name("name") {
+                out.push(source[name.byte_range()].to_string());
+            }
+        }
+        "with_item" | "as_pattern" => {
+            if let Some(alias) = node.child_by_field_name("alias") {
+                target_names(alias, source, out);
+            }
+        }
+        "case_pattern" => {
+            pattern_names(node, source, out);
+            return;
+        }
+        "delete_statement" => {
+            for child in crate::lang::syntax::named_children(node) {
+                target_names(child, source, out);
+            }
+        }
+        "import_from_statement" => {
+            let mut cursor = node.walk();
+            for child in node.children_by_field_name("name", &mut cursor) {
+                let local = if child.kind() == "aliased_import" {
+                    match child.child_by_field_name("alias") {
+                        Some(alias) => alias,
+                        None => continue,
+                    }
+                } else {
+                    child
+                };
+                out.push(source[local.byte_range()].to_string());
+            }
+            return;
+        }
+        "import_statement" => {
+            for child in crate::lang::syntax::named_children(node) {
+                let local = match child.kind() {
+                    "aliased_import" => match child.child_by_field_name("alias") {
+                        Some(alias) => alias,
+                        None => continue,
+                    },
+                    "wildcard_import" | "dotted_name" => continue,
+                    _ => child,
+                };
+                if local.kind() == "identifier" {
+                    out.push(source[local.byte_range()].to_string());
+                }
+            }
+            return;
+        }
+        _ => {}
+    }
+    for child in crate::lang::syntax::named_children(node) {
+        bound_names(child, source, out);
+    }
+}
+
+fn pattern_names(node: tree_sitter::Node, source: &str, out: &mut Vec<String>) {
+    match node.kind() {
+        "identifier" => out.push(source[node.byte_range()].to_string()),
+        "dotted_name" => {
+            let children = crate::lang::syntax::named_children(node);
+            if children.len() == 1 && children[0].kind() == "identifier" {
+                out.push(source[node.byte_range()].to_string());
+            }
+        }
+        "class_pattern" | "keyword_pattern" => {
+            for child in crate::lang::syntax::named_children(node)
+                .into_iter()
+                .skip(1)
+            {
+                pattern_names(child, source, out);
+            }
+        }
+        "as_pattern" => {
+            if let Some(alias) = node.child_by_field_name("alias") {
+                target_names(alias, source, out);
+            }
+            for child in crate::lang::syntax::named_children(node) {
+                pattern_names(child, source, out);
+            }
+        }
+        _ => {
+            for child in crate::lang::syntax::named_children(node) {
+                pattern_names(child, source, out);
+            }
+        }
+    }
+}
+
+fn target_names(node: tree_sitter::Node, source: &str, out: &mut Vec<String>) {
+    match node.kind() {
+        "identifier" | "as_pattern_target" => out.push(source[node.byte_range()].to_string()),
+        "pattern_list"
+        | "tuple_pattern"
+        | "list_pattern"
+        | "expression_list"
+        | "list"
+        | "tuple"
+        | "parenthesized_expression"
+        | "list_splat_pattern"
+        | "list_splat" => {
+            for child in crate::lang::syntax::named_children(node) {
+                target_names(child, source, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn has_wildcard_import(node: tree_sitter::Node) -> bool {
+    node.kind() == "wildcard_import"
+        || crate::lang::syntax::named_children(node)
+            .into_iter()
+            .any(has_wildcard_import)
+}
+
+fn remove_reexport(out: &mut HashMap<String, Shape>, name: &str) {
+    if matches!(out.get(name), Some(Shape::From { .. })) {
+        out.remove(name);
+    }
+}
+
 fn python_shapes(source: &str) -> HashMap<String, Shape> {
     let mut out = HashMap::new();
     let Some(tree) = crate::lang::python::parse(source) else {
@@ -861,6 +1137,52 @@ fn python_shapes(source: &str) -> HashMap<String, Shape> {
                 out.insert(text(name), Shape::other(kind));
             }
             continue;
+        }
+        if statement.kind() == "import_from_statement" {
+            if has_wildcard_import(statement) {
+                out.retain(|_, shape| !matches!(shape, Shape::From { .. }));
+                continue;
+            }
+            let Some(module) = statement.child_by_field_name("module_name") else {
+                continue;
+            };
+            let module = text(module);
+            if module.is_empty() {
+                continue;
+            }
+            let mut cursor = statement.walk();
+            for child in statement.children_by_field_name("name", &mut cursor) {
+                let (original, local) = if child.kind() == "aliased_import" {
+                    let (Some(name), Some(alias)) = (
+                        child.child_by_field_name("name"),
+                        child.child_by_field_name("alias"),
+                    ) else {
+                        continue;
+                    };
+                    (text(name), text(alias))
+                } else {
+                    let name = text(child);
+                    (name.clone(), name)
+                };
+                out.insert(
+                    local,
+                    Shape::From {
+                        module: module.clone(),
+                        name: original,
+                    },
+                );
+            }
+            continue;
+        }
+        if !crate::lang::python::is_main_guard(statement, source) {
+            let mut names = Vec::new();
+            bound_names(statement, source, &mut names);
+            if has_wildcard_import(statement) {
+                out.retain(|_, shape| !matches!(shape, Shape::From { .. }));
+            }
+            for name in names {
+                remove_reexport(&mut out, &name);
+            }
         }
         if statement.kind() != "expression_statement" {
             continue;
@@ -975,7 +1297,21 @@ mod tests {
             ["pkg/x/y.py", "pkg/x/y/__init__.py"]
         );
         assert_eq!(of("a.py", ".b")[0], "b.py");
-        assert!(of("a.py", "...b").is_empty() && of("a.py", "json").is_empty());
+        assert!(of("a.py", "...b").is_empty());
+        // An absolute module comes from the repository root or a folder above the file.
+        assert_eq!(
+            of("a.py", "pkg.words"),
+            ["pkg/words.py", "pkg/words/__init__.py"]
+        );
+        assert_eq!(
+            of("src/pkg/__init__.py", "pkg.words"),
+            [
+                "pkg/words.py",
+                "pkg/words/__init__.py",
+                "src/pkg/words.py",
+                "src/pkg/words/__init__.py",
+            ]
+        );
     }
 
     #[test]
@@ -1104,5 +1440,235 @@ mod tests {
         let account = crate_of("gaps-loop", "a.js", source, manifest);
         assert!(account.left_out.is_empty());
         assert!(account.unlisted[0].starts_with("a.js:1: "), "{account:?}");
+    }
+
+    #[test]
+    fn a_python_package_reexport_of_a_ported_function_is_not_left_out() {
+        let root = crate::app::temp_dir("gaps-py-reexport").unwrap();
+        std::fs::create_dir_all(root.join("pkg")).unwrap();
+        std::fs::write(root.join("pkg/__init__.py"), "from .words import f\n").unwrap();
+        std::fs::write(root.join("pkg/words.py"), "def f(n):\n    return n\n").unwrap();
+        let manifest: Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA, "root": root, "unit": "pkg", "crate_name": "demo",
+            "language": "python", "kind": "pyo3",
+            "exports": [{
+                "name": "f", "file": "pkg/words.py", "line": 1, "params": [],
+                "returns": "int", "is_async": false,
+            }],
+        }))
+        .unwrap();
+        let account = of_crate(&manifest);
+        let gate = gate_note(&manifest);
+        let package = package_notes(&manifest);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(account.left_out.is_empty(), "{account:?}");
+        assert_eq!(gate, None);
+        assert!(package.is_empty(), "{package:?}");
+    }
+
+    #[test]
+    fn an_absolute_python_reexport_finds_a_ported_function_under_a_source_folder() {
+        let root = crate::app::temp_dir("gaps-py-absolute-reexport").unwrap();
+        std::fs::create_dir_all(root.join("src/pkg")).unwrap();
+        std::fs::write(
+            root.join("src/pkg/__init__.py"),
+            "from pkg.words import f\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("src/pkg/words.py"), "def f(n):\n    return n\n").unwrap();
+        let named = [("src/pkg/words.py", "f")];
+        let files = [
+            "src/pkg/__init__.py".to_string(),
+            "src/pkg/words.py".to_string(),
+        ];
+        let account = super::account(&root, Lang::Python, &named, &files);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(account.left_out.is_empty(), "{account:?}");
+    }
+
+    #[test]
+    fn a_foreign_absolute_import_does_not_match_a_same_named_module_in_the_package() {
+        let root = crate::app::temp_dir("gaps-py-foreign-import").unwrap();
+        std::fs::create_dir_all(root.join("pkg")).unwrap();
+        std::fs::write(
+            root.join("pkg/__init__.py"),
+            "from json import loads\n__all__ = [\"loads\"]\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("pkg/json.py"), "def loads(s):\n    return s\n").unwrap();
+        let named = [("pkg/json.py", "loads")];
+        let files = ["pkg/__init__.py".to_string(), "pkg/json.py".to_string()];
+        let account = super::account(&root, Lang::Python, &named, &files);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(
+            account.left_out.iter().any(|l| l.name == "loads"),
+            "{account:?}"
+        );
+    }
+
+    #[test]
+    fn a_later_rebinding_of_a_reexport_is_not_accounted_for_by_the_import() {
+        let root = crate::app::temp_dir("gaps-py-rebind").unwrap();
+        std::fs::create_dir_all(root.join("pkg")).unwrap();
+        std::fs::write(
+            root.join("pkg/__init__.py"),
+            "from .words import f\nif True:\n    def f():\n        return 2\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("pkg/words.py"), "def f(n):\n    return n\n").unwrap();
+        let named = [("pkg/words.py", "f")];
+        let files = ["pkg/__init__.py".to_string(), "pkg/words.py".to_string()];
+        let account = super::account(&root, Lang::Python, &named, &files);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(
+            account.left_out.iter().any(|l| l.name == "f"),
+            "{account:?}"
+        );
+    }
+
+    #[test]
+    fn a_main_guard_rebinding_keeps_a_reexport_shape() {
+        let shapes =
+            python_shapes("from .words import f\nif __name__ == \"__main__\":\n    f = 1\n");
+        assert!(
+            matches!(
+                shapes.get("f"),
+                Some(Shape::From { module, name }) if module == ".words" && name == "f"
+            ),
+            "{shapes:?}"
+        );
+    }
+
+    #[test]
+    fn a_conditional_rebinding_does_not_remove_a_constant_shape() {
+        let shapes = python_shapes("RATE = 2\nif x:\n    RATE = 3\n");
+        assert!(
+            matches!(shapes.get("RATE"), Some(Shape::Constant)),
+            "{shapes:?}"
+        );
+    }
+
+    #[test]
+    fn later_binding_forms_invalidate_a_reexport_shape() {
+        let forms = [
+            ("if True:\n    from .other import f\n", None),
+            ("f += 1\n", None),
+            ("(f := 3)\n", None),
+            ("other = f = lambda: 2\n", None),
+            ("with ctx() as f:\n    pass\n", None),
+            ("from .other import *\n", None),
+            ("match x:\n    case f:\n        pass\n", Some("match")),
+        ];
+        for (tail, _) in forms {
+            let source = format!("from .words import f\n{tail}");
+            let shapes = python_shapes(&source);
+            assert!(
+                !matches!(shapes.get("f"), Some(Shape::From { .. })),
+                "shape kept for `{tail}`: {shapes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_package_initializer_wins_over_a_same_named_module() {
+        let root = crate::app::temp_dir("gaps-py-package-wins").unwrap();
+        std::fs::create_dir_all(root.join("pkg/words")).unwrap();
+        std::fs::write(
+            root.join("pkg/__init__.py"),
+            "from pkg.words import f\n__all__ = [\"f\"]\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("pkg/words.py"), "def f(n):\n    return n\n").unwrap();
+        std::fs::write(
+            root.join("pkg/words/__init__.py"),
+            "def other():\n    return 1\n",
+        )
+        .unwrap();
+        let named = [("pkg/words.py", "f")];
+        let files = [
+            "pkg/__init__.py".to_string(),
+            "pkg/words.py".to_string(),
+            "pkg/words/__init__.py".to_string(),
+        ];
+        let account = super::account(&root, Lang::Python, &named, &files);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(
+            account.left_out.iter().any(|l| l.name == "f"),
+            "{account:?}"
+        );
+    }
+
+    #[test]
+    fn a_builtin_absolute_import_does_not_match_a_local_module() {
+        let root = crate::app::temp_dir("gaps-py-builtin-shadow").unwrap();
+        std::fs::write(
+            root.join("api.py"),
+            "from time import time\n__all__ = [\"time\"]\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("time.py"), "def time():\n    return 1\n").unwrap();
+        let named = [("time.py", "time")];
+        let files = ["api.py".to_string(), "time.py".to_string()];
+        let account = super::account(&root, Lang::Python, &named, &files);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(
+            account.left_out.iter().any(|l| l.name == "time"),
+            "{account:?}"
+        );
+    }
+
+    #[test]
+    fn a_relative_import_of_a_module_named_like_a_builtin_still_resolves_locally() {
+        let root = crate::app::temp_dir("gaps-py-builtin-relative").unwrap();
+        std::fs::create_dir_all(root.join("pkg")).unwrap();
+        std::fs::write(
+            root.join("pkg/__init__.py"),
+            "from .time import time\n__all__ = [\"time\"]\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("pkg/time.py"), "def time():\n    return 1\n").unwrap();
+        let named = [("pkg/time.py", "time")];
+        let files = ["pkg/__init__.py".to_string(), "pkg/time.py".to_string()];
+        let account = super::account(&root, Lang::Python, &named, &files);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(account.left_out.is_empty(), "{account:?}");
+    }
+
+    #[test]
+    fn a_deleted_reexport_is_no_longer_accounted_for_by_the_import() {
+        let shapes = python_shapes("from .words import f\ndel f\n__all__ = [\"f\"]\n");
+        assert!(
+            !matches!(shapes.get("f"), Some(Shape::From { .. })),
+            "{shapes:?}"
+        );
+    }
+
+    #[test]
+    fn a_regular_package_in_a_later_root_wins_over_a_namespace_module() {
+        let root = crate::app::temp_dir("gaps-py-namespace-vs-package").unwrap();
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::create_dir_all(root.join("src/a")).unwrap();
+        std::fs::create_dir_all(root.join("src/b")).unwrap();
+        std::fs::write(root.join("a/sub.py"), "def f():\n    return 1\n").unwrap();
+        std::fs::write(root.join("src/a/__init__.py"), "").unwrap();
+        std::fs::write(root.join("src/a/sub.py"), "def other():\n    return 2\n").unwrap();
+        std::fs::write(
+            root.join("src/b/api.py"),
+            "from a.sub import f\n__all__ = [\"f\"]\n",
+        )
+        .unwrap();
+        let named = [("a/sub.py", "f")];
+        let files = [
+            "a/sub.py".to_string(),
+            "src/a/__init__.py".to_string(),
+            "src/a/sub.py".to_string(),
+            "src/b/api.py".to_string(),
+        ];
+        let account = super::account(&root, Lang::Python, &named, &files);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(
+            account.left_out.iter().any(|l| l.name == "f"),
+            "{account:?}"
+        );
     }
 }
