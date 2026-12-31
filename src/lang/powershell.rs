@@ -709,7 +709,7 @@ pub fn scan(source: &str) -> FileFacts {
             if matches!(
                 bare.as_str(),
                 "-match" | "-notmatch" | "-replace" | "-split"
-            ) && let Some(pattern) = node.next_named_sibling()
+            ) && let Some(pattern) = next_non_comment_named_sibling(node)
             {
                 let allow_array_first = matches!(bare.as_str(), "-replace" | "-split");
                 match static_regex_literal(pattern, source, allow_array_first) {
@@ -784,6 +784,25 @@ pub fn scan(source: &str) -> FileFacts {
     facts
 }
 
+fn next_non_comment_named_sibling(mut node: Node<'_>) -> Option<Node<'_>> {
+    while let Some(next) = node.next_named_sibling() {
+        if !is_ps_comment(next) {
+            return Some(next);
+        }
+        node = next;
+    }
+    None
+}
+
+fn single_non_comment_raw_child(node: Node<'_>) -> Option<Node<'_>> {
+    let mut cursor = node.walk();
+    let mut children = node
+        .children(&mut cursor)
+        .filter(|child| !is_ps_comment(*child));
+    let only = children.next()?;
+    children.next().is_none().then_some(only)
+}
+
 fn static_regex_literal<'a>(
     mut node: Node<'_>,
     source: &'a str,
@@ -800,17 +819,26 @@ fn static_regex_literal<'a>(
                 });
                 return (!dynamic).then(|| text(node, source));
             }
-            "array_literal_expression" if allow_array_first => {
-                allow_array_first = false;
-                node = node.named_child(0)?;
+            "array_literal_expression" => {
+                let mut cursor = node.walk();
+                let mut items = node
+                    .named_children(&mut cursor)
+                    .filter(|child| !is_ps_comment(*child));
+                let first = items.next()?;
+                if items.next().is_some() {
+                    if !allow_array_first {
+                        return None;
+                    }
+                    allow_array_first = false;
+                }
+                node = first;
             }
-            "parenthesized_expression" if node.named_child_count() == 1 => {
-                node = node.named_child(0)?;
+            "parenthesized_expression" => {
+                node = single_non_comment_child(node)?;
             }
-            _ if node.child_count() == 1 => {
-                node = node.child(0)?;
+            _ => {
+                node = single_non_comment_raw_child(node)?;
             }
-            _ => return None,
         }
     }
 }
@@ -2554,6 +2582,44 @@ A "quote" and # inside.
         assert_eq!(replace.parse_errors, 0);
         assert!(!replace.risks.contains_key(&Risk::DynamicRegex));
         assert!(replace.risks.contains_key(&Risk::RegexSyntax));
+    }
+
+    #[test]
+    fn regex_operator_skips_comments_around_static_and_dynamic_patterns() {
+        for src in [
+            "$s -match <# pattern #> 'foo'",
+            "$s -match <# a #> <# b #> ('foo' <# c #>)",
+            "$s -replace ('foo', 'bar')",
+            "$s -replace <# args #> (<# pat #> 'foo', 'bar')",
+            "$s -split <# pat #> '[,;]'",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(!facts.risks.contains_key(&Risk::DynamicRegex), "{src}");
+            assert!(!facts.risks.contains_key(&Risk::RegexSyntax), "{src}");
+        }
+
+        for src in [
+            "$s -match <# lookbehind #> '(?<=a)b'",
+            "$s -replace <# pat #> ('(?<=a)b' <# end #>), 'c'",
+            "$s -replace ('(?<=a)b', 'c')",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(!facts.risks.contains_key(&Risk::DynamicRegex), "{src}");
+            assert!(facts.risks.contains_key(&Risk::RegexSyntax), "{src}");
+        }
+
+        for src in [
+            "$s -match <# dynamic #> $pat",
+            "$s -match ('foo', 'bar')",
+            "$s -replace (('foo', 'bar'), 'baz')",
+            "$s -replace <# dynamic #> ($pat <# c #>), 'c'",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(facts.risks.contains_key(&Risk::DynamicRegex), "{src}");
+        }
     }
 
     #[test]
