@@ -23,16 +23,16 @@ struct RuntimeTypescript<'s> {
 
 impl<'a, 's> Visit<'a> for RuntimeTypescript<'s> {
     fn visit_declaration(&mut self, it: &Declaration<'a>) {
+        if it.declare() {
+            return;
+        }
         self.needed |= match it {
-            Declaration::TSEnumDeclaration(enumeration) => !enumeration.declare,
+            Declaration::TSEnumDeclaration(_) => true,
             Declaration::TSImportEqualsDeclaration(import) => !import.import_kind.is_type(),
-            Declaration::TSNamespaceDeclaration(namespace) => {
-                !namespace.declare
-                    && self
-                        .scoping
-                        .symbol_flags(namespace.id.symbol_id())
-                        .is_value_module()
-            }
+            Declaration::TSNamespaceDeclaration(namespace) => self
+                .scoping
+                .symbol_flags(namespace.id.symbol_id())
+                .is_value_module(),
             _ => false,
         };
         walk::walk_declaration(self, it);
@@ -253,6 +253,19 @@ mod tests {
             .unwrap()
             .is_none()
         );
+    }
+
+    #[test]
+    fn ambient_declarations_with_nested_enums_are_not_transformed() {
+        for source in [
+            "declare namespace Api { enum Kind { A } const x: number }\nexport const f = 1\n",
+            "declare global { enum Kind { A } namespace Z { const y: number } }\nexport {}\n",
+            "declare module 'thing' { export enum Kind { A } }\nexport {}\n",
+            "export declare namespace A { namespace B { const c: number } import d = B.c }\n",
+        ] {
+            let transformed = transform(Path::new("input.ts"), source).unwrap();
+            assert!(transformed.is_none(), "{source}: {transformed:?}");
+        }
     }
 
     // oxc's default keeps define semantics, as Node's native class fields do:
