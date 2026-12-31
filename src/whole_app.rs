@@ -100,7 +100,7 @@ const SERVER: &str = r#"WebApplication\.Create(?:Slim)?Builder|\bHttpListener\(|
 fn framework_pattern(lang: Lang) -> Option<&'static str> {
     Some(match lang {
         Lang::Ts => {
-            r"\bNestFactory\.create(?:Microservice)?(?:<[^(]*>)?\(|(?:=>?|\breturn|\bdefault)\s*(?:await\s+)?[Ff]astify(?:<[^(]*>)?\(|\bHapi\.server\(|(?:=>?|\breturn|\bdefault)\s*polka\(|\bnew Polka\(|(?:=>?|\breturn|\bdefault)\s*(?:await\s+)?feathers\(|\bsails\.lift\("
+            r"\bNestFactory\.create(?:Microservice)?(?:<[^(]*>)?\(|(?:=>?|\breturn|\bdefault)\s*(?:await\s+)?[Ff]astify(?:<[^(]*>)?\(|\bHapi\.server\(|(?:=>?|\breturn|\bdefault)\s*polka\(|\bnew Polka\(|(?:=>?|\breturn|\bdefault)\s*(?:await\s+)?feathers\(|\bsails\.lift\(|\bnew ApolloServer\("
         }
         Lang::Go => {
             r"\b(?:gin\.(?:Default|New)|echo\.New|fiber\.New|iris\.(?:Default|New)|grpc\.NewServer|chi\.New(?:Router|Mux)|mux\.NewRouter|rest\.MustNewServer|buffalo\.New|martini\.(?:Classic|New)|httprouter\.New|macaron\.(?:Classic|New)|kratos\.New)\("
@@ -2679,6 +2679,26 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
             let plan = whole_app(&dir, &report);
             std::fs::remove_dir_all(&dir).unwrap();
             assert_eq!(plan.shape, shape, "{start}: {:?}", plan.entry_points);
+        }
+    }
+
+    #[test]
+    fn an_apollo_server_is_a_server() {
+        for (code, shape) in [
+            (
+                "import { ApolloServer } from '@apollo/server';\nconst server = new ApolloServer({ typeDefs, resolvers });\nexport default server;\n",
+                "server",
+            ),
+            (
+                "export function Apollo(handler) {\n  return handler;\n}\n",
+                "library",
+            ),
+        ] {
+            let dir = repo(&[("src/app.ts", code)]);
+            let report = crate::analyze::analyze_lang(&dir, Lang::Ts).unwrap();
+            let plan = whole_app(&dir, &report);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(plan.shape, shape, "{code}: {:?}", plan.entry_points);
         }
     }
 
