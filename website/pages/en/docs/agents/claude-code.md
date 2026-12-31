@@ -37,6 +37,8 @@ The difference is what stays in your project. A script broke each finished port 
 
 Without the skill, Claude also compared the two programs on more than 30,000 random commands, and then left that script out of the project. The next change would have started from zero.
 
+So what does the next session do? We asked 24 fresh Claude sessions for a small cleanup of a finished port. With a four line note in the project, all 16 ran the recorded checks after their last edit. Without one, 3 of 8 did. The skill now leaves that note in `rust/DECISIONS.md`.
+
 Each row is one run from 30 December 2026, so read time and price as rough. Two earlier runs with the skill skipped our checks, because the skill waited for a person to answer. We changed the skill that day, and the table shows the runs after the change.
 
 ## What Claude does with it
