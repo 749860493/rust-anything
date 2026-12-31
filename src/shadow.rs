@@ -1152,7 +1152,7 @@ fn shadow_python(
          _report = _default_report\n\n\n\
          def on_mismatch(handler):\n    \"\"\"Replace the default reporter (stderr for the first 10 mismatches).\"\"\"\n    global _report\n    _report = handler\n\n\n\
          def _snapshot(kwargs):\n    \"\"\"The keyword arguments as they are before the call, detached from what the call may change.\n\n    The shadow must never fail the caller's call: a value that cannot be encoded (an iterator that\n    raises, a structure too deep) is named by its type instead.\n    \"\"\"\n    if not kwargs:\n        return None\n    return {{key: _encoded(value, True) for key, value in kwargs.items()}}\n\n\n\
-         def _encoded(value, values=False):\n    try:\n        return _driver_enc(value, values=values)\n    except (KeyboardInterrupt, SystemExit):\n        raise\n    except BaseException:  # noqa: BLE001\n        return {{\"$unencodable\": type(value).__name__}}\n\n\n\
+         def _encoded(value, values=False, enc=_driver_enc):\n    try:\n        return enc(value, values=values)\n    except (KeyboardInterrupt, SystemExit):\n        raise\n    except BaseException:  # noqa: BLE001\n        return {{\"$unencodable\": type(value).__name__}}\n\n\n\
          def _entry(name, args, snapshot, expected, actual):\n    \"\"\"One mismatch report; the keyword arguments of the call are in it when it had any.\"\"\"\n    entry = {{\"fn\": name, \"args\": args, \"expected\": expected, \"actual\": actual}}\n    if snapshot:\n        entry[\"kwargs\"] = snapshot\n    return entry\n\n\n\
          # Which calls are compared: a share of them (`--sample`), until a day (`--until`), never the\n\
          # exports with side effects (`--side-effects`), which the original runs alone.\n\
@@ -1178,7 +1178,7 @@ fn shadow_python(
          \x20   if kwargs:\n        entry[\"kwargs\"] = kwargs\n\
          \x20   try:\n        line = json.dumps(entry, ensure_ascii=False)\n        with _journal_lock, open(_JOURNAL, \"a\", encoding=\"utf-8\") as f:\n            f.write(line + \"\\n\")\n\
          \x20   except Exception:  # noqa: BLE001\n        pass\n\n\n\
-         def _check(name, args, snapshot, expected, run, raised=None):\n    stats[\"calls\"] += 1\n    try:\n        actual = {{\"ok\": _driver_enc(run())}}\n\
+         def _check(name, args, snapshot, expected, run, raised=None, enc=_driver_enc):\n    stats[\"calls\"] += 1\n    try:\n        actual = {{\"ok\": enc(run())}}\n\
          \x20   except (KeyboardInterrupt, SystemExit):\n        raise\n    except BaseException as e:  # noqa: BLE001\n        actual = {{\"error\": _shadow_error(e)}}\n\
          \x20   want = {{\"error\": _shadow_error(raised)}} if raised is not None else {{\"ok\": _encoded(expected)}}\n    if not _agrees(want, actual):\n\
          \x20       stats[\"mismatches\"] += 1\n        if _JOURNAL:\n            _journal(name, [_encoded(a, True) for a in args], snapshot, want, actual)\n        _report(_entry(name, args, snapshot, want, actual))\n\n\n\
@@ -1192,14 +1192,14 @@ fn shadow_python(
          @contextlib.contextmanager\ndef _printed(buffer, passes):\n    with _lock:\n        if _stdout[\"users\"] == 0:\n            _stdout[\"proxy\"] = _Stdout(sys.stdout)\n            sys.stdout = _stdout[\"proxy\"]\n        _stdout[\"users\"] += 1\n\
          \x20   sinks = getattr(_local, \"sinks\", None)\n    if sinks is None:\n        sinks = _local.sinks = []\n    sinks.append((buffer, passes))\n    try:\n        yield\n    finally:\n        sinks.pop()\n\
          \x20       with _lock:\n            _stdout[\"users\"] -= 1\n            if _stdout[\"users\"] == 0:\n                if sys.stdout is _stdout[\"proxy\"]:\n                    sys.stdout = _stdout[\"proxy\"]._real\n                _stdout[\"proxy\"] = None\n\n\n\
-         def _call_effectful(module, name, args, kwargs):\n    \"\"\"The original runs on the caller's arguments and prints as usual; Rust runs on copies taken before,\n    with its output held back; both are compared on result, arguments after the call and output.\"\"\"\n\
+         def _call_effectful(module, name, args, kwargs, enc=_driver_enc):\n    \"\"\"The original runs on the caller's arguments and prints as usual; Rust runs on copies taken before,\n    with its output held back; both are compared on result, arguments after the call and output.\"\"\"\n\
          \x20   legacy = getattr(_legacy[module], name)\n    try:\n        theirs = copy.deepcopy((args, kwargs))\n    except BaseException:  # noqa: BLE001\n        theirs = None\n\
          \x20   printed, raised, expected = _Capture(), None, None\n    try:\n        with _printed(printed, True):\n            expected = legacy(*args, **kwargs)\n\
          \x20   except (KeyboardInterrupt, SystemExit):\n        raise\n    except BaseException as e:  # noqa: BLE001\n        raised = e\n\
          \x20   if printed.empty:\n        stats[\"uncompared_empty_writes\"] = stats.get(\"uncompared_empty_writes\", 0) + 1\n        if stats[\"uncompared_empty_writes\"] <= 10:\n            try:\n                print(\"[rust-anything] empty write not compared in\", name, file=sys.stderr)\n            except Exception:  # noqa: BLE001\n                pass\n\
          \x20   if theirs is not None:\n        stats[\"calls\"] += 1\n        want = {{\"error\": _shadow_error(raised)}} if raised is not None else {{\"ok\": _encoded(expected)}}\n\
          \x20       want.update(_after_call(args, kwargs, printed))\n\
-         \x20       snapshot = _snapshot(theirs[1])\n        before = [_encoded(a, True) for a in theirs[0]] if _JOURNAL else None\n        held = io.StringIO()\n        try:\n            with _printed(held, False):\n                got = {{\"ok\": _driver_enc(getattr(_native, name)(*theirs[0], **theirs[1]))}}\n\
+         \x20       snapshot = _snapshot(theirs[1])\n        before = [_encoded(a, True) for a in theirs[0]] if _JOURNAL else None\n        held = io.StringIO()\n        try:\n            with _printed(held, False):\n                got = {{\"ok\": enc(getattr(_native, name)(*theirs[0], **theirs[1]))}}\n\
          \x20       except (KeyboardInterrupt, SystemExit):\n            raise\n        except BaseException as e:  # noqa: BLE001\n            got = {{\"error\": _shadow_error(e)}}\n\
          \x20       got.update(_after_call(theirs[0], theirs[1], held))\n\
          \x20       if not _agrees(want, got):\n            stats[\"mismatches\"] += 1\n            if before is not None:\n                _journal(name, before, snapshot, want, got)\n            _report(_entry(name, list(args), snapshot, want, got))\n\
@@ -1324,33 +1324,40 @@ fn py_helpers() -> String {
         .find("\ndef same_effects(")
         .expect("harness_py::DRIVER_PY must define same_effects after same");
     let driver_same = driver[start..start + end].trim_end();
-    // A project export can replace a global like enc even inside error_text or a
-    // recursive call. Close over the driver's own functions and imports instead.
-    let mut helpers = String::from("\nimport json\n\n\ndef _driver_encoders():\n");
-    for line in driver_enc.trim_start().lines().chain(driver_error.lines()) {
+    // An export named enc or error_args can replace a global even inside another
+    // helper. Keep the driver's encoders and comparisons in the same closure.
+    let mut helpers = String::from("\nimport json\n\n\ndef _driver_helpers():\n");
+    for line in driver_enc
+        .trim_start()
+        .lines()
+        .chain(driver_error.lines())
+        .chain(driver_same.lines())
+    {
         if !line.is_empty() {
             helpers.push_str("    ");
             helpers.push_str(line);
         }
         helpers.push('\n');
     }
-    format!("{helpers}    return enc, error_text\n{PY_HELPERS}\n\n{driver_same}\n")
+    format!("{helpers}{PY_HELPERS}\n")
 }
 
 /// Shadow uses the driver's encoders and comparison rules.
 const PY_HELPERS: &str = r#"
 
+    def canon(v, sort):
+        return json.dumps(v, sort_keys=sort, ensure_ascii=False)
 
-_driver_enc, _driver_error_text = _driver_encoders()
-
-
-def canon(v, sort):
-    return json.dumps(v, sort_keys=sort, ensure_ascii=False)
+    return enc, error_text, canon, same
 
 
-def _shadow_error(e):
+# Bind these in function defaults before a project can export even the private names via __all__.
+_driver_enc, _driver_error_text, _driver_canon, _driver_same = _driver_helpers()
+
+
+def _shadow_error(e, error_text=_driver_error_text):
     try:
-        return _driver_error_text(e)
+        return error_text(e)
     except (KeyboardInterrupt, SystemExit):
         raise
     except BaseException:
@@ -1380,7 +1387,7 @@ def _near(x, y):
     return abs(x - y) <= _TOLERANCE * max(abs(x), abs(y), 1.0)
 
 
-def _close(e, a):
+def _close(e, a, canon=_driver_canon):
     if _TOLERANCE is None:
         return canon(e, _SORT) == canon(a, _SORT)
     x, y = _as_float(e), _as_float(a)
@@ -1411,7 +1418,7 @@ def _after_call(args, kwargs, output):
     return state
 
 
-def _agrees(want, got):
+def _agrees(want, got, same=_driver_same):
     """The original's result and the port's agree as `diff` would have them agree."""
     if "error" in want or "error" in got:
         errors = ({"error": want["error"]} if "error" in want else {}, {"error": got["error"]} if "error" in got else {})
@@ -1802,7 +1809,7 @@ print(json.dumps([xs, seen, s.stats]))
             (
                 "shadow",
                 super::py_helpers(),
-                &["_driver_encoders", "_shadow_error", "same"][..],
+                &["_driver_helpers", "_shadow_error"][..],
             ),
             (
                 "from-tests hook",
@@ -2691,6 +2698,66 @@ print(json.dumps(seen))
 "#,
         );
         assert_eq!(result, serde_json::json!([[2]]));
+    }
+
+    #[test]
+    fn python_shadow_keeps_comparisons_private_when_project_exports_share_their_names() {
+        if python().is_none() {
+            return;
+        }
+        for name in [
+            "error_args",
+            "error_type",
+            "same",
+            "canon",
+            "_driver_canon",
+            "_driver_same",
+            "_driver_enc",
+            "_driver_error_text",
+        ] {
+            let source = format!(
+                r#"
+__all__ = ["{name}", "check"]
+
+def {name}(text: str) -> str:
+    return text.split(":", 1)[0]
+
+def check(n: int) -> int:
+    if n:
+        raise ValueError(n)
+    return n
+"#
+            );
+            let result = python_shadow(
+                &format!("compare-{name}-py"),
+                &source,
+                &source.replace(
+                    "raise ValueError(n)",
+                    "raise ValueError('2' if n == 2 else n)",
+                ),
+                &format!(
+                    r#"
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import orig_shadow as s
+
+seen = []
+s.on_mismatch(lambda m: seen.append(m["args"]))
+assert s.check(0) == 0
+for n in (2, 1):
+    try:
+        s.check(n)
+    except ValueError as error:
+        assert error.args == (n,)
+    else:
+        raise AssertionError("lost the original exception")
+assert s.{name}("key:value") == "key"
+print(json.dumps([seen, s.stats["calls"]]))
+"#
+                ),
+            );
+            assert_eq!(result, serde_json::json!([[[2]], 4]), "{name}");
+        }
     }
 
     #[test]
