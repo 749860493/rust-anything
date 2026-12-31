@@ -543,7 +543,9 @@ and keeps `owners.json` and `owners.lock`, so a build running at the time keeps 
 `record` runs TS sources as they are: a Node resolve hook follows bundler-style imports
 (`./errors` to `./errors.ts`), `--resolve-from` supplies npm packages when the repo has none
 installed, and TS that needs transforming (enums, parameter properties) is retried with
-`--experimental-transform-types`.
+`--experimental-transform-types` where Node still accepts it. On newer Node versions without
+that flag, `record` and `bench` transform the imported TS files themselves and retry. Only files with
+TypeScript that Node cannot strip are replaced, so plain TypeScript files keep their line coverage.
 
 ## What `analyze` looks at
 

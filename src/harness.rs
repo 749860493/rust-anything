@@ -1899,12 +1899,7 @@ fn record_node(
         ),
     )?;
     let out = opts.crate_dir.join(CASES);
-    // TS sources often import the way bundlers resolve (`./errors`, `./types`): a resolve hook
-    // lets Node follow them, so the original runs as it is.
-    let load = reach.map_or("", |_| crate::reach::LOAD_JS);
-    std::fs::write(work.join("resolve.mjs"), format!("{RESOLVE_JS}{load}"))?;
-    std::fs::write(work.join("register.mjs"), REGISTER_JS)?;
-    let register = work.canonical()?.join("register.mjs");
+    let register = write_node_hooks(&work, reach)?;
     let mut node_args: Vec<String> = strip_types_args().iter().map(|a| a.to_string()).collect();
     node_args.push(format!("--import={}", file_url(&register)));
     node_args.extend(opts.node_args.iter().cloned());
@@ -1916,7 +1911,7 @@ fn record_node(
                 .with_context(|| format!("resolving {}", dir.display()))
         })
         .transpose()?;
-    let record = |transform: bool| {
+    let record = |transform: bool, transformed: Option<&Path>| {
         record_cases(cases, &work, &out, "node", sandbox, |inputs, part| {
             let mut cmd = Command::new("node");
             if transform {
@@ -1934,22 +1929,162 @@ fn record_node(
             if let Some(dir) = &resolve_from {
                 cmd.env("RUST_ANYTHING_RESOLVE_FROM", dir);
             }
-            match reach {
-                Some(copies) => cmd.env(crate::reach::ENV, copies),
-                None => cmd.env_remove(crate::reach::ENV),
-            };
+            set_loaded_text(&mut cmd, reach, transformed);
             crate::pin::apply(&mut cmd, opts.crate_dir)?;
             crate::enable::original_only(&mut cmd, &Manifest::load(opts.crate_dir)?);
             Ok(cmd)
         })
     };
-    if let Err(error) = record(false) {
-        if !format!("{error:#}").contains("ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX") {
-            return Err(error);
-        }
-        record(true)?;
-    }
+    let run = |transformed: Option<&Path>| match record(false, transformed) {
+        Err(error) if transform_flag().is_some() && only_strips_types(&error) => record(true, None),
+        result => result,
+    };
+    let entries = module_entries(manifest, cases);
+    with_ts_transforms(&work, manifest, entries, reach, run)?;
     Ok(out)
+}
+
+/// Writes the hooks every run of a TS/JS original registers, and returns the file to `--import`.
+/// TS sources often import the way bundlers resolve (`./errors`, `./types`): a resolve hook lets
+/// Node follow them, so the original runs as it is.
+fn write_node_hooks(work: &Path, reach: Option<&Path>) -> Result<PathBuf> {
+    let load = if reach.is_some() || transform_flag().is_none() {
+        crate::reach::LOAD_JS
+    } else {
+        ""
+    };
+    std::fs::write(work.join("resolve.mjs"), format!("{RESOLVE_JS}{load}"))?;
+    std::fs::write(work.join("register.mjs"), REGISTER_JS)?;
+    Ok(work.canonical()?.join("register.mjs"))
+}
+
+/// Tells the load hook which files' text to replace: `reach`'s copies and the transformed ones.
+fn set_loaded_text(cmd: &mut Command, reach: Option<&Path>, transformed: Option<&Path>) {
+    for (name, map) in [(crate::reach::ENV, reach), (TS_TRANSFORMS_ENV, transformed)] {
+        match map {
+            Some(map) => cmd.env(name, map),
+            None => cmd.env_remove(name),
+        };
+    }
+}
+
+fn only_strips_types(error: &anyhow::Error) -> bool {
+    format!("{error:#}").contains("ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX")
+}
+
+/// Runs the original with `run`, and again with its TypeScript transformed here when this Node can
+/// only strip types and has no flag to do more. `run` gets the map of transformed files, if any.
+fn with_ts_transforms<T>(
+    work: &Path,
+    manifest: &Manifest,
+    entries: Vec<PathBuf>,
+    reach: Option<&Path>,
+    run: impl Fn(Option<&Path>) -> Result<T>,
+) -> Result<T> {
+    clear_ts_transforms(work)?;
+    match run(None) {
+        Err(error) if transform_flag().is_none() && only_strips_types(&error) => {}
+        result => return result,
+    }
+    let (map, failed) = prepare_ts_transforms(work, manifest, entries, reach)?;
+    run(Some(&map)).map_err(|error| {
+        if failed.is_empty() || !only_strips_types(&error) {
+            return error;
+        }
+        error.context(failed.join("\n"))
+    })
+}
+
+const TS_TRANSFORMS_ENV: &str = "RUST_ANYTHING_TS_TRANSFORMS";
+
+fn clear_ts_transforms(work: &Path) -> Result<()> {
+    let map = work.join("ts-transformed.json");
+    if map.exists() {
+        std::fs::remove_file(&map).with_context(|| format!("removing {}", map.display()))?;
+    }
+    let dir = work.join("ts-transformed");
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).with_context(|| format!("removing {}", dir.display()))?;
+    }
+    Ok(())
+}
+
+fn module_entries(manifest: &Manifest, cases: &[Value]) -> Vec<PathBuf> {
+    let mut files: std::collections::BTreeSet<PathBuf> = manifest
+        .exports
+        .iter()
+        .map(|f| &f.file)
+        .chain(manifest.classes.iter().map(|c| &c.file))
+        .map(|f| manifest.root.join(f))
+        .collect();
+    files.extend(
+        cases
+            .iter()
+            .filter_map(|case| case["module"].as_str())
+            .map(PathBuf::from),
+    );
+    files.into_iter().collect()
+}
+
+fn is_ts_file(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|ext| ext.to_str()),
+        Some("ts" | "mts" | "cts")
+    )
+}
+
+/// Writes the JavaScript of the TypeScript files that need it, and returns the map of them with
+/// why any other file could not be transformed. That is no error yet: Node may never load the file
+/// (an `import()` in a branch that does not run), and reports what is wrong with it if it does.
+fn prepare_ts_transforms(
+    work: &Path,
+    manifest: &Manifest,
+    entries: Vec<PathBuf>,
+    reach: Option<&Path>,
+) -> Result<(PathBuf, Vec<String>)> {
+    let dir = work.join("ts-transformed");
+    std::fs::create_dir_all(&dir)?;
+    let mut map = serde_json::Map::new();
+    let mut failed = Vec::new();
+    let mut add = |key: String, source: &str| -> Result<()> {
+        match crate::ts::transform::transform(Path::new(&key), source) {
+            Ok(Some(js)) => {
+                let out = dir.join(format!("{}.js", map.len()));
+                std::fs::write(&out, js).with_context(|| format!("writing {}", out.display()))?;
+                map.insert(key, Value::String(out.to_string_lossy().into_owned()));
+            }
+            Ok(None) => {}
+            Err(error) => failed.push(format!(
+                "could not make {key} runnable on this Node: {error:#}"
+            )),
+        }
+        Ok(())
+    };
+    for file in imported_closure(manifest, entries) {
+        if !is_ts_file(&file) {
+            continue;
+        }
+        let bytes = std::fs::read(&file).with_context(|| format!("reading {}", file.display()))?;
+        add(
+            file.to_string_lossy().into_owned(),
+            &String::from_utf8_lossy(&bytes),
+        )?;
+    }
+    if let Some(reach) = reach {
+        let text = std::fs::read_to_string(reach)
+            .with_context(|| format!("reading {}", reach.display()))?;
+        let copies: BTreeMap<String, String> =
+            serde_json::from_str(&text).with_context(|| format!("parsing {}", reach.display()))?;
+        for (key, source) in copies {
+            if is_ts_file(Path::new(&key)) {
+                add(key, &source)?;
+            }
+        }
+    }
+    let path = work.join("ts-transformed.json");
+    std::fs::write(&path, serde_json::to_string(&map)?)
+        .with_context(|| format!("writing {}", path.display()))?;
+    Ok((path, failed))
 }
 
 /// The flags Node needs to load `.ts` sources: none from 22.18 and 23.6, which strip types by
@@ -3036,8 +3171,7 @@ fn run_bench_js(
         .collect();
     let work = opts.crate_dir.join(WORK_DIR);
     std::fs::create_dir_all(&work)?;
-    std::fs::write(work.join("resolve.mjs"), RESOLVE_JS)?;
-    std::fs::write(work.join("register.mjs"), REGISTER_JS)?;
+    let register = write_node_hooks(&work, None)?;
     let class_modules: BTreeMap<String, String> = manifest
         .classes
         .iter()
@@ -3077,38 +3211,43 @@ fn run_bench_js(
     let out = work.join(format!("{stem}.json"));
     // A run that ends early must not leave the previous timings to be read as its own.
     clear_bench_timings(&out)?;
-    let register = work.canonical()?.join("register.mjs");
     let key = result_key();
-    let input = driver_input(
-        json!({
-            "result_key": key,
-            "config": {
-                "functions": modules,
-                "classes": class_modules,
-                "asyncFunctions": async_functions,
-                "sweep": sweep,
-            },
-            "native": native.map(utf8).transpose()?,
-            "out_path": utf8(&out)?,
-            "min_ms": opts.min_ms,
-        }),
-        &std::fs::read_to_string(&cases).with_context(|| format!("reading {}", cases.display()))?,
-    );
-    let mut cmd = Command::new("node");
-    crate::enable::original_only(&mut cmd, manifest);
-    cmd.args(strip_types_args())
-        .args(transform_flag())
-        .arg("--no-warnings")
-        .arg(format!("--import={}", file_url(&register)))
-        .args(opts.node_args)
-        .arg(&script)
-        .env("RUST_ANYTHING_PATHS", alias_env(manifest))
-        .env("RUST_ANYTHING_WORKSPACE", workspace_env(manifest))
-        .env("RUST_ANYTHING_BENCH_COUNTS", if counts { "1" } else { "0" });
-    if let Some(dir) = opts.resolve_from {
-        cmd.env("RUST_ANYTHING_RESOLVE_FROM", dir);
-    }
-    run_bench_driver(&mut cmd, "node", input, &key, &out)
+    let settings = json!({
+        "result_key": key,
+        "config": {
+            "functions": modules,
+            "classes": class_modules,
+            "asyncFunctions": async_functions,
+            "sweep": sweep,
+        },
+        "native": native.map(utf8).transpose()?,
+        "out_path": utf8(&out)?,
+        "min_ms": opts.min_ms,
+    });
+    let entries = module_entries(manifest, &[]);
+    with_ts_transforms(&work, manifest, entries, None, |transformed| {
+        let input = driver_input(
+            settings.clone(),
+            &std::fs::read_to_string(&cases)
+                .with_context(|| format!("reading {}", cases.display()))?,
+        );
+        let mut cmd = Command::new("node");
+        crate::enable::original_only(&mut cmd, manifest);
+        cmd.args(strip_types_args())
+            .args(transform_flag())
+            .arg("--no-warnings")
+            .arg(format!("--import={}", file_url(&register)))
+            .args(opts.node_args)
+            .arg(&script)
+            .env("RUST_ANYTHING_PATHS", alias_env(manifest))
+            .env("RUST_ANYTHING_WORKSPACE", workspace_env(manifest))
+            .env("RUST_ANYTHING_BENCH_COUNTS", if counts { "1" } else { "0" });
+        if let Some(dir) = opts.resolve_from {
+            cmd.env("RUST_ANYTHING_RESOLVE_FROM", dir);
+        }
+        set_loaded_text(&mut cmd, None, transformed);
+        run_bench_driver(&mut cmd, "node", input, &key, &out)
+    })
 }
 
 pub(crate) fn run_bench_driver(

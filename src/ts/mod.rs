@@ -8,6 +8,7 @@ pub mod jsdoc;
 pub mod require_path;
 pub mod scan;
 pub mod shape;
+pub mod transform;
 pub mod tsconfig;
 
 #[cfg(test)]

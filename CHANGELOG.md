@@ -15,6 +15,10 @@
 - PHP: `disk_free_space()`, `disk_total_space()`, `getrusage()`, `localeconv()`, `nl_langinfo()`, `PHP_OS`, `PHP_OS_FAMILY` and `PHP_BINARY` count as reading the environment, like `php_uname()`, so `bridge` keeps a function that uses one in PHP. The recording held this machine's value, such as the path of its PHP binary.
 - `record` no longer fails as a whole when the original ends the process with the same message on two inputs in a row, such as Python's `sys.exit("bad input")` or Ruby's `abort("bad input")`. It names each of those inputs, as it already did for an exit without a message, and `--allow-dropped` keeps the rest.
 - `app record` now reads `echo -e 'a\nb' | mytool` from documented examples as bash does, with its escapes and options. Record again to update the saved input.
+- TypeScript: `record`, `bench` and `go` run enums, namespaces, parameter properties, import
+  aliases and `<T>x` assertions on Node 26. Node 26 removed `--experimental-transform-types`, so
+  after Node reports strip-only syntax the imported TS files are transformed with oxc and the
+  original runs again. Node versions that still accept the flag keep the old path.
 
 - `app record` now reads `printf '%s\n' one two | mytool` from documented examples. It also records CRLF, escaped backslashes and `%%` correctly in `printf` formats. Record again to update the saved input.
 

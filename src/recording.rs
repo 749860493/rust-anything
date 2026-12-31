@@ -1636,6 +1636,21 @@ fn percent(reached: u64, lines: u64) -> String {
     format!("{}%", u128::from(reached) * 100 / u128::from(lines.max(1)))
 }
 
+/// Original files whose source `record` replaced with its own transformed JavaScript. V8's
+/// offsets then describe the replacement, not the file they are reported for.
+fn rust_transformed_files(dir: &Path) -> Vec<std::path::PathBuf> {
+    let Some(work) = dir.parent() else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(work.join("ts-transformed.json")) else {
+        return Vec::new();
+    };
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&text) else {
+        return Vec::new();
+    };
+    map.keys().map(std::path::PathBuf::from).collect()
+}
+
 /// Line coverage of the unit's files from the V8 coverage Node writes to `dir`
 /// (`NODE_V8_COVERAGE`). A line counts when it has code; it was reached when any of its code ran
 /// in any of the record runs. Files Node transformed (not only stripped of types) are left out,
@@ -1658,6 +1673,7 @@ pub fn node_coverage(dir: &Path, m: &Manifest) -> Result<Option<Value>> {
     if reports.is_empty() {
         return Ok(None);
     }
+    let rust_transformed = rust_transformed_files(dir);
     let mut files: Vec<std::path::PathBuf> =
         crate::gate::with_local_imports(&m.root, &aliases, unit)
             .into_iter()
@@ -1669,6 +1685,9 @@ pub fn node_coverage(dir: &Path, m: &Manifest) -> Result<Option<Value>> {
     let mut out = Vec::new();
     let (mut total, mut total_reached) = (0u64, 0u64);
     for path in files {
+        if rust_transformed.contains(&path) {
+            continue;
+        }
         let file = path
             .strip_prefix(&root)
             .unwrap_or(&path)
