@@ -113,6 +113,10 @@ key, `index.cjs` copies bytes into the old array when its kind and length stay t
 When a port switches between `Uint8Array` and `Buffer`, the wrapper replaces that value
 and leaves the old array untouched.
 
+`record` and `diff` read the indexed elements of a typed array, including a `Buffer`.
+For a subarray, only the elements in that view count. A custom `Symbol.iterator` does
+not change the recorded values or the bytes `index.cjs` sends in a structured argument.
+
 ## Python
 
 Types are read from the hints. `typing.` and quotes around a forward reference are dropped.
