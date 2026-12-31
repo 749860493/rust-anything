@@ -988,11 +988,10 @@ pub fn scan(source: &str) -> FileFacts {
             // say "map", the name's declaration does. `range s.items` names the field. Only a map
             // literal, a `maps.` call or a name declared as a map counts: `range bitmap` over a
             // slice has "map" in its name and ranges in index order.
-            if node.child_by_field_name("right").is_some_and(|r| {
-                let rt = text(r, source);
-                let last = rt.rsplit('.').next().unwrap_or(rt).trim();
-                is_map_expr(r, source, &named_maps) || maps.contains(last)
-            }) {
+            if node
+                .child_by_field_name("right")
+                .is_some_and(|r| is_map_range_target(r, source, &named_maps, &maps))
+            {
                 add(&mut facts, Risk::UnorderedIteration, node);
             }
         }
@@ -1007,22 +1006,46 @@ fn is_map_type(node: Node<'_>, source: &str, named_maps: &HashSet<&str>) -> bool
         || (node.kind() == "type_identifier" && named_maps.contains(text(node, source)))
 }
 
-fn is_map_expr(mut node: Node<'_>, source: &str, named_maps: &HashSet<&str>) -> bool {
+fn unwrap_parens(mut node: Node<'_>) -> Option<Node<'_>> {
     while node.kind() == "parenthesized_expression" {
-        let Some(inner) = named_children(node)
+        node = named_children(node)
             .into_iter()
-            .find(|c| !syntax::is_comment(*c))
-        else {
-            return false;
-        };
-        node = inner;
+            .find(|c| !syntax::is_comment(*c))?;
     }
+    Some(node)
+}
+
+fn is_map_range_target(
+    node: Node<'_>,
+    source: &str,
+    named_maps: &HashSet<&str>,
+    maps: &HashSet<String>,
+) -> bool {
+    let Some(node) = unwrap_parens(node) else {
+        return false;
+    };
+    if is_map_expr(node, source, named_maps) {
+        return true;
+    }
+    match node.kind() {
+        "identifier" => maps.contains(text(node, source)),
+        "selector_expression" => node
+            .child_by_field_name("field")
+            .is_some_and(|f| f.kind() == "field_identifier" && maps.contains(text(f, source))),
+        _ => false,
+    }
+}
+
+fn is_map_expr(node: Node<'_>, source: &str, named_maps: &HashSet<&str>) -> bool {
+    let Some(node) = unwrap_parens(node) else {
+        return false;
+    };
     match node.kind() {
         "composite_literal" => node
             .child_by_field_name("type")
             .is_some_and(|t| is_map_type(t, source, named_maps)),
         "call_expression" => {
-            let Some(func) = node.child_by_field_name("function") else {
+            let Some(func) = node.child_by_field_name("function").and_then(unwrap_parens) else {
                 return false;
             };
             if func.kind() == "identifier" && text(func, source) == "make" {
@@ -1036,6 +1059,7 @@ fn is_map_expr(mut node: Node<'_>, source: &str, named_maps: &HashSet<&str>) -> 
             func.kind() == "selector_expression"
                 && func
                     .child_by_field_name("operand")
+                    .and_then(unwrap_parens)
                     .is_some_and(|op| op.kind() == "identifier" && text(op, source) == "maps")
         }
         _ => false,
@@ -7993,6 +8017,33 @@ require golang.org/x/sync v0.8.0
             let facts = scan(src);
             assert_eq!(facts.parse_errors, 0, "{src}");
             assert!(facts.risks.contains_key(&Risk::UnorderedIteration), "{src}");
+        }
+    }
+
+    #[test]
+    fn range_map_targets_unwrap_parens_and_skip_selector_comments() {
+        for src in [
+            "package demo\nfunc f(counts map[string]int) { for k := range (counts) { _ = k } }\n",
+            "package demo\nfunc f(counts map[string]int) { for k := range (/* map */ counts) { _ = k } }\n",
+            "package demo\ntype S struct { items map[string]int }\nfunc f(s S) { for k := range (s.items) { _ = k } }\n",
+            "package demo\ntype S struct { items map[string]int }\nfunc f(s S) { for k := range s./* field */items { _ = k } }\n",
+            "package demo\nfunc f(m map[string]int) { for k := range (maps.Clone)(m) { _ = k } }\n",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(facts.risks.contains_key(&Risk::UnorderedIteration), "{src}");
+        }
+
+        for src in [
+            "package demo\nfunc f(xs []int) { for _, x := range (xs) { _ = x } }\n",
+            "package demo\ntype S struct { items map[string]int; other []int }\nfunc f(s S) { for _, x := range s./* slice */other { _ = x } }\n",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(
+                !facts.risks.contains_key(&Risk::UnorderedIteration),
+                "{src}"
+            );
         }
     }
 }
