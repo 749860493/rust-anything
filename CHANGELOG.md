@@ -14,6 +14,7 @@
 
 - `gate --sandbox` replays recorded behavior with the same network and file write limits as `record --sandbox` on supported host drivers, also as `sandbox` in the MCP tool `gate` (#2930). Builds and batch checks stay outside the sandbox. The first line of the verdict says so.
 - `gate --sandbox` also tries its held-out inputs in the sandbox, on the original and the port, and a pass counts as the unit's gate. `record --sandbox` now saves that it was used and `gate --sandbox` needs that, so an older sandboxed recording has to be made again. `map`, `confidence`, `gate --history`, the audit log and JUnit say that a gate ran in the sandbox, and `enable` and `report` replay the port as the last gate did. When a plain `diff` or `gate` fails on such a recording, it says to add `--sandbox` (reported in #2930 by @DragonJAR).
+- TypeScript and JavaScript: `shadow` can now load the original and the port from different Windows drives. Paths with apostrophes, `#` or a literal `%20` also work in Node. Regenerate the shadow to pick up the fix.
 - `app record` now recognizes the checkout in local file URLs such as those in Node stack traces. After a move, `app replay` also distinguishes parallel workspaces such as `app@2` from the checkout `app`.
 
 - A second `gate` of a unit that is the whole repository, such as a Go package next to `go.mod`, no longer says that the original changed. The line the first run wrote to `rust/audit.jsonl` counted as one of the unit's files, and so did the port map and the port rules.
