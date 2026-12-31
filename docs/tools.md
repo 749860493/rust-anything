@@ -467,7 +467,7 @@ Runs the original's code or commands.
 | `held_out_seed` | integer |  | Draw the held-out inputs from this seed to replay a failing run (the failure prints it); the clock otherwise, on every run. |
 | `accept_known_failures` | integer |  | Number of entries added to known-failures.txt since the last passing gate. Without it, those fail the gate: a case that starts failing is a regression. Only the user decides this: refused unless they started the server with `--allow-loosening`. |
 | `accept_missing_baseline` | string |  | The tests baseline (.rust-anything/tests.json) is gone although the last gate here passed, for this reason, which goes into the verdict and the audit log. Only the user decides this: refused unless they started the server with `--allow-loosening`. |
-| `build` | string |  | A port translated by hand (no rust-anything.json, recorded cases in rust/app-cases): the command line that runs its build, replayed against the cases as `app replay --build` does. Defaults to the build of the last full `app replay --build` that passed. |
+| `build` | string |  | A port translated by hand (no rust-anything.json, recorded cases in rust/app-cases): the command line that runs its build, replayed against the cases as `app replay --build` does. By default gate builds the crate's own program from the code as it is. |
 | `history` | boolean |  | Return the passing, known-failing and failing counts of the last gate runs (.rust-anything/progress.jsonl) instead of running the gate. |
 
 ## Check that diff and gate catch planted bugs

@@ -854,7 +854,7 @@ enum Cmd {
         accept_trust_changes: Vec<String>,
         /// A port translated by hand (no rust-anything.json, recorded cases in rust/app-cases):
         /// the command line that runs its build, replayed against the cases as `app replay
-        /// --build` does. Defaults to the build of the last full `app replay --build` that passed.
+        /// --build` does. By default gate builds the crate's own program from the code as it is.
         #[arg(long, value_name = "COMMAND", conflicts_with = "history")]
         build: Option<String>,
         /// Print the passing, known-failing and failing counts of the last gate runs
@@ -4469,12 +4469,13 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                 port,
                 case: case.as_deref(),
             };
+            let tested = app::tested(&opts);
             let outcome = if redact {
                 app::replay_redacted(&opts)?
             } else {
                 app::replay(&opts)?
             };
-            let saved = app::save_passing_build(&opts, &outcome);
+            let saved = app::save_passing_build(&opts, &outcome, tested, false);
             if json {
                 say!("{}", serde_json::to_string_pretty(&outcome)?);
             } else {

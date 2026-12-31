@@ -916,7 +916,7 @@ const FAILURES: &[FailureKind] = &[
                 || t.contains("would not test the current port")
         },
         next: Some("rust-anything build {path}"),
-        next_for_repo: None,
+        next_for_repo: Some("build the port again, then make the same call"),
     },
     FailureKind {
         code: "not_built",
@@ -1742,7 +1742,7 @@ fn tool_schemas() -> Value {
                 "held_out_seed": { "type": "integer", "minimum": 0, "description": "Draw the held-out inputs from this seed to replay a failing run (the failure prints it); the clock otherwise, on every run." },
                 "accept_known_failures": { "type": "integer", "minimum": 0, "description": "Number of entries added to known-failures.txt since the last passing gate. Without it, those fail the gate: a case that starts failing is a regression." },
                 "accept_missing_baseline": { "type": "string", "description": "The tests baseline (.rust-anything/tests.json) is gone although the last gate here passed, for this reason, which goes into the verdict and the audit log." },
-                "build": { "type": "string", "description": "A port translated by hand (no rust-anything.json, recorded cases in rust/app-cases): the command line that runs its build, replayed against the cases as `app replay --build` does. Defaults to the build of the last full `app replay --build` that passed." },
+                "build": { "type": "string", "description": "A port translated by hand (no rust-anything.json, recorded cases in rust/app-cases): the command line that runs its build, replayed against the cases as `app replay --build` does. By default gate builds the crate's own program from the code as it is." },
                 "history": { "type": "boolean", "description": "Return the passing, known-failing and failing counts of the last gate runs (.rust-anything/progress.jsonl) instead of running the gate." },
             }, "required": ["crate"] },
         },
@@ -3036,12 +3036,13 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 port: opt_u16(args, "port")?,
                 case: case.as_deref(),
             };
+            let tested = app::tested(&opts);
             let outcome = if redact {
                 app::replay_redacted(&opts)?
             } else {
                 app::replay(&opts)?
             };
-            app::save_passing_build(&opts, &outcome);
+            app::save_passing_build(&opts, &outcome, tested, false);
             serde_json::to_value(outcome)?
         }
         "app_front_door" => {

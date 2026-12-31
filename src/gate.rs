@@ -3029,7 +3029,7 @@ pub struct GateOptions {
     /// passed, for this reason.
     pub accept_missing_baseline: Option<String>,
     /// `--build COMMAND`: for a port translated by hand, the build `app replay` runs against the
-    /// recorded cases; the last full `app replay --build` that passed when `None`.
+    /// recorded cases; the crate's own program, built from the code as it is, when `None`.
     pub build: Option<String>,
     /// `--sandbox`: run the behavior replay and the held-out inputs with the network and write
     /// limits of `record --sandbox`.
@@ -3960,12 +3960,28 @@ fn app_cases_without_crate(dir: &Path) -> Option<String> {
 /// `app replay` of every recorded case against the port's build, and `obligations --check` when
 /// the repository keeps obligations.
 fn app_checks(repo: &Path, crate_dir: &Path, opts: &GateOptions) -> Result<GateOutcome> {
-    let target = crate::cache::target_for(crate_dir)?.dir;
-    let mut checks = rust_checks(crate_dir, &target);
+    crate::state::keep_results_from_git(crate_dir);
+    let crate::cache::Target {
+        dir: target,
+        shared,
+    } = crate::cache::target_for(crate_dir)?;
+    let _alone = crate::port_build::alone(crate_dir)?;
+    let mut notes = Vec::new();
+    if let Err(e) = crate::port_build::settle(crate_dir, &target) {
+        notes.push(format!(
+            "cargo may miss a file that was put back with an old date: {e:#}"
+        ));
+    }
+    let started = Instant::now();
+    let build = port_build(repo, crate_dir, &target, opts.build.as_deref());
+    let building = started.elapsed();
+    let mut checks = rust_checks_in(Some(crate_dir), crate_dir, &target, None);
+    if !shared {
+        crate::state::keep_from_git(&target);
+    }
     checks.extend(timed_if(|| lockfile_check(crate_dir)));
     checks.extend(timed_if(|| advisories_check(crate_dir)));
     checks.push(timed(|| app_stubs_check(crate_dir)));
-    let mut notes = Vec::new();
     let (guard, opts) = crate::guard::check(crate_dir, opts, &mut notes);
     checks.extend(guard);
     let opts = &opts;
@@ -3982,14 +3998,16 @@ fn app_checks(repo: &Path, crate_dir: &Path, opts: &GateOptions) -> Result<GateO
         notes.extend(app_loosening_note(&config));
     }
     let started = Instant::now();
-    let (replay, cases) = app_replay_check(repo, crate_dir, opts.build.as_deref());
-    checks.push(replay.took(started));
+    let (replay, cases) = app_replay_check(repo, build);
+    checks.push(replay.took_for(building + started.elapsed()));
     checks.extend(timed_if(|| obligations_check(repo)));
     emit(crate_dir, &checks, &mut sent);
     add_fixes(&mut checks, crate_dir);
     let passed = checks.iter().all(|c| c.passed);
-    if passed {
-        save_tests_baseline(crate_dir)?;
+    if passed && let Err(e) = save_tests_baseline(crate_dir) {
+        notes.push(format!(
+            "the port's tests were not saved, so the next gate cannot tell that one is gone: {e:#}"
+        ));
     }
     Ok(GateOutcome {
         passed,
@@ -4058,37 +4076,175 @@ fn app_loosening_note(config: &crate::app::Config) -> Option<String> {
     (!parts.is_empty()).then(|| format!("app replay compares with {}", parts.join("; ")))
 }
 
-/// `app replay` of every recorded case against the port's build: `--build`, else the build of
-/// the last full replay that passed. The check, and the cases matched of those compared.
-fn app_replay_check(
+struct PortBuild {
+    run: String,
+    from: String,
+    built: bool,
+    hints: Vec<String>,
+    other: Option<crate::app::PassingBuild>,
+    tested: Option<crate::app::Tested>,
+}
+
+const APP_REPLAY: &str = "app replay";
+
+fn port_build(
     repo: &Path,
     crate_dir: &Path,
+    target: &Path,
     build: Option<&str>,
-) -> (Check, Option<(usize, usize)>) {
-    const NAME: &str = "app replay";
-    let cases = crate::app::cases_dir(repo);
-    let q = crate::app::cli_path(repo);
-    let (build, saved) = match (build, crate::app::passing_build(crate_dir)) {
-        (Some(build), _) => (build.to_string(), None),
-        (None, Some(saved)) => (saved.build.clone(), Some(saved)),
-        (None, None) => {
-            return (
-                Check::new(
-                    NAME,
-                    false,
-                    format!(
-                        "no build to replay the recorded cases in {} against: no --build, and no \
-                         full `app replay --build` that passed was saved in {}",
-                        cases.display(),
-                        crate_dir.join(crate::app::PASSING_BUILD).display()
-                    ),
-                )
-                .with_fix(Some(format!(
-                    "rust-anything gate {q} --build \"<command that runs the port's build>\""
-                ))),
-                None,
+) -> std::result::Result<PortBuild, Box<Check>> {
+    use crate::app::{cli_path, passing_build, shell_split};
+    use crate::port_build::{
+        OwnBuild, built_elsewhere, maybe_old, out_of_date, own_build, runs_original,
+    };
+    let failed = |detail: String, fix: String| {
+        Err(Box::new(
+            Check::new(APP_REPLAY, false, detail).with_fix(Some(fix)),
+        ))
+    };
+    let as_given = |run: String, from: String| PortBuild {
+        tested: crate::port_build::tested(repo, crate_dir, &run),
+        run,
+        from,
+        built: false,
+        hints: Vec::new(),
+        other: None,
+    };
+    let q = cli_path(repo);
+    let recorded = crate::app::recorded(repo);
+    let original =
+        |build: &str| shell_split(build).is_ok_and(|words| runs_original(repo, &words, &recorded));
+    if let Some(build) = build {
+        let why = if original(build) {
+            Some(format!(
+                "`{build}` is the original's own command, so it would not test the port. If it \
+                 starts the port by now, write `env {build}`"
+            ))
+        } else {
+            built_elsewhere(repo, crate_dir, build).or_else(|| out_of_date(repo, build))
+        };
+        return match why {
+            Some(why) => failed(
+                why,
+                format!("rust-anything gate {q} (without --build it builds the port itself)"),
+            ),
+            None => {
+                let mut given = as_given(build.to_string(), String::new());
+                if given
+                    .tested
+                    .as_ref()
+                    .is_some_and(|now| maybe_old(repo, crate_dir, build, now))
+                {
+                    given.from = " (the port changed since this command last passed, and gate \
+                                  cannot see whether it runs a new build)"
+                        .into();
+                }
+                Ok(given)
+            }
+        };
+    }
+    let saved = passing_build(crate_dir).filter(|saved| !original(&saved.build));
+    let first = saved.is_none();
+    let programs = match own_build(repo, crate_dir, target, saved, &recorded) {
+        Ok(OwnBuild::Made {
+            run,
+            left_out,
+            other,
+        }) => {
+            let without = if left_out.is_empty() {
+                String::new()
+            } else {
+                format!(", without the features {}", left_out.join(", "))
+            };
+            let mut own = as_given(run, format!(" (built from the code as it is{without})"));
+            own.built = true;
+            own.other = other;
+            if !left_out.is_empty() {
+                own.hints
+                    .push("if the port needs those features, name a command with --build".into());
+            }
+            if first && recorded.len() > 2 {
+                own.hints.push(format!(
+                    "its arguments come from the recorded command `{}`: name a command with \
+                     --build if the port needs others",
+                    recorded.join(" ")
+                ));
+            }
+            return Ok(own);
+        }
+        Ok(OwnBuild::Saved(saved)) => {
+            let from = format!(
+                " (saved from the full replay of {} that passed {} of {})",
+                saved.at, saved.passed, saved.total
+            );
+            return Ok(as_given(saved.build, from));
+        }
+        Ok(OwnBuild::Changed(saved)) => {
+            let why = if saved.tested.is_some() {
+                "but the port or a file of that command changed since"
+            } else {
+                "but that rust-anything did not note with which code"
+            };
+            return failed(
+                format!(
+                    "`{}` passed a full replay on {}, {why}, and gate cannot build it",
+                    saved.build, saved.at
+                ),
+                format!(
+                    "build the port again, then rust-anything gate {q} --build {}",
+                    cli_path(&saved.build)
+                ),
             );
         }
+        Ok(OwnBuild::Unnamed(programs)) => programs,
+        Err(e) => {
+            let fix = spawn_fix(&e).unwrap_or_else(|| {
+                format!(
+                    "cargo build --release --manifest-path {}",
+                    cli_path(crate_dir.join("Cargo.toml"))
+                )
+            });
+            return failed(format!("could not build the port: {e:#}"), fix);
+        }
+    };
+    let why = if programs.is_empty() {
+        "the crate builds no program".into()
+    } else {
+        format!(
+            "the crate builds {} and its Cargo.toml has no `default-run`",
+            programs.join(", ")
+        )
+    };
+    failed(
+        format!(
+            "no build to replay the recorded cases in {} against: {why}, no --build was given, and \
+             {} holds no build that passed a full `app replay --build`",
+            crate::app::cases_dir(repo).display(),
+            crate_dir.join(crate::app::PASSING_BUILD).display()
+        ),
+        format!("rust-anything gate {q} --build \"<command that runs the port's build>\""),
+    )
+}
+
+/// `app replay` of every recorded case against the port's build: `--build`, else the crate's own
+/// program ([`crate::port_build::own_build`]). The check, and the cases matched of those compared.
+fn app_replay_check(
+    repo: &Path,
+    build: std::result::Result<PortBuild, Box<Check>>,
+) -> (Check, Option<(usize, usize)>) {
+    const NAME: &str = APP_REPLAY;
+    let cases = crate::app::cases_dir(repo);
+    let q = crate::app::cli_path(repo);
+    let PortBuild {
+        run: build,
+        from,
+        built,
+        mut hints,
+        other,
+        tested,
+    } = match build {
+        Ok(build) => build,
+        Err(check) => return (*check, None),
     };
     let opts = crate::app::ReplayOptions {
         repo,
@@ -4097,31 +4253,47 @@ fn app_replay_check(
         port: None,
         case: None,
     };
-    let outcome = match crate::app::replay(&opts) {
+    let replayed = crate::app::replay_unwritten(&opts).and_then(crate::app::write_report_if_news);
+    let replaced = tested
+        .as_ref()
+        .is_some_and(|then| crate::app::tested(&opts).is_none_or(|now| now.files != then.files));
+    if replaced {
+        let detail = format!(
+            "`{build}` was replaced while the recorded cases ran, so this says nothing about the \
+             port"
+        );
+        let check = Check::new(NAME, false, detail);
+        return (
+            check.with_fix(Some(format!("rust-anything gate {q}"))),
+            None,
+        );
+    }
+    let outcome = match replayed {
         Ok(outcome) => outcome,
         Err(e) => {
             return (
                 Check::new(
                     NAME,
                     false,
-                    format!("could not replay against `{build}`: {e:#}"),
+                    format!("could not replay against `{build}`{from}: {e:#}"),
                 )
-                .with_fix(Some(format!(
-                    "rust-anything app replay {q} --build {}",
-                    crate::app::cli_path(&build)
-                ))),
+                .with_fix(Some(if built {
+                    format!(
+                        "if the program needs arguments, rust-anything gate {q} --build \"{build} \
+                         <arguments>\""
+                    )
+                } else {
+                    format!(
+                        "rust-anything app replay {q} --build {}",
+                        crate::app::cli_path(&build)
+                    )
+                })),
                 None,
             );
         }
     };
     let failed = outcome.failures.len();
     let compared = outcome.passed + failed;
-    let from = saved.as_ref().map_or_else(String::new, |s| {
-        format!(
-            " (saved from the full replay of {} that passed {} of {})",
-            s.at, s.passed, s.total
-        )
-    });
     let fallback = outcome
         .fallback
         .as_ref()
@@ -4146,7 +4318,7 @@ fn app_replay_check(
         );
     }
     let check = if failed == 0 {
-        crate::app::save_passing_build(&opts, &outcome);
+        crate::app::save_passing_build(&opts, &outcome, tested, built);
         Check::new(
             NAME,
             true,
@@ -4175,11 +4347,25 @@ fn app_replay_check(
         if failed > LISTED {
             detail.push_str(&format!("\n... and {} more", failed - LISTED));
         }
+        if let Some(other) = other {
+            hints.push(format!(
+                "`{}` passed on {}. If that one was built with other flags or has to run from its \
+                 own folder, build it that way again and name it with --build",
+                other.build, other.at
+            ));
+        }
+        for hint in hints {
+            detail.push_str(&format!("\n{hint}"));
+        }
         detail.push_str(&format!("\nreport: {}", outcome.report.display()));
-        Check::new(NAME, false, detail).with_fix(Some(format!(
-            "rust-anything app replay {q} --build {} shows each difference: fix the port",
-            crate::app::cli_path(&build)
-        )))
+        Check::new(NAME, false, detail).with_fix(Some(if built {
+            format!("fix the port (the report shows each difference), then rust-anything gate {q}")
+        } else {
+            format!(
+                "rust-anything app replay {q} --build {} shows each difference: fix the port",
+                crate::app::cli_path(&build)
+            )
+        }))
     };
     (
         check.with_claim(claim).with_claim(held_out),
@@ -4318,7 +4504,7 @@ fn run(crate_dir: &Path, node_args: &[String], opts: &GateOptions) -> Result<Gat
     crate::built_from::before_gate(crate_dir)?;
     let pyo3_python = crate::harness_py::pyo3_python(manifest.kind)?;
     let mut checks = crate::batch_check::without_generated_test(crate_dir, || {
-        rust_checks_with_python(crate_dir, &target, pyo3_python.as_deref())
+        rust_checks_in(None, crate_dir, &target, pyo3_python.as_deref())
     });
     checks.extend(lockfile);
     checks.extend(timed_if(|| advisories_check(crate_dir)));
@@ -8228,10 +8414,11 @@ fn timed_if(check: impl FnOnce() -> Option<Check>) -> Option<Check> {
 /// The checks that hold for any Rust crate, bindings or not: fmt, clippy (warnings are errors),
 /// cargo test, and `unsafe` only with a `// SAFETY:` comment.
 pub fn rust_checks(crate_dir: &Path, target_dir: &Path) -> Vec<Check> {
-    rust_checks_with_python(crate_dir, target_dir, None)
+    rust_checks_in(None, crate_dir, target_dir, None)
 }
 
-fn rust_checks_with_python(
+fn rust_checks_in(
+    folder: Option<&Path>,
     crate_dir: &Path,
     target_dir: &Path,
     pyo3_python: Option<&std::ffi::OsStr>,
@@ -8242,6 +8429,9 @@ fn rust_checks_with_python(
             .arg("--manifest-path")
             .arg(crate_dir.join("Cargo.toml"))
             .env("CARGO_TARGET_DIR", target_dir);
+        if let Some(folder) = folder {
+            cmd.current_dir(folder);
+        }
         if let Some(py) = py {
             cmd.env("PYO3_PYTHON", py);
         }
@@ -8284,6 +8474,9 @@ fn rust_checks_with_python(
         .arg(crate_dir.join("Cargo.toml"))
         .args(["--", "-D", "warnings"])
         .env("CARGO_TARGET_DIR", target_dir);
+    if let Some(folder) = folder {
+        clippy.current_dir(folder);
+    }
     if let Some(py) = pyo3_python {
         clippy.env("PYO3_PYTHON", py);
     }

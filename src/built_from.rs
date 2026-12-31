@@ -74,6 +74,51 @@ impl Inputs {
             files,
         })
     }
+
+    fn of_port(crate_dir: &Path, members: &[PathBuf], compiled: &[PathBuf]) -> Result<Inputs> {
+        let mut roots = vec![crate_dir.canonicalize()?];
+        roots.extend_from_slice(members);
+        let mut files = compiled.to_vec();
+        for dir in path_crates(roots) {
+            files.extend(harness::build_inputs(&dir)?);
+            files.extend(files_of(&dir));
+        }
+        Inputs::of(crate_dir, &files)
+    }
+}
+
+fn files_of(crate_dir: &Path) -> Vec<PathBuf> {
+    files_below(crate_dir, &|path, name| {
+        let top = path.parent() == Some(crate_dir);
+        let about = [".md", ".jsonl"].iter().any(|end| name.ends_with(end));
+        !(top && (about || ["target", "app-cases"].contains(&name)))
+    })
+}
+
+fn files_below(folder: &Path, keep: &dyn Fn(&Path, &str) -> bool) -> Vec<PathBuf> {
+    const MOST: usize = 20_000;
+    let mut files = Vec::new();
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let (path, name) = (entry.path(), entry.file_name());
+            let name = name.to_string_lossy();
+            if name.starts_with('.') && name != ".cargo" || !keep(&path, &name) {
+                continue;
+            }
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                if name != "node_modules" && !path.join("CACHEDIR.TAG").is_file() {
+                    folders.push(path);
+                }
+            } else if path.is_file() {
+                files.push(path);
+            }
+        }
+        if files.len() > MOST {
+            return Vec::new();
+        }
+    }
+    files
 }
 
 fn fingerprint(dir: &Path, files: &mut Vec<PathBuf>, lockfile: &Path) -> Result<String> {
@@ -115,7 +160,26 @@ fn compiled(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         text => text.context("reading the files cargo compiled")?,
     };
-    let mut files: Vec<PathBuf> = text
+    let mut files: Vec<PathBuf> = listed(&text)
+        .into_iter()
+        .flat_map(|path| {
+            if path.is_dir() {
+                files_below(&path, &|_, _| true)
+            } else {
+                vec![path]
+            }
+        })
+        .filter(|file| file.is_file())
+        .filter_map(|file| file.canonicalize().ok())
+        .filter(|file| !known.contains(file) && !made_by_cargo(file))
+        .collect();
+    files.sort();
+    files.dedup();
+    Ok(files)
+}
+
+pub(crate) fn listed(dep_info: &str) -> Vec<PathBuf> {
+    dep_info
         .lines()
         .filter_map(|line| line.split_once(": "))
         .flat_map(|(_, files)| {
@@ -125,13 +189,22 @@ fn compiled(
                 .map(|file| PathBuf::from(file.replace('\0', " ")))
                 .collect::<Vec<_>>()
         })
-        .filter(|file| file.is_absolute() && file.is_file())
-        .filter_map(|file| file.canonicalize().ok())
-        .filter(|file| !known.contains(file) && !made_by_cargo(file))
-        .collect();
-    files.sort();
-    files.dedup();
-    Ok(files)
+        .filter(|file| file.is_absolute())
+        .collect()
+}
+
+pub(crate) fn port_sources(
+    crate_dir: &Path,
+    members: &[PathBuf],
+    programs: &[PathBuf],
+) -> Result<(String, Option<String>)> {
+    let mut read = Vec::new();
+    for program in programs {
+        let folder = program.parent().unwrap_or(crate_dir);
+        read.extend(compiled(crate_dir, folder, program, &[])?);
+    }
+    let inputs = Inputs::of_port(crate_dir, members, &read)?;
+    Ok((inputs.sources_sha256, inputs.lockfile_sha256))
 }
 
 fn package(file: &Path) -> Option<String> {
@@ -142,7 +215,7 @@ fn package(file: &Path) -> Option<String> {
     Some(doc.get("package")?.get("name")?.as_str()?.to_string())
 }
 
-fn digest(file: &Path) -> Result<String> {
+pub(crate) fn digest(file: &Path) -> Result<String> {
     let mut hash = Sha256::new();
     contract::hash_file(file, &mut hash, None)?;
     Ok(crate::verifier::hex(&hash.finalize()))
@@ -172,8 +245,11 @@ fn discard(crate_dir: &Path) -> Result<()> {
 }
 
 /// Where Cargo keeps its intermediate builds when `build.build-dir` moves them out of `target`.
-fn build_dir(crate_dir: &Path, target: &Path) -> Option<PathBuf> {
+fn build_dir(crate_dir: &Path, target: &Path, within: Option<&Path>) -> Option<PathBuf> {
     let mut cargo = Command::new("cargo");
+    if let Some(folder) = within {
+        cargo.current_dir(folder);
+    }
     cargo
         .args([
             "metadata",
@@ -193,7 +269,7 @@ fn forget(crate_dir: &Path, inputs: &Inputs, compiled: Vec<PathBuf>) -> Result<S
     let target = cache::target_for(crate_dir)?;
     let forgotten_at = seconds(SystemTime::now());
     cache::forget(&target, &inputs.packages)?;
-    if let Some(dir) = build_dir(crate_dir, &target.dir) {
+    if let Some(dir) = build_dir(crate_dir, &target.dir, None) {
         let shared = false;
         cache::forget(&cache::Target { dir, shared }, &inputs.packages)?;
     }
@@ -408,8 +484,10 @@ pub(crate) struct Built {
 
 pub(crate) struct Place {
     crate_dir: PathBuf,
+    members: Vec<PathBuf>,
     target: PathBuf,
     record: PathBuf,
+    by_hand: bool,
 }
 
 impl Place {
@@ -418,8 +496,70 @@ impl Place {
         Self {
             record: target.join("rust-anything-built-from.json"),
             crate_dir,
+            members: Vec::new(),
             target,
+            by_hand: false,
         }
+    }
+
+    pub(crate) fn port(crate_dir: &Path, members: Vec<PathBuf>, target: &Path) -> Self {
+        let (crate_dir, target) = (real(crate_dir), real(target));
+        let key = Sha256::digest(crate_dir.as_os_str().as_encoded_bytes());
+        let folder = target
+            .join("rust-anything")
+            .join(&crate::verifier::hex(&key)[..16]);
+        Self {
+            record: folder.join("built-from.json"),
+            crate_dir,
+            members,
+            target,
+            by_hand: true,
+        }
+    }
+
+    pub(crate) fn folder(&self) -> &Path {
+        self.record.parent().unwrap_or(&self.target)
+    }
+
+    fn inputs(&self, compiled: &[PathBuf]) -> Result<Inputs> {
+        if self.by_hand {
+            Inputs::of_port(&self.crate_dir, &self.members, compiled)
+        } else {
+            Inputs::of(&self.crate_dir, compiled)
+        }
+    }
+
+    pub(crate) fn settle(&self) -> Result<()> {
+        let last = self.last();
+        let known = last
+            .as_ref()
+            .map_or_else(Vec::new, |last| last.compiled.clone());
+        let Ok(inputs) = self.inputs(&known) else {
+            return self.forget_unlisted();
+        };
+        if last.is_none_or(|last| last.sources_sha256 != inputs.sources_sha256) {
+            self.forget(&inputs, known, BTreeMap::new())?;
+        }
+        Ok(())
+    }
+
+    fn forget_unlisted(&self) -> Result<()> {
+        self.discard()?;
+        let mut folders = vec![self.crate_dir.clone()];
+        folders.extend_from_slice(&self.members);
+        let packages: Vec<_> = path_crates(folders)
+            .iter()
+            .filter_map(|dir| package(&dir.join("Cargo.toml")))
+            .collect();
+        self.drop_builds(&packages)
+    }
+
+    fn last(&self) -> Option<Builds> {
+        let mut last = self
+            .load()
+            .filter(|last| last.crate_dir == self.crate_dir && last.target == self.target)?;
+        last.compiled.retain(|file| file.is_file());
+        Some(last)
     }
 
     pub(crate) fn android(crate_dir: &Path, target: &Path) -> Self {
@@ -427,7 +567,9 @@ impl Place {
         Self {
             record: crate_dir.join(".rust-anything/built-from-android.json"),
             crate_dir,
+            members: Vec::new(),
             target,
+            by_hand: false,
         }
     }
 
@@ -462,7 +604,8 @@ impl Place {
         let shared = real(&cache::shared_dir()) == self.target;
         let dir = self.target.clone();
         cache::forget(&cache::Target { dir, shared }, packages)?;
-        if let Some(dir) = build_dir(&self.crate_dir, &self.target) {
+        let within = self.by_hand.then_some(self.crate_dir.as_path());
+        if let Some(dir) = build_dir(&self.crate_dir, &self.target, within) {
             let shared = false;
             cache::forget(&cache::Target { dir, shared }, packages)?;
         }
@@ -500,25 +643,19 @@ impl Place {
             }
         }
         self.discard()?;
+        if self.by_hand {
+            return Ok(build()?.installed);
+        }
         bail!("cargo names other source files after every build, so the build cannot be recorded")
     }
 
     fn attempt(&self, name: &str, build: &impl Fn() -> Result<Built>) -> Result<Option<PathBuf>> {
-        let last = self
-            .load()
-            .filter(|last| last.crate_dir == self.crate_dir && last.target == self.target);
-        let mut known = last
+        let last = self.last();
+        let known = last
             .as_ref()
             .map_or_else(Vec::new, |last| last.compiled.clone());
-        known.retain(|file| file.is_file());
-        let Ok(inputs) = Inputs::of(&self.crate_dir, &known) else {
-            self.discard()?;
-            let folders = path_crates(vec![self.crate_dir.clone()]);
-            let packages: Vec<_> = folders
-                .iter()
-                .filter_map(|dir| package(&dir.join("Cargo.toml")))
-                .collect();
-            self.drop_builds(&packages)?;
+        let Ok(inputs) = self.inputs(&known) else {
+            self.forget_unlisted()?;
             return build().map(|built| Some(built.installed));
         };
         let same = last.filter(|last| last.sources_sha256 == inputs.sources_sha256);
@@ -534,9 +671,12 @@ impl Place {
             built = build()?;
             made = digest(&built.installed)?;
         }
-        let now = Inputs::of(&self.crate_dir, &builds.compiled)?;
+        let now = self.inputs(&builds.compiled)?;
         if now.sources_sha256 != builds.sources_sha256 {
             self.discard()?;
+            if self.by_hand {
+                return Ok(None);
+            }
             bail!(
                 "the sources of {} changed while cargo was building; run the command again",
                 self.crate_dir.display()
@@ -550,7 +690,7 @@ impl Place {
                 built.linked.display()
             );
         }
-        let scanned = Inputs::of(&self.crate_dir, &[])?;
+        let scanned = self.inputs(&[])?;
         let compiled = compiled(&self.crate_dir, &self.target, &built.linked, &scanned.files)?;
         let again = compiled.iter().any(|file| !builds.compiled.contains(file));
         let mut all = builds.compiled.clone();
@@ -561,7 +701,7 @@ impl Place {
             builds.artifacts.clear();
         }
         if again {
-            builds.sources_sha256 = Inputs::of(&self.crate_dir, &all)?.sources_sha256;
+            builds.sources_sha256 = self.inputs(&all)?.sources_sha256;
             builds.compiled = all;
         } else {
             builds.artifacts.insert(name.to_string(), made);
@@ -579,7 +719,7 @@ impl Place {
         if last.compiled.iter().any(|file| !file.is_file()) {
             return Ok(Some(OTHER));
         }
-        let now = Inputs::of(&self.crate_dir, &last.compiled).context(UNREADABLE)?;
+        let now = self.inputs(&last.compiled).context(UNREADABLE)?;
         Ok(if last.artifacts.get(name) != Some(&digest(file)?) {
             Some("is not the one the last build made")
         } else if now.sources_sha256 != last.sources_sha256
@@ -661,6 +801,20 @@ pub fn record(crate_dir: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dep_info_names_paths_with_spaces() {
+        let root = if cfg!(windows) { "C:" } else { "" };
+        let list = format!(
+            "{root}/a/app: {root}/a/src/main.rs {root}/my\\ app/src/two\\ words.rs relative.rs\n\n"
+        );
+        assert_eq!(
+            listed(&list),
+            ["/a/src/main.rs", "/my app/src/two words.rs"]
+                .map(|file| PathBuf::from(format!("{root}{file}")))
+        );
+        assert!(listed("app: ").is_empty());
+    }
 
     #[test]
     fn path_crates_reads_cargo_toml_with_utf8_bom() {

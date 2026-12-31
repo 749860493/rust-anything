@@ -81,7 +81,12 @@ pub fn drift(opts: &DriftOptions) -> Result<DriftOutcome> {
         );
     };
     let build = match opts.build {
-        Some(b) => Some(b.to_string()),
+        Some(b) => {
+            if let Some(why) = crate::port_build::out_of_date(&repo, b) {
+                bail!("{why}");
+            }
+            Some(b.to_string())
+        }
         None => {
             let app_dir = repo.join(crate::front_door::APP_DIR);
             if app_dir.join("Cargo.toml").is_file() {

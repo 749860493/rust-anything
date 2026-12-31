@@ -266,6 +266,9 @@ already on GitHub's images):
     accept-trust-changes: ${{ vars.RUST_ANYTHING_ACCEPTED }}
 ```
 
+For a [whole app](whole-apps.md) ported by hand into a crate at `rust/`, give the repository:
+`crates: .`.
+
 `version` picks the npm version to install (default `latest`).
 
 The Action writes the answer of each gate to the job summary: what was tested, what is unknown and

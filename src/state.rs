@@ -383,6 +383,19 @@ pub fn save<T: Serialize>(crate_dir: &Path, rel: &str, value: &T) {
     save_result(crate_dir, rel, value);
 }
 
+pub(crate) fn keep_results_from_git(crate_dir: &Path) {
+    let dir = crate_dir.join(".rust-anything");
+    let _ = std::fs::create_dir_all(&dir);
+    keep_from_git(&dir);
+}
+
+pub(crate) fn keep_from_git(dir: &Path) {
+    let ignore = dir.join(".gitignore");
+    if ignore.symlink_metadata().is_err() {
+        let _ = std::fs::write(&ignore, "*\n");
+    }
+}
+
 /// Return persistence status independently of the verdict of the experiment.
 pub(crate) fn save_result<T: Serialize>(crate_dir: &Path, rel: &str, value: &T) -> bool {
     let path = crate_dir.join(rel);

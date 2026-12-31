@@ -40,14 +40,33 @@ The unit tools (`bridge`, `record`, `diff`, `gate`) and `lift` are Rust-specific
 `rust/app-cases`, with no `rust-anything.json` from `bridge`), `gate` on `rust/` or on the
 repository is its definition of done: fmt, clippy, cargo test, unsafe, lockfile, no stub in
 `src/` and no test removed since the last passing gate, then `app replay` of every recorded case
-against the port's build, then `obligations --check` when the repository keeps obligations under
-`rust/`. Give the build with `--build`, or let gate reuse the one the last full
-`app replay --build` that passed saved in `rust/.rust-anything/app-replay-build.json`:
+against the port's program, then `obligations --check` when the repository keeps obligations under
+`rust/`:
 
 ```sh
-rust-anything app replay . --build "rust/target/release/app"   # passes, and saves the build
-rust-anything gate .                                           # replays with the saved build
+rust-anything gate .
 ```
+
+Gate builds that program itself, with `cargo build --release` inside `rust/`, so a pass is about the
+code as it is, and the same line works in a fresh checkout and [in CI](install.md#in-ci). It goes by
+the content of the files, so a source put back with an old date is built too. The program gets the
+arguments of the last full `app replay --build` that passed, which
+`rust/.rust-anything/app-replay-build.json` keeps on your machine. In a fresh checkout it gets the
+ones the original was recorded with.
+
+So put what the port needs into its own files, and the plain build makes it: features into `default`
+and settings into `[profile.release]` in `rust/Cargo.toml`, variables into `[env]` in
+`rust/.cargo/config.toml`, and `default-run` when the crate has several programs.
+
+Gate can't build a script, a container, a packaged copy of the program, or one from another profile
+or crate. When the last full replay ran one, gate runs it as it was given, but only while the code is
+the code it passed with. After an edit, build the port again and name the command once more:
+`rust-anything gate . --build "<command>"`. Gate has to trust you there, since it can't see what a
+script starts.
+
+`app replay`, `app drift` and `gate` refuse a `--build` program that is older than the sources cargo
+built it from: it would show the port from before the last edit. Dates are all they have there, so
+they miss a new version in `Cargo.toml` and a source moved in with an old date.
 
 ### Side effects: email, webhooks and databases
 
