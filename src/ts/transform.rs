@@ -4,7 +4,10 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{Declaration, FormalParameter, ModuleDeclaration, Program, TSTypeAssertion};
+use oxc_ast::ast::{
+    Class, ClassElement, Declaration, FormalParameter, ModuleDeclaration, Statement,
+    TSTypeAssertion, TaggedTemplateExpression,
+};
 use oxc_ast_visit::{Visit, walk};
 use oxc_codegen::Codegen;
 use oxc_parser::Parser;
@@ -15,6 +18,7 @@ use oxc_transformer::{TransformOptions, Transformer};
 struct RuntimeTypescript<'s> {
     scoping: &'s Scoping,
     needed: bool,
+    unfaithful: Option<&'static str>,
 }
 
 impl<'a, 's> Visit<'a> for RuntimeTypescript<'s> {
@@ -49,15 +53,50 @@ impl<'a, 's> Visit<'a> for RuntimeTypescript<'s> {
         self.needed = true;
         walk::walk_ts_type_assertion(self, it);
     }
+
+    fn visit_class(&mut self, it: &Class<'a>) {
+        if it.heritage.is_some() && sets_properties_before_super(it) {
+            self.unfaithful = Some(
+                "a constructor with parameter properties calls `super` inside another statement",
+            );
+        }
+        walk::walk_class(self, it);
+    }
+
+    fn visit_tagged_template_expression(&mut self, it: &TaggedTemplateExpression<'a>) {
+        if it
+            .quasi
+            .quasis
+            .iter()
+            .any(|part| part.value.raw.to_ascii_lowercase().contains("</script"))
+        {
+            self.unfaithful =
+                Some("a tagged template holds `</script`, whose raw text would change");
+        }
+        walk::walk_tagged_template_expression(self, it);
+    }
 }
 
-fn needs_transform(scoping: &Scoping, program: &Program<'_>) -> bool {
-    let mut scan = RuntimeTypescript {
-        scoping,
-        needed: false,
-    };
-    scan.visit_program(program);
-    scan.needed
+fn sets_properties_before_super(class: &Class<'_>) -> bool {
+    class.body.body.iter().any(|element| {
+        let ClassElement::MethodDefinition(method) = element else {
+            return false;
+        };
+        let Some(body) = &method.value.body else {
+            return false;
+        };
+        method.kind.is_constructor()
+            && method
+                .value
+                .params
+                .items
+                .iter()
+                .any(FormalParameter::has_modifier)
+            && !body.statements.iter().any(|statement| {
+                matches!(statement, Statement::ExpressionStatement(call)
+                    if call.expression.is_super_call_expression())
+            })
+    })
 }
 
 /// JavaScript equivalent of one TypeScript source, or `None` when stripping types is enough.
@@ -77,17 +116,25 @@ pub(crate) fn transform(path: &Path, source: &str) -> Result<Option<String>> {
     if let Some(error) = semantic.diagnostics.errors().next() {
         bail!("checking {}: {error}", path.display());
     }
-    let needed = needs_transform(semantic.semantic.scoping(), &program);
-    if !needed {
+    let mut scan = RuntimeTypescript {
+        scoping: semantic.semantic.scoping(),
+        needed: false,
+        unfaithful: None,
+    };
+    scan.visit_program(&program);
+    if !scan.needed {
         return Ok(None);
+    }
+    if let Some(why) = scan.unfaithful {
+        bail!("transforming {}: {why}", path.display());
     }
     let scoping = semantic.semantic.into_scoping();
     let mut options = TransformOptions::default();
     options.typescript.only_remove_type_imports = true;
     let transformed =
         Transformer::new(&allocator, path, &options).build_with_scoping(scoping, &mut program);
-    if let Some(error) = transformed.diagnostics.errors().next() {
-        bail!("transforming {}: {error}", path.display());
+    if let Some(problem) = transformed.diagnostics.first() {
+        bail!("transforming {}: {problem}", path.display());
     }
     Ok(Some(Codegen::new().build(&program).code))
 }
@@ -132,6 +179,50 @@ mod tests {
         assert!(!out.contains("private readonly"), "{out}");
         assert!(out.contains("this.separator = separator"), "{out}");
         parses_as_module(&out);
+    }
+
+    fn refused(source: &str) -> String {
+        format!(
+            "{:#}",
+            transform(Path::new("input.ts"), source).unwrap_err()
+        )
+    }
+
+    #[test]
+    fn refuses_a_namespace_whose_exported_variable_can_change() {
+        for source in [
+            "namespace Ids { export let last = 0; export const next = () => ++last }\n",
+            "export namespace Ids { export var last = 0 }\n",
+            "namespace A { export namespace B { export let last = 0 } }\n",
+        ] {
+            let error = refused(source);
+            assert!(error.contains("exporting non-const"), "{error}");
+        }
+        javascript("namespace Ids { export const first = 1; let last = first; last++ }\n");
+    }
+
+    #[test]
+    fn refuses_a_tagged_template_whose_raw_text_would_change() {
+        let error = refused("enum Kind { A }\nexport const end = String.raw`</script>`\n");
+        assert!(error.contains("tagged template"), "{error}");
+        javascript("enum Kind { A }\nexport const end = `</script>`\n");
+    }
+
+    #[test]
+    fn refuses_parameter_properties_without_a_super_call_of_their_own() {
+        let class = |body: &str| {
+            format!("class D extends Base {{ constructor(public m: number) {{ {body} }} }}\n")
+        };
+        for body in [
+            "if (m > 0) { super(m) } else { super(0) }",
+            "const self = super(m)",
+            "try { super(m) } catch { super(0) }",
+        ] {
+            let error = refused(&class(body));
+            assert!(error.contains("super"), "{error}");
+        }
+        javascript(&class("const next = m + 1; super(next)"));
+        javascript("class D { constructor(public m: number) {} }\n");
     }
 
     #[test]
