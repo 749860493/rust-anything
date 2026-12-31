@@ -89,6 +89,20 @@ const TITLES = {
   'ZH-TW': ['白金贊助商', '金牌贊助商', '合作夥伴', '個人贊助者', '過往贊助者'],
 }
 
+const SINGULAR = { 'Gold Sponsors': 'Gold Sponsor', Partners: 'Partner' }
+
+const OTHER_REPOS = {
+  'unslop-anything': ['coderabbit', 'browser302', 'atak-domain'],
+  sleepytoken: ['coderabbit', 'atak-domain'],
+  'safe-anything': ['coderabbit', 'atak-domain'],
+  'rea-games': ['coderabbit'],
+  'blood-native': ['coderabbit', 'hydralabs', 'atak-domain'],
+  rustify: ['coderabbit', 'hydralabs', 'context-mode', 'atak-domain'],
+  'is-agent-ready': ['coderabbit', 'atak-domain'],
+  'capacitor-foldable': ['coderabbit', 'atak-domain'],
+  'angular-anything': ['coderabbit', 'atak-domain'],
+}
+
 const THEMES = {
   dark: { text: '#e6edf3', muted: '#9198a1' },
   light: { text: '#1f2328', muted: '#59636e' },
@@ -158,22 +172,24 @@ async function peopleCard(people, theme, { size, cell, perRow, font }) {
 
 const picture = (base, file, width, alt) => `<picture><source media="(prefers-color-scheme: dark)" srcset="${base}/${file}-dark.svg"><img src="${base}/${file}-light.svg" width="${width}" alt="${esc(alt)}"></picture>`
 
-export function wall({ base, companies, exa, titles }) {
+function wall({ base, companies, exa = false, titles }) {
   const [platinum, gold, partner, people, past] = titles
   const title = (text) => `<p align="center"><b>${text}</b></p>`
-  const row = (tier) => {
+  const section = (tier, text) => {
     const cards = companies.filter((id) => COMPANIES[id].tier === tier)
+    if (!cards.length) return []
+    const gold = tier === 'gold' && exa
     const links = cards.map((id) => {
       const { name, link } = COMPANIES[id]
       return `  <a href="${link}" rel="sponsored">${picture(base, id, SHAPES[tier].width, name)}</a>`
     })
-    return `<p align="center">\n${links.join('\n')}\n</p>`
+    return [title(cards.length + (gold ? 1 : 0) === 1 ? (SINGULAR[text] ?? text) : text), ...(gold ? [EXA] : []), `<p align="center">\n${links.join('\n')}\n</p>`]
   }
   const names = (list) => list.map(([, name]) => name).join(', ')
   return [
-    title(platinum), row('platinum'),
-    title(gold), ...(exa ? [EXA] : []), row('gold'),
-    title(partner), row('partner'),
+    ...section('platinum', platinum),
+    ...section('gold', gold),
+    ...section('partner', partner),
     title(people), `<p align="center">\n  <a href="${SPONSOR_PAGE}">${picture(base, 'people', 800, names(PEOPLE))}</a>\n</p>`,
     title(past), `<p align="center">\n  <a href="${SPONSOR_PAGE}">${picture(base, 'past', 800, names(PAST))}</a>\n</p>`,
   ].join('\n\n')
@@ -204,6 +220,8 @@ for (const file of readdirSync(join(ROOT, 'docs'))) {
   if (lang && TITLES[lang]) put(join(ROOT, 'docs', file), wall({ base: WALL.replace('docs/', ''), companies: all, exa: true, titles: TITLES[lang] }))
 }
 
-const [, , unslop] = process.argv
-if (unslop) put(unslop, wall({ base: RAW, companies: ['coderabbit', 'browser302', 'atak-domain'], exa: false, titles: ['Platinum Sponsor', 'Gold Sponsor', 'Partner', 'Sponsors', 'Past Sponsors'] }))
-console.log(`sponsors: ${all.length} companies, ${PEOPLE.length} people, ${PAST.length} past`)
+for (const arg of process.argv.slice(2)) {
+  const [repo, file] = arg.split('=')
+  put(file, wall({ base: RAW, companies: OTHER_REPOS[repo], titles: TITLES.EN }))
+}
+console.log(`sponsors: ${all.length} companies, ${PEOPLE.length} people, ${PAST.length} past, ${process.argv.length - 2} other repos`)
