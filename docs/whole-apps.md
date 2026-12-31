@@ -391,6 +391,10 @@ rust-anything app lift .
   In a curl example, an explicit `-H` or `--header` for `User-Agent` or `Referer` takes
   precedence over `-A` or `-e` in either order. For example, `-H 'User-Agent:' -A demo`
   omits the header, while `-H 'User-Agent;' -A demo` sends an empty value.
+  For supported long curl options, you can separate the option and its value with
+  a space or an equals sign. For example, `--header='X-Tag: a=b' --data='item=a=b'`
+  sends the header `X-Tag: a=b` and the body `item=a=b`. An empty `--data=` sends
+  an empty value. With a short option like `-d=a=b`, the first `=` belongs to the data.
   Both `--data-urlencode name@file` and `--data-urlencode @file` encode the file byte by byte,
   so it need not be UTF-8. With `-G`, the encoded data goes in the query, even when short flags
   are grouped. For example, `curl -sG --data-urlencode 'q=a b' http://localhost:8080/search`

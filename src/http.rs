@@ -2173,10 +2173,16 @@ fn curl_example(line: &str, repo: &Path, doc_dir: &Path) -> Option<(Req, String)
             let (flag, value) = rest.split_at(1);
             attached = (!value.is_empty()).then(|| value.to_string());
             arg = format!("-{flag}");
+        } else if arg.starts_with("--")
+            && let Some((flag, value)) = arg.split_once('=')
+        {
+            // In --data= the empty string is the value. In --data=a=b it is a=b.
+            attached = Some(value.to_owned());
+            arg.truncate(flag.len());
         }
         let mut next = || attached.take().or_else(|| args.next());
         match arg.as_str() {
-            "-X" | "--request" => method = Some(next()?),
+            "-X" | "--request" => method = Some(next().filter(|s| !s.is_empty())?),
             "-H" | "--header" => {
                 add_curl_header(&next()?, &mut headers, &mut removed)?;
             }
@@ -2247,8 +2253,10 @@ fn curl_example(line: &str, repo: &Path, doc_dir: &Path) -> Option<(Req, String)
                 referer = Some(next()?);
             }
             "-u" | "--user" => login = Some(next()?),
-            "-o" | "--output" | "-w" | "--write-out" | "-m" | "--max-time"
-            | "--connect-timeout" => {
+            "-o" | "--output" | "-m" | "--max-time" | "--connect-timeout" => {
+                next().filter(|s| !s.is_empty())?;
+            }
+            "-w" | "--write-out" => {
                 next()?;
             }
             "--silent"
@@ -4547,6 +4555,42 @@ binary = true
     }
 
     #[test]
+    fn curl_long_options_keep_the_value_after_the_first_equals_sign() {
+        let here = Path::new(".");
+        let request = |args: &str| {
+            parse_curl(
+                &format!("curl {args} http://localhost/x?item=a=b"),
+                here,
+                here,
+            )
+        };
+        let req =
+            request("--request=PUT --header='X-Tag: a=b' --data-urlencode='q=a b&c' --data=p=x=y")
+                .unwrap();
+        assert_eq!(req.method, "PUT");
+        assert_eq!(req.path, "/x?item=a=b");
+        assert_eq!(req.headers["X-Tag"], "a=b");
+        assert_eq!(req.body.as_deref(), Some("q=a+b%26c&p=x=y"));
+
+        // An empty value must not consume the next option or the URL.
+        let req = request("--data=p=1 --data= --data-urlencode='=x y'").unwrap();
+        assert_eq!(req.body.as_deref(), Some("p=1&&x+y"));
+        let req = request("-sG --data-urlencode='q=a b' --cookie=lang=en").unwrap();
+        assert_eq!(req.method, "GET");
+        assert_eq!(req.path, "/x?item=a=b&q=a+b");
+        assert_eq!(req.headers["Cookie"], "lang=en");
+        assert!(req.body.is_none());
+        assert!(request("--unsupported=value").is_none());
+        assert!(request("--request=").is_none());
+        assert!(request("--output=").is_none());
+        assert!(request("--max-time=").is_none());
+        assert!(request("--connect-timeout=").is_none());
+        assert!(request("--write-out=").is_some());
+        assert!(request("--data-binary=@../outside").is_none());
+        assert_eq!(request("-d=a=b").unwrap().body.as_deref(), Some("=a=b"));
+    }
+
+    #[test]
     fn curl_user_becomes_a_basic_authorization_header() {
         let here = Path::new(".");
         let login = |args: &str| {
@@ -4557,7 +4601,13 @@ binary = true
             let token = crate::nested::base64_encode(login.as_bytes(), false, true);
             Some(Some(format!("Basic {token}")))
         };
-        for args in ["-u pen:red", "--user pen:red", "-upen:red", "-su pen:red"] {
+        for args in [
+            "-u pen:red",
+            "--user pen:red",
+            "--user=pen:red",
+            "-upen:red",
+            "-su pen:red",
+        ] {
             assert_eq!(login(args), basic("pen:red"), "{args}");
         }
         assert_eq!(login("-u pen:red -H 'authorization: Bearer x'"), Some(None));
