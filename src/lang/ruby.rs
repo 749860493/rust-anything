@@ -921,13 +921,9 @@ pub fn scan(source: &str) -> FileFacts {
             if has_interpolation(node) {
                 add(&mut facts, Risk::DynamicRegex, node);
             } else {
-                let pattern = text(node, source);
-                let body = pattern
-                    .strip_prefix('/')
-                    .and_then(|p| p.rsplit_once('/'))
-                    .map_or(pattern, |(b, _)| b);
-                // Onigmo's \h is hex, not horizontal space; other features need fancy-regex.
-                if regex_needs_fancy(body, "") || body.contains("\\h") {
+                let body = regex_body(node, source);
+                // Onigmo's \h/\H are hex/non-hex digits; other features need fancy-regex.
+                if regex_needs_fancy(body, "") || has_unescaped_hex_shorthand(body) {
                     add(&mut facts, Risk::RegexSyntax, node);
                 }
             }
@@ -955,6 +951,38 @@ pub fn scan(source: &str) -> FileFacts {
         _ => {}
     });
     facts
+}
+
+fn regex_body<'a>(node: Node<'_>, source: &'a str) -> &'a str {
+    let mut cursor = node.walk();
+    let mut span: Option<(usize, usize)> = None;
+    for child in node.named_children(&mut cursor) {
+        if matches!(child.kind(), "string_content" | "escape_sequence") {
+            let start = child.start_byte();
+            let end = child.end_byte();
+            span = Some(match span {
+                Some((s, _)) => (s, end),
+                None => (start, end),
+            });
+        }
+    }
+    span.and_then(|(s, e)| source.get(s..e)).unwrap_or("")
+}
+
+fn has_unescaped_hex_shorthand(body: &str) -> bool {
+    let bytes = body.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            if matches!(bytes.get(i + 1), Some(b'h' | b'H')) {
+                return true;
+            }
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    false
 }
 
 fn top_level_constant<'a>(mut node: Node<'_>, source: &'a str) -> Option<&'a str> {
@@ -3433,6 +3461,36 @@ end
         assert_eq!(lookbehind.parse_errors, 0);
         assert!(lookbehind.risks.contains_key(&Risk::RegexSyntax));
         assert!(!lookbehind.risks.contains_key(&Risk::DynamicRegex));
+    }
+
+    #[test]
+    fn percent_r_regex_body_and_hex_shorthand_escapes_are_exact() {
+        for src in [
+            "%r[(?<=a)b]",
+            "%r[(?=a)b]",
+            r"%r[(a)\1]",
+            r"%r[\h+]",
+            "%r((?<=a)b)i",
+            "%r|(?<=a)b|x",
+            r"/\h+/",
+            r"/\H+/",
+            r"/[\h_]+/",
+            r"/\\\h/",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(facts.risks.contains_key(&Risk::RegexSyntax), "{src}");
+            assert!(!facts.risks.contains_key(&Risk::DynamicRegex), "{src}");
+        }
+
+        for src in [
+            r"/\\h/", r"/\\H/", r"%r[\\h]", "%r[abc]i", "%r{abc}", "%r[]", "//",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(!facts.risks.contains_key(&Risk::RegexSyntax), "{src}");
+            assert!(!facts.risks.contains_key(&Risk::DynamicRegex), "{src}");
+        }
     }
 
     #[test]
