@@ -139,6 +139,7 @@ O'z loyihangiz uchun `rust-anything setup` agentingizni ulaydi. Masalan, `node b
 | Savolingiz | Birinchi qadam |
 | --- | --- |
 | Loyiham uchun Rust'ga arziydimi? | `rust-anything worth-it . -- <your workload>` ni ishga tushiring. U bitta haqiqiy ishga tushirishni o'lchaydi va asl dasturni qachon qoldirish kerakligini aytadi. |
+| Rust'da qaysi qatorlar boshqacha javob beradi? | [Bitta funksiyani qo'ying](https://rustanything.ai/docs/migrate/port-checker) va ularni ko'ring, har biri farqni ko'rsatadigan kirish bilan. Hech narsa o'rnatish shart emas, kodingiz brauzeringizda qoladi. |
 | Avval qaysi modulni ko'chirish kerak? | `rust-anything analyze .` dagi [migratsiya rejasini o'qing](how-it-works.md#reading-a-recommendation). |
 | Rust yozishdan oldin boshlay olamanmi? | [Lokal HTTP trafigini ushlang](#butun-ilovalar). To'liq so'rov va javoblarni faqat sintetik ma'lumotlar bilan saqlang. |
 | Ikkala server ham 200 qaytardi. Javob o'zgardimi? | [O'zgartirilgan sarlavha qayta ishga tushirishda o'tmasligini ko'ring](https://rustanything.ai/verify#replay), so'ng [xuddi shu tekshiruvni ishga tushiring](../demo/real-world/json-server-rs/README.md#check-the-verifier). |

@@ -141,6 +141,7 @@
       "/docs/guides/neon-test-database": "Neon 测试数据库",
       "/docs/migrate/cost-and-speedup": "成本与加速比",
       "/docs/migrate/speedup-calculator": "加速比计算器",
+      "/docs/migrate/port-checker": "移植检查器",
       "/docs/concepts/worth-it": "值得用 Rust 吗？",
       "/docs/concepts/go": "只处理慢的部分",
       "/docs/concepts/switch": "启用与停用",

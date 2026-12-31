@@ -139,6 +139,7 @@ Gate passed.
 | あなたの疑問 | 最初の一歩 |
 | --- | --- |
 | 自分のプロジェクトで Rust に移行する価値はある？ | `rust-anything worth-it . -- <your workload>` を実行します。実際の実行を 1 回計測し、オリジナルを使い続けるべき場合はそう答えます。 |
+| Rust にすると答えが変わるのはどの行？ | [関数を貼り付ける](https://rustanything.ai/docs/migrate/port-checker)と、違いがわかる入力とともに表示されます。インストールは不要で、コードはブラウザの外に出ません。 |
 | どのモジュールを最初に移すべき？ | `rust-anything analyze .` の[移行プランを読みます](how-it-works.md#reading-a-recommendation)。 |
 | Rust を書く前に始められる？ | [ローカルの HTTP トラフィックをキャプチャします](#アプリ全体)。リクエストとレスポンスの全文を保存するのは合成データの場合だけにしてください。 |
 | 両方のサーバーが 200 を返した。レスポンスは変わった？ | [タイトルの変更で再生が失敗する様子を見て](https://rustanything.ai/verify#replay)、[同じチェックを実行します](../demo/real-world/json-server-rs/README.md#check-the-verifier)。 |

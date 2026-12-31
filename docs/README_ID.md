@@ -139,6 +139,7 @@ Untuk proyek Anda sendiri, `rust-anything setup` menghubungkan agent Anda. Jika 
 | Pertanyaan Anda | Langkah pertama |
 | --- | --- |
 | Apakah Rust sepadan untuk proyek saya? | Jalankan `rust-anything worth-it . -- <your workload>`. Ia mengukur satu run nyata dan memberi tahu kapan sebaiknya mempertahankan versi asli. |
+| Baris mana yang menjawab berbeda di Rust? | [Tempel sebuah fungsi](https://rustanything.ai/docs/migrate/port-checker) untuk melihatnya, masing-masing dengan input yang menunjukkannya. Tidak ada yang perlu diinstal, dan kode Anda tetap di browser. |
 | Modul mana yang sebaiknya dipindahkan lebih dulu? | [Baca rencana migrasi](how-it-works.md#reading-a-recommendation) dari `rust-anything analyze .`. |
 | Bisakah saya mulai sebelum menulis Rust? | [Tangkap traffic HTTP lokal](#aplikasi-utuh). Simpan request dan response lengkap hanya dengan data sintetis. |
 | Kedua server mengembalikan 200. Apakah response-nya berubah? | [Lihat judul yang diubah gagal saat replay](https://rustanything.ai/verify#replay), lalu [jalankan pemeriksaan yang sama](../demo/real-world/json-server-rs/README.md#check-the-verifier). |

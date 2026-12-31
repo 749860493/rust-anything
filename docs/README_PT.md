@@ -139,6 +139,7 @@ No seu próprio projeto, `rust-anything setup` liga o seu agente. Se faz benchma
 | A sua pergunta | Primeiro passo |
 | --- | --- |
 | Vale a pena passar o meu projeto para Rust? | Execute `rust-anything worth-it . -- <your workload>`. Mede uma execução real e diz quando manter o original. |
+| Que linhas dariam outra resposta em Rust? | [Cole uma função](https://rustanything.ai/docs/migrate/port-checker) para as ver, cada uma com uma entrada que o mostra. Não há nada para instalar, e o seu código fica no navegador. |
 | Que módulo devo mover primeiro? | [Leia o plano de migração](how-it-works.md#reading-a-recommendation) de `rust-anything analyze .`. |
 | Posso começar antes de escrever Rust? | [Capture tráfego HTTP local](#aplicações-inteiras). Guarde pedidos e respostas completos apenas com dados sintéticos. |
 | Os dois servidores devolveram 200. A resposta mudou? | [Veja um título alterado fazer o replay falhar](https://rustanything.ai/verify#replay) e depois [execute a mesma verificação](../demo/real-world/json-server-rs/README.md#check-the-verifier). |

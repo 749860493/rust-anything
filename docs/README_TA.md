@@ -139,6 +139,7 @@ Agent இல்லாம [இந்த example-ஐ ஆரம்பத்து�
 | உங்க கேள்வி | முதல் step |
 | --- | --- |
 | என் project-க்கு Rust-க்கு மாறுவது worth-ஆ? | `rust-anything worth-it . -- <your workload>` run பண்ணுங்க. அது ஒரு real run-ஐ measure பண்ணி, original-ஐயே எப்போ வச்சுக்கணும்னு சொல்லும். |
+| Rust-ல எந்த lines வேற answer தரும்? | [ஒரு function-ஐ paste பண்ணுங்க](https://rustanything.ai/docs/migrate/port-checker), வித்தியாசத்தை காட்டுற input-ஓட அந்த lines தெரியும். எதுவும் install பண்ண வேண்டாம், உங்க code உங்க browser-லயே இருக்கும். |
 | முதல்ல எந்த module-ஐ மாத்தணும்? | `rust-anything analyze .` கொடுக்கற [migration plan-ஐப் படிங்க](how-it-works.md#reading-a-recommendation). |
 | Rust எழுதறதுக்கு முன்னாடியே ஆரம்பிக்கலாமா? | [Local HTTP traffic-ஐ capture பண்ணுங்க](#முழு-apps). முழு requests மற்றும் responses-ஐ synthetic data-வோட மட்டும் save பண்ணுங்க. |
 | ரெண்டு servers-உம் 200 return பண்ணுச்சு. Response மாறிடுச்சா? | [மாத்தின title replay-ஐ fail பண்றதைப் பாருங்க](https://rustanything.ai/verify#replay), அப்புறம் [அதே check-ஐ run பண்ணுங்க](../demo/real-world/json-server-rs/README.md#check-the-verifier). |

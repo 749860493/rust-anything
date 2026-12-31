@@ -139,6 +139,7 @@ Gate passed.
 | Siziň soragyňyz | Ilkinji ädim |
 | --- | --- |
 | Meniň taslamam üçin Rust-a degýärmi? | `rust-anything worth-it . -- <your workload>` işlediň. Ol bir hakyky işletmäni ölçeýär we asyl programmany haçan saklamalydygyny aýdýar. |
+| Rust-da haýsy setirler başgaça jogap berer? | [Bir funksiýany goýuň](https://rustanything.ai/docs/migrate/port-checker) we olary görüň, her biri tapawudy görkezýän giriş bilen. Hiç zat gurnamaly däl, koduňyz brauzeriňizde galýar. |
 | Ilki haýsy moduly göçürmeli? | `rust-anything analyze .` çykaryşyndaky [geçiş meýilnamasyny okaň](how-it-works.md#reading-a-recommendation). |
 | Rust ýazmazdan öň başlap bilerinmi? | [Ýerli HTTP trafigini tutuň](#tutuş-programmalar). Doly haýyşlary we jogaplary diňe sintetik maglumatlar bilen saklaň. |
 | Iki serwer hem 200 gaýtardy. Jogap üýtgedimi? | [Üýtgedilen sözbaşynyň gaýtadan işletmede şowsuz bolýandygyny görüň](https://rustanything.ai/verify#replay), soňra [şol barlagy işlediň](../demo/real-world/json-server-rs/README.md#check-the-verifier). |

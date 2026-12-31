@@ -139,6 +139,7 @@ Para sa sarili mong proyekto, ikinokonekta ng `rust-anything setup` ang agent mo
 | Ang tanong mo | Unang hakbang |
 | --- | --- |
 | Sulit ba ang Rust para sa proyekto ko? | Patakbuhin ang `rust-anything worth-it . -- <your workload>`. Sinusukat nito ang isang totoong run at sinasabi kung kailan dapat panatilihin ang original. |
+| Aling mga linya ang iba ang sagot sa Rust? | [Mag-paste ng function](https://rustanything.ai/docs/migrate/port-checker) at makikita mo ang mga ito, may input na nagpapakita sa bawat isa. Walang ii-install, at nananatili sa browser mo ang code mo. |
 | Aling module ang dapat kong unang ilipat? | [Basahin ang migration plan](how-it-works.md#reading-a-recommendation) mula sa `rust-anything analyze .`. |
 | Puwede ba akong magsimula bago magsulat ng Rust? | [I-capture ang lokal na HTTP traffic](#buong-app). I-save lang ang buong requests at responses kung synthetic data ang gamit. |
 | Parehong nagbalik ng 200 ang dalawang server. Nagbago ba ang response? | [Tingnan ang binagong title na bumagsak sa replay](https://rustanything.ai/verify#replay), pagkatapos ay [patakbuhin ang parehong check](../demo/real-world/json-server-rs/README.md#check-the-verifier). |

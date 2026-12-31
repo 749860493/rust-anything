@@ -141,6 +141,7 @@ Gate passed.
 | سؤالك | الخطوة الأولى |
 | --- | --- |
 | هل يستحق Rust العناء لمشروعي؟ | شغّل `rust-anything worth-it . -- <your workload>`. يقيس تشغيلًا حقيقيًا واحدًا ويخبرك متى تحتفظ بالأصل. |
+| أي الأسطر ستعطي جوابًا مختلفًا في Rust؟ | [الصق دالة](https://rustanything.ai/docs/migrate/port-checker) لتراها، مع مُدخل يوضح كل اختلاف. لا حاجة إلى تثبيت أي شيء، ويبقى كودك في متصفحك. |
 | أي وحدة يجب أن أنقل أولًا؟ | [اقرأ خطة الترحيل](how-it-works.md#reading-a-recommendation) الناتجة عن `rust-anything analyze .`. |
 | هل يمكنني البدء قبل كتابة Rust؟ | [التقط حركة HTTP المحلية](#التطبيقات-الكاملة). احفظ الطلبات والاستجابات الكاملة فقط مع بيانات اصطناعية. |
 | أعاد الخادمان 200. هل تغيّرت الاستجابة؟ | [شاهد عنوانًا معدّلًا يفشل في replay](https://rustanything.ai/verify#replay)، ثم [شغّل الفحص نفسه](../demo/real-world/json-server-rs/README.md#check-the-verifier). |

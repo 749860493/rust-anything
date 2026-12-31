@@ -139,6 +139,7 @@ Gate passed.
 | 你的问题 | 第一步 |
 | --- | --- |
 | 我的项目值得换成 Rust 吗？ | 运行 `rust-anything worth-it . -- <your workload>`。它测量一次真实运行，并告诉你什么时候该保留原始程序。 |
+| 哪些行到了 Rust 会给出不同的答案？ | [粘贴一个函数](https://rustanything.ai/docs/migrate/port-checker)就能看到，每一处都附上能看出差异的输入。无需安装，代码只留在你的浏览器里。 |
 | 该先迁移哪个模块？ | [阅读迁移计划](how-it-works.md#reading-a-recommendation)，来自 `rust-anything analyze .`。 |
 | 还没写 Rust 就能开始吗？ | [抓取本地 HTTP 流量](#整个应用)。只有在使用合成数据时才保存完整的请求和响应。 |
 | 两个服务器都返回 200。响应变了吗？ | [看一个被改过的标题如何让重放失败](https://rustanything.ai/verify#replay)，然后[运行同样的检查](../demo/real-world/json-server-rs/README.md#check-the-verifier)。 |

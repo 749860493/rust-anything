@@ -139,6 +139,7 @@ Gate passed.
 | 你的問題 | 第一步 |
 | --- | --- |
 | 我的專案值得改用 Rust 嗎？ | 執行 `rust-anything worth-it . -- <your workload>`。它量測一次真實執行，並告訴你何時該保留原始程式。 |
+| 哪些行到了 Rust 會給出不同的答案？ | [貼上一個函式](https://rustanything.ai/docs/migrate/port-checker)就能看到，每一處都附上能看出差異的輸入。不需安裝，程式碼只留在你的瀏覽器裡。 |
 | 該先搬哪個模組？ | [閱讀遷移計畫](how-it-works.md#reading-a-recommendation)，來自 `rust-anything analyze .`。 |
 | 還沒寫 Rust 就能開始嗎？ | [擷取本機 HTTP 流量](#整個應用程式)。只有在使用合成資料時才儲存完整的請求與回應。 |
 | 兩個伺服器都回傳 200。回應有變嗎？ | [看一個被改過的標題如何讓重播失敗](https://rustanything.ai/verify#replay)，然後[執行同樣的檢查](../demo/real-world/json-server-rs/README.md#check-the-verifier)。 |

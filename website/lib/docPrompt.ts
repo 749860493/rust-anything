@@ -21,6 +21,7 @@ const tasks: Record<string, string> = {
   servers: 'Choose one HTTP route and map its dependencies, side effects and failure modes. Propose local parity checks and a reversible cutover.',
   libraries: 'Map the public API of one module and identify a stable boundary for a Rust port. Explain compatibility risks for its callers.',
   analyze: 'Identify a realistic workload, profile it locally and rank the functions by measured time. Explain which costs Rust could actually change.',
+  'port-checker': 'Take one function I want to port. Go through its lines and list where the obvious Rust would answer differently from the original: rounding, division, text length and slices, sorting, numbers from text, JSON and regular expressions. For each, give one input that shows it. Do not write the port yet.',
   'cost-and-speedup': 'Use measured runtime shares to estimate the whole-run speedup at 2×, 5× and the theoretical limit. Separate measurements from assumptions. Flag any missing evidence for cost estimates.',
   'quick-start': 'Walk me through one local example. Show the original inputs, replay result and first mismatch. Explain how I can reproduce the result.',
   install: 'Check my platform, existing tool versions and PATH. Recommend one compatible install method and show how to verify the installation.',

@@ -141,6 +141,7 @@
       "/docs/guides/neon-test-database": "Basis data tes Neon",
       "/docs/migrate/cost-and-speedup": "Biaya dan percepatan",
       "/docs/migrate/speedup-calculator": "Kalkulator speedup",
+      "/docs/migrate/port-checker": "Pemeriksa port",
       "/docs/concepts/worth-it": "Layakkah memakai Rust?",
       "/docs/concepts/go": "Hanya bagian yang lambat",
       "/docs/concepts/switch": "Aktifkan dan nonaktifkan",

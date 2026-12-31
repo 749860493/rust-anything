@@ -102,6 +102,7 @@ export const en = {
       '/docs/guides/neon-test-database': 'Neon test database',
       '/docs/migrate/cost-and-speedup': 'Cost and speedup',
       '/docs/migrate/speedup-calculator': 'Speedup calculator',
+      '/docs/migrate/port-checker': 'Port checker',
       '/docs/concepts/worth-it': 'Is Rust worth it?',
       '/docs/concepts/the-loop': 'The loop',
       '/docs/concepts/go': 'Only the slow part',

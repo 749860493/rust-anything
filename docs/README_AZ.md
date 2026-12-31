@@ -139,6 +139,7 @@ Gate passed.
 | Sualınız | İlk addım |
 | --- | --- |
 | Rust layihəm üçün buna dəyərmi? | `rust-anything worth-it . -- <your workload>` işə salın. O, bir real icranı ölçür və orijinalı nə vaxt saxlamalı olduğunuzu deyir. |
+| Hansı sətirlər Rust-da fərqli cavab verər? | [Bir funksiya yapışdırın](https://rustanything.ai/docs/migrate/port-checker) və onları görün, hər biri üçün fərqi göstərən girişlə. Heç nə quraşdırmaq lazım deyil, kodunuz brauzerinizdə qalır. |
 | İlk olaraq hansı modulu köçürməliyəm? | `rust-anything analyze .` çıxışındakı [miqrasiya planını oxuyun](how-it-works.md#reading-a-recommendation). |
 | Rust yazmazdan əvvəl başlaya bilərəmmi? | [Lokal HTTP trafikini tutun](#bütöv-tətbiqlər). Tam sorğu və cavabları yalnız sintetik məlumatlarla saxlayın. |
 | Hər iki server 200 qaytardı. Cavab dəyişdimi? | [Dəyişdirilmiş başlığın replay-də uğursuz olduğuna baxın](https://rustanything.ai/verify#replay), sonra [eyni yoxlamanı işə salın](../demo/real-world/json-server-rs/README.md#check-the-verifier). |

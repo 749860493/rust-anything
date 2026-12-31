@@ -141,6 +141,7 @@
       "/docs/guides/neon-test-database": "Cơ sở dữ liệu kiểm thử Neon",
       "/docs/migrate/cost-and-speedup": "Chi phí và mức tăng tốc",
       "/docs/migrate/speedup-calculator": "Công cụ tính mức tăng tốc",
+      "/docs/migrate/port-checker": "Kiểm tra mã trước khi chuyển",
       "/docs/concepts/worth-it": "Có đáng dùng Rust không?",
       "/docs/concepts/go": "Chỉ phần chậm",
       "/docs/concepts/switch": "Bật và tắt",

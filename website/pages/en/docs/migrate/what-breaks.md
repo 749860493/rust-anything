@@ -112,7 +112,9 @@ Anthropic's Rust version of its Messages API [passed about 98% of its tests](htt
 
 ## Find the ones in your code
 
-Ask the old program instead of guessing. This runs your Python on generated inputs and on every call your tests make, saves the answers, and compares the Rust version with them:
+For a first look, paste a function into the [port checker](/docs/migrate/port-checker). It marks the lines in this list.
+
+Then ask the old program instead of guessing. This runs your Python on generated inputs and on every call your tests make, saves the answers, and compares the Rust version with them:
 
 ```sh
 rust-anything bridge . text.py

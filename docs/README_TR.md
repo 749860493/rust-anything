@@ -139,6 +139,7 @@ Kendi projeniz için `rust-anything setup` ajanınızı bağlar. Örneğin `node
 | Sorunuz | İlk adım |
 | --- | --- |
 | Projem için Rust'a değer mi? | `rust-anything worth-it . -- <your workload>` çalıştırın. Gerçek bir çalıştırmayı ölçer ve orijinalin ne zaman korunması gerektiğini söyler. |
+| Hangi satırlar Rust'ta farklı cevap verir? | [Bir fonksiyon yapıştırın](https://rustanything.ai/docs/migrate/port-checker), farkı gösteren birer girdiyle görün. Kurulum gerekmez, kodunuz tarayıcınızda kalır. |
 | Önce hangi modülü taşımalıyım? | `rust-anything analyze .` çıktısındaki [geçiş planını okuyun](how-it-works.md#reading-a-recommendation). |
 | Rust yazmadan önce başlayabilir miyim? | [Yerel HTTP trafiğini yakalayın](#bütün-uygulamalar). Tam istekleri ve cevapları yalnızca sentetik verilerle kaydedin. |
 | İki sunucu da 200 döndürdü. Cevap değişti mi? | [Değişmiş bir başlığın replay'de başarısız olduğunu görün](https://rustanything.ai/verify#replay), sonra [aynı kontrolü çalıştırın](../demo/real-world/json-server-rs/README.md#check-the-verifier). |

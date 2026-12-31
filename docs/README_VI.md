@@ -139,6 +139,7 @@ Với dự án của bạn, `rust-anything setup` kết nối agent của bạn.
 | Câu hỏi của bạn | Bước đầu tiên |
 | --- | --- |
 | Rust có đáng cho dự án của tôi không? | Chạy `rust-anything worth-it . -- <your workload>`. Nó đo một lần chạy thật và cho biết khi nào nên giữ bản gốc. |
+| Những dòng nào sẽ trả lời khác đi trong Rust? | [Dán một hàm vào](https://rustanything.ai/docs/migrate/port-checker) để xem, mỗi dòng kèm một đầu vào cho thấy sự khác biệt. Không cần cài đặt gì, và mã của bạn vẫn nằm trong trình duyệt. |
 | Tôi nên chuyển module nào trước? | [Đọc kế hoạch chuyển đổi](how-it-works.md#reading-a-recommendation) từ `rust-anything analyze .`. |
 | Tôi có thể bắt đầu trước khi viết Rust không? | [Thu lại traffic HTTP cục bộ](#toàn-bộ-ứng-dụng). Chỉ lưu đầy đủ request và response khi dùng dữ liệu tổng hợp. |
 | Cả hai server đều trả về 200. Response có thay đổi không? | [Xem một tiêu đề bị thay đổi làm replay thất bại](https://rustanything.ai/verify#replay), rồi [chạy cùng bước kiểm tra đó](../demo/real-world/json-server-rs/README.md#check-the-verifier). |

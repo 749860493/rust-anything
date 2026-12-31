@@ -139,6 +139,7 @@ Gate passed.
 | 궁금한 점 | 첫 단계 |
 | --- | --- |
 | 내 프로젝트를 Rust로 옮길 가치가 있을까? | `rust-anything worth-it . -- <your workload>`를 실행하세요. 실제 실행을 한 번 측정하고, 원본을 유지해야 할 때는 그렇게 알려 줍니다. |
+| Rust로 옮기면 어느 줄의 답이 달라질까? | [함수를 붙여 넣으면](https://rustanything.ai/docs/migrate/port-checker) 차이를 보여 주는 입력과 함께 표시됩니다. 설치할 것이 없고, 코드는 브라우저 밖으로 나가지 않습니다. |
 | 어떤 모듈부터 옮겨야 할까? | `rust-anything analyze .`의 [마이그레이션 계획을 읽으세요](how-it-works.md#reading-a-recommendation). |
 | Rust를 쓰기 전에 시작할 수 있을까? | [로컬 HTTP 트래픽을 캡처하세요](#앱-전체). 요청과 응답 전체는 합성 데이터일 때만 저장하세요. |
 | 두 서버 모두 200을 반환했다. 응답이 바뀌었을까? | [제목을 바꾸면 재생이 실패하는 모습을 보고](https://rustanything.ai/verify#replay), [같은 검사를 실행하세요](../demo/real-world/json-server-rs/README.md#check-the-verifier). |
