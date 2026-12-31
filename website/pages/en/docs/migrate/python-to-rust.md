@@ -76,7 +76,7 @@ A recorded case shows each of these as a mismatch, with the input. More of them,
 | [humanize](/docs/real-world/humanize), 10 common functions called from Rust | 8 faster (`naturaltime` 4.4x), 1 even, 1 slower |
 | `slugify` over 20,000 strings, in one batch | 98 ms in Python, 17x faster on 4 cores |
 
-All three are small. They show that the method works, not how fast your program will be. Other teams have moved whole services: Anthropic [reports](https://www.anthropic.com/research/migrating-api-to-rust) about 70% less CPU per request after moving its Messages API from Python to Rust. Anthropic did not use Rust Anything for it.
+All three are small. They show that the method works, not how fast your program will be. Other teams have moved whole services: Anthropic [reports](https://www.anthropic.com/research/migrating-api-to-rust) about 70% less CPU per request after moving its Messages API from Python to Rust. Anthropic did not use Rust Anything for it. The [list of Python programs that moved to Rust](/docs/migrate/rewritten-in-rust#from-python) has more of them, with a link to every source.
 
 ## When to stay on Python
 

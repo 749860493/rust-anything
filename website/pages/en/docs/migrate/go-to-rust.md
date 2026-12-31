@@ -17,7 +17,7 @@ description: When moving Go to Rust makes sense, why a function-by-function port
 | The team already maintains Rust | Yes, one language less to run |
 | Go feels old-fashioned | No |
 
-A public example: Grab [moved a counter service](https://engineering.grab.com/counter-service-how-we-rewrote-it-in-rust) from Go to Rust. It reported about 70% lower infrastructure cost, with P99 latency similar or slightly worse. The same article says Rust is not significantly faster than Go.
+A public example: Grab [moved a counter service](https://engineering.grab.com/counter-service-how-we-rewrote-it-in-rust) from Go to Rust. It reported about 70% lower infrastructure cost, with P99 latency similar or slightly worse. The same article says Rust is not significantly faster than Go. More cases are on the [list of Go programs that moved to Rust](/docs/migrate/rewritten-in-rust#from-go).
 
 ## What we measured
 

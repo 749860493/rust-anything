@@ -21,6 +21,8 @@ Google has a similar plan for Bazel, its build tool. The team wants to replace t
 | One slow method | Usually not. A call from Java into Rust costs more than most methods |
 | Java feels old | No |
 
+What other teams got is on the [list of Java, Kotlin and Scala programs that moved to Rust](/docs/migrate/rewritten-in-rust#from-java%2C-kotlin-and-scala), with a link to every source.
+
 ## What we measured
 
 We wrote a small product service in Java 21 for this page: 335 lines and no framework, with all products in memory. Claude Code rewrote it in Rust. Both Rust versions below gave the same answer as Java to all 536 recorded requests. Then every version got the same traffic on a MacBook with an M4 chip.

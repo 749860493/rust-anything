@@ -30,8 +30,9 @@ test('a shared speedup result opens with its numbers in both languages', async (
   }
 })
 
-test('the text for AI tools holds the calculator page without its component code', async ({ request }) => {
+test('the text for AI tools holds the pages without their component code', async ({ request }) => {
   const text = await (await request.get('/llms-full.txt')).text()
   expect(text).toContain('# Rust speedup calculator')
-  expect(text).not.toContain('SpeedupCalculator')
+  expect(text).toContain('# Programs rewritten in Rust')
+  expect(text).not.toMatch(/^<[A-Z]\w+ .*\/>$/m)
 })

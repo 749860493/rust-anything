@@ -15,7 +15,7 @@ description: Should you rewrite your app in Rust? What real rewrites gained, whe
 | [Figma](https://www.figma.com/blog/rust-in-production-at-figma/) | Only the slow part of a TypeScript server | Turning documents into bytes got over 10x faster. They dropped the plan to rewrite the whole server |
 | [fish shell](https://fishshell.com/blog/rustport/) | 57,000 lines of C++ | Usually slightly faster. Planned as half a year, it took almost two |
 
-None of these used Rust Anything. Read them together: the big gains came from moving the busy part, and a full rewrite took much longer than planned. The [full list](/docs/migrate/rewritten-in-rust) has 21 cases with their sources, four of them against Rust.
+None of these used Rust Anything. Read them together: the big gains came from moving the busy part, and a full rewrite took much longer than planned. The [full list](/docs/migrate/rewritten-in-rust) has over 200 programs with their sources, and the ones that went back.
 
 We measured our own ports too. The Rust port of [Prettier's command line](/docs/real-world/prettier) is about 18x faster on 59 real files. The port of the tiny [`ms` library](/docs/real-world/vercel-ms) is 1.8x **slower** per call, because crossing between Node and Rust costs more than the work itself.
 
@@ -104,6 +104,6 @@ No. Figma kept its server in Node and moved only the slow part. You can stop aft
 
 ### Which apps have been rewritten in Rust?
 
-Bun, the fish shell, Vite's bundler, parts of Firefox and WhatsApp, and services at Cloudflare, Grab and PostHog, for example. Here are [21 cases with their numbers](/docs/migrate/rewritten-in-rust). We also ported [Prettier](/docs/real-world/prettier), [json-server](/docs/real-world/json-server) and the search in [Fuse.js](/docs/real-world/fuse-js) to test our own tool. The [full list](/docs/real-world/overview) shows the slow results next to the fast ones.
+Bun, the fish shell, Vite's bundler, parts of Firefox and WhatsApp, and services at Cloudflare, Grab and PostHog, for example. Here are [over 200 with what came out of it](/docs/migrate/rewritten-in-rust). We also ported [Prettier](/docs/real-world/prettier), [json-server](/docs/real-world/json-server) and the search in [Fuse.js](/docs/real-world/fuse-js) to test our own tool. The [full list](/docs/real-world/overview) shows the slow results next to the fast ones.
 
 Next: [From Python](/docs/migrate/python-to-rust) · [From TypeScript](/docs/migrate/typescript-to-rust) · [From Go](/docs/migrate/go-to-rust) · [From Java](/docs/migrate/java-to-rust) · [Quick start](/docs/introduction/quick-start)

@@ -67,6 +67,8 @@ The generated crate includes helpers for number printing, rounding, sorting and 
 | [vercel/ms](/docs/real-world/vercel-ms), one call at a time | 1.8x slower |
 | [vercel/ms](/docs/real-world/vercel-ms), `parse` over 100,000 strings | 18x faster, or 3.4x counting the handover of the strings |
 
+What other teams got, from Figma to pnpm, is on the [list of JavaScript and TypeScript programs that moved to Rust](/docs/migrate/rewritten-in-rust#from-javascript-and-typescript), with a link to every source.
+
 ## Move a whole app
 
 For a CLI or server, record the program from the outside. Then put a Rust front door before it and move one command or route at a time. The [incremental rewrite guide](/docs/migrate/incremental-rewrite) shows the steps.

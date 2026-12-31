@@ -80,7 +80,7 @@ Install Rust Anything (npm i -g rust-anything, or cargo install rust-anything) a
 ## Moving code to Rust
 
 - [Rewrite in Rust](https://rustanything.ai/docs/migrate/rewrite-in-rust): when a rewrite pays off, what real ones gained and the steps for one piece at a time
-- [Programs rewritten in Rust](https://rustanything.ai/docs/migrate/rewritten-in-rust): 21 cases by other teams with the makers' own numbers and sources, four of them against Rust
+- [Programs rewritten in Rust](https://rustanything.ai/docs/migrate/rewritten-in-rust): over 200 programs other teams moved to Rust and 37 that left it or said no, by language, with the makers' own numbers and a link to every source
 - [Twelve projects other people ported to Rust](https://rustanything.ai/docs/real-world/by-others): what matched and what got faster, in the authors' own numbers
 - [Prettier rewritten in Rust](https://rustanything.ai/docs/real-world/prettier): a measured example with matching output, its speed and its limits
 - [validator.js in Rust](https://rustanything.ai/docs/real-world/validator-js) and [Python's humanize in Rust](https://rustanything.ai/docs/real-world/humanize): two finished ports you can use as crates, with the calls that check them

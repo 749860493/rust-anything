@@ -357,6 +357,33 @@
   }
 }
 
+@media (max-width: 640px) {
+  .void-md:has(#rewrite-search) table {
+    overflow: visible;
+  }
+  .void-md:has(#rewrite-search) thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .void-md:has(#rewrite-search) :is(tbody, tr, td) {
+    display: block;
+  }
+  .void-md:has(#rewrite-search) tbody tr {
+    padding-block: 0.9rem;
+    border-top: 1px solid var(--line);
+  }
+  .void-md:has(#rewrite-search) td {
+    border: 0;
+    padding: 0;
+  }
+  .void-md:has(#rewrite-search) td:nth-child(2) {
+    color: var(--muted);
+  }
+}
+
 /* language logos in front of language names in docs tables */
 .void-md td:first-child a[href*="/docs/languages/"] {
   display: inline-flex;
