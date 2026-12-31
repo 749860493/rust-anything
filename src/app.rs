@@ -1475,7 +1475,7 @@ fn redact_cwd(mut text: String, forms: &[String]) -> String {
 
 /// Match the spelling Node prints in stack frames and import.meta.url. Its
 /// pathToFileURL leaves characters such as @, + and parentheses unescaped.
-fn node_file_url(path: &str) -> String {
+pub(crate) fn node_file_url(path: &str) -> String {
     use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 
     const ESCAPE: &AsciiSet = &CONTROLS

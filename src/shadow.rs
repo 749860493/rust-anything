@@ -496,11 +496,12 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
          /* eslint-disable */\n\
          import { createRequire } from 'node:module'\n",
     );
-    for (i, file) in files.iter().enumerate() {
-        code.push_str(&format!(
-            "import * as legacy{i} from '{}'\n",
-            relative(&dir, &manifest.root.join(file))
-        ));
+    let targets: Vec<_> = files
+        .iter()
+        .map(|file| serde_json::json!(ts_import(&dir, &manifest.root.join(file))))
+        .collect();
+    for (i, target) in targets.iter().enumerate() {
+        code.push_str(&format!("import * as legacy{i} from {target}\n"));
     }
     code.push_str(&format!(
         "\ntype Mode = 'old' | 'shadow' | 'new'\n\
@@ -512,7 +513,7 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
          let native: any = null\n\
          if (mode !== 'old') {{\n\
          \x20 try {{\n\
-         \x20   native = createRequire(import.meta.url)('{native}')\n\
+         \x20   native = createRequire(import.meta.url)({native})\n\
          \x20 }}\n\
          \x20 catch (error) {{\n\
          \x20   if (mode === 'new') throw error\n\
@@ -747,7 +748,7 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
          export function onMismatch(handler: (m: Mismatch) => void): void {{\n\
          \x20 {shadow_helper}.onMismatch(handler)\n\
          }}\n",
-        native = relative(&dir, &crate_dir.join("index.cjs")),
+        native = serde_json::to_string(&ts_module_path(&dir, &crate_dir.join("index.cjs")))?,
         crate_name = serde_json::to_string(&manifest.crate_name)?,
         effectful = serde_json::to_string(
             &manifest
@@ -926,11 +927,10 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
             ported.join(", ")
         ));
     }
-    for file in &files {
-        let target = relative(&dir, &manifest.root.join(file));
-        code.push_str(&format!("\nexport * from '{target}'\n"));
+    for (file, target) in files.iter().zip(&targets) {
+        code.push_str(&format!("\nexport * from {target}\n"));
         if !own_default && !default_written && defaults[0] == file {
-            code.push_str(&format!("export {{ default }} from '{target}'\n"));
+            code.push_str(&format!("export {{ default }} from {target}\n"));
         }
     }
     std::fs::write(&path, with_kill_switch(&code, &manifest.crate_name))
@@ -1059,6 +1059,32 @@ fn with_kill_switch(text: &str, crate_name: &str) -> String {
             "(\"original\".equals(System.getenv(\"{switch}\")) ? \"old\" : System.getProperty(\"rust-anything.mode\", \"shadow\"))"
         ),
     )
+}
+
+/// Keep the shadow relocatable unless the modules are on different drives or shares.
+fn ts_module_path(from: &Path, to: &Path) -> String {
+    if let (Some(Component::Prefix(a)), Some(Component::Prefix(b))) =
+        (from.components().next(), to.components().next())
+        && a != b
+    {
+        return to.to_string_lossy().into_owned();
+    }
+    relative(from, to)
+}
+
+/// Node resolves ES imports as URLs. The native createRequire call takes a filesystem path.
+fn ts_import(from: &Path, to: &Path) -> String {
+    let path = ts_module_path(from, to);
+    if Path::new(&path).is_absolute() {
+        return crate::app::node_file_url(&path);
+    }
+    // Leave Unicode intact for TypeScript's filesystem-based module resolution.
+    path.replace('%', "%25")
+        .replace('#', "%23")
+        .replace('?', "%3F")
+        .replace('\t', "%09")
+        .replace('\n', "%0A")
+        .replace('\r', "%0D")
 }
 
 /// An ES import specifier for `to`, relative to the folder `from`.
@@ -1483,6 +1509,39 @@ mod tests {
         assert_eq!(
             relative(Path::new("/r/rust/x"), Path::new("/r/rust/x/index.cjs")),
             "./index.cjs"
+        );
+    }
+
+    #[test]
+    fn typescript_shadow_escapes_only_the_import_specifier() {
+        let dir = Path::new("/port/shadow");
+        let file = Path::new("/src/café #1%20?.ts");
+        assert_eq!(
+            super::ts_import(dir, file),
+            "../../src/café %231%2520%3F.ts"
+        );
+        assert_eq!(super::ts_module_path(dir, file), "../../src/café #1%20?.ts");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn typescript_shadow_resolves_modules_across_drives_and_shares() {
+        let dir = Path::new(r"D:\port\shadow");
+        assert_eq!(
+            super::ts_import(dir, Path::new(r"C:\my src\#1%20.ts")),
+            "file:///C:/my%20src/%231%2520.ts"
+        );
+        assert_eq!(
+            super::ts_import(dir, Path::new(r"\\server\share\util.ts")),
+            "file://server/share/util.ts"
+        );
+        assert_eq!(
+            super::ts_module_path(dir, Path::new(r"C:\native#1\index.cjs")),
+            r"C:\native#1\index.cjs"
+        );
+        assert_eq!(
+            super::ts_import(dir, Path::new(r"D:\port\util#1.ts")),
+            "../util%231.ts"
         );
     }
 
@@ -2059,7 +2118,7 @@ assert.equal(s.shadowStats.calls, 3)"#,
         let source = "export const SEP = '-'\n\
                       export function trim(s: string): string { return s.trim() }\n\
                       export default function slug(s: string): string { return trim(s).toLowerCase().replace(/ +/g, SEP) }\n";
-        let (root, crate_dir) = bridged("slug-ts", "slug.ts", source);
+        let (root, crate_dir) = bridged("slug-ts", "slug's #1%20.ts", source);
         let shadow = super::shadow(&crate_dir, None).unwrap();
         let out = std::process::Command::new("node")
             .args(["--no-warnings", "--input-type=module", "-e"])

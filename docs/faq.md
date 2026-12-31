@@ -92,6 +92,11 @@ In Python it compares changes to keyword arguments as well as positional ones. F
 `sort_in_place(xs=items)`, a mismatch report shows the input in `kwargs` and each version's
 resulting list in `kwargs_after`.
 
+**Can I put the TypeScript shadow on another drive?** Yes. For example, run
+`rust-anything shadow C:\port --out D:\checks\util.shadow.ts`. The shadow uses relative
+paths where possible. It stores an absolute path for each module on a different drive,
+so regenerate the shadow if you move one of those modules.
+
 **Is Rust always faster?** No, and rust-anything says so. A small function called once per item
 is often slower in Rust, because each call crosses a bridge; V8, the JVM and Go run such functions
 in nanoseconds. `profile` finds the loop around it, `--batch` moves the whole loop, and `bench`
