@@ -481,7 +481,20 @@ fileprivate func raDecode<T: RACodable>(_ v: RAJSON) throws -> T { try T(raJSON:
 fn is_void(ret: &str) -> bool {
     let mut ret = ret.trim();
     loop {
-        if matches!(ret, "Void" | "()" | "Swift.Void") {
+        if matches!(ret, "Void" | "()" | "Swift.Void" | "Never" | "Swift.Never") {
+            return true;
+        }
+        let Some(inner) = crate::lang::strip_outer_parens(ret) else {
+            return false;
+        };
+        ret = inner.trim();
+    }
+}
+
+fn is_never(ret: &str) -> bool {
+    let mut ret = ret.trim();
+    loop {
+        if matches!(ret, "Never" | "Swift.Never") {
             return true;
         }
         let Some(inner) = crate::lang::strip_outer_parens(ret) else {
@@ -603,10 +616,19 @@ pub fn wrapper(m: &Manifest) -> Result<String, String> {
             args.join(", ")
         );
         let void = export_is_void(f, &sig);
+        let never = is_never(f.native_return.as_deref().unwrap_or(&sig.ret));
         let body = match (sig.throws, void) {
+            (true, true) if never => format!(
+                "    _ = try {invoke}.get()\n    fatalError({})",
+                crate::codegen::quoted(&format!("rust-anything: `{}` returned", f.name))
+            ),
             (true, true) => format!("    _ = try {invoke}.get()"),
             (true, false) => format!(
                 "    let answer = try {invoke}.get()\n    return raTrap {{ try raDecode(answer) }}"
+            ),
+            (false, true) if never => format!(
+                "    _ = raTrap {{ try {invoke}.get() }}\n    fatalError({})",
+                crate::codegen::quoted(&format!("rust-anything: `{}` returned", f.name))
             ),
             (false, true) => format!("    _ = raTrap {{ try {invoke}.get() }}"),
             (false, false) => format!("    return raTrap {{ try raDecode({invoke}.get()) }}"),
@@ -1147,5 +1169,77 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_never_result_is_written_like_void() {
+        // `swift_to_ts` maps `Never` to `void`, so the export is bridged; the wrapper and the
+        // driver must not ask a `Never` result for `raJSON` or decode one back.
+        assert!(is_void("Never"));
+        assert!(is_void("Swift.Never"));
+        assert!(is_void("(Never)"));
+        assert!(!is_void("Never?"));
+        let m = manifest(&[
+            ("fail", "public func fail(_ x: Int) -> Never"),
+            ("retry", "func retry() throws -> Never"),
+        ]);
+        let w = wrapper(&m).unwrap();
+        assert!(
+            w.contains(
+                "public func fail(_ x: Int) -> Never {\n    _ = raTrap { try raCall(\"fail\", [x.raJSON]).get() }\n    fatalError(\"rust-anything: `fail` returned\")\n}"
+            ),
+            "{w}"
+        );
+        assert!(
+            w.contains(
+                "func retry() throws -> Never {\n    _ = try raCall(\"retry\", []).get()\n    fatalError(\"rust-anything: `retry` returned\")\n}"
+            ),
+            "{w}"
+        );
+        let d = driver(&m, true);
+        assert!(d.contains("fail(p0); return .ok(.null)"), "{d}");
+        assert!(
+            d.contains("do { try retry(); return .ok(.null) } catch { return .thrown(error) }"),
+            "{d}"
+        );
+        if !std::process::Command::new("swiftc")
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success())
+        {
+            return;
+        }
+        let dir =
+            std::env::temp_dir().join(format!("rust-anything-swift-never-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let swift = dir.join("GeoRs.swift");
+        std::fs::write(&swift, &w).unwrap();
+        for (path, contents) in module_files(&m) {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        }
+        let out = std::process::Command::new("swiftc")
+            .current_dir(&dir)
+            .args([
+                "-O",
+                "-emit-sil",
+                "-module-cache-path",
+                "module-cache",
+                "-I",
+                "swift",
+                "-o",
+                "out.sil",
+            ])
+            .arg(&swift)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }
