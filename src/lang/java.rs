@@ -2216,14 +2216,18 @@ fn unordered_factory(node: Node, source: &str, name: &str) -> bool {
     let Some(object) = node.child_by_field_name("object") else {
         return false;
     };
-    if !matches!(
-        object.kind(),
-        "identifier" | "field_access" | "scoped_identifier"
-    ) {
-        return false;
-    }
-    let object: String = text(object, source).split_whitespace().collect();
-    let class = object.rsplit('.').next().unwrap_or(&object);
+    let class = match object.kind() {
+        "identifier" => text(object, source),
+        "field_access" => match object.child_by_field_name("field") {
+            Some(field) if field.kind() == "identifier" => text(field, source),
+            _ => return false,
+        },
+        "scoped_identifier" => match object.child_by_field_name("name") {
+            Some(field) if field.kind() == "identifier" => text(field, source),
+            _ => return false,
+        },
+        _ => return false,
+    };
     match class {
         "Set" => matches!(name, "of" | "copyOf"),
         "Map" => matches!(name, "of" | "ofEntries" | "copyOf"),
@@ -2236,17 +2240,111 @@ fn unordered_factory(node: Node, source: &str, name: &str) -> bool {
     }
 }
 
+fn is_ordered_map_type(name: &str) -> bool {
+    matches!(
+        name,
+        "TreeMap" | "LinkedHashMap" | "EnumMap" | "ConcurrentSkipListMap"
+    )
+}
+
+fn terminal_type_name<'t>(mut node: Node<'t>, source: &'t str) -> Option<&'t str> {
+    loop {
+        match node.kind() {
+            "type_identifier" | "identifier" => return Some(text(node, source)),
+            "generic_type" => {
+                node = named_children(node)
+                    .into_iter()
+                    .find(|c| !is_java_comment(*c))?;
+            }
+            "scoped_type_identifier" => {
+                node = named_children(node)
+                    .into_iter()
+                    .rfind(|c| !is_java_comment(*c))?;
+            }
+            "field_access" => {
+                node = node.child_by_field_name("field")?;
+            }
+            "scoped_identifier" => {
+                node = node.child_by_field_name("name")?;
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn unwrap_supplier_expr(mut node: Node<'_>) -> Node<'_> {
+    loop {
+        node = unwrap_parens(node);
+        if node.kind() == "cast_expression"
+            && let Some(value) = node.child_by_field_name("value")
+        {
+            node = value;
+            continue;
+        }
+        return node;
+    }
+}
+
 fn ordered_map_supplier(node: Node, source: &str, name: &str) -> bool {
-    let args = node
+    let args: Vec<_> = node
         .child_by_field_name("arguments")
         .map(named_children)
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|c| !is_java_comment(*c))
+        .collect();
     let (count, at) = if name == "toMap" { (4, 3) } else { (3, 1) };
-    args.len() == count && {
-        let supplier = text(args[at], source);
-        ["TreeMap", "LinkedHashMap", "EnumMap", "SkipListMap"]
-            .iter()
-            .any(|m| supplier.contains(m))
+    if args.len() != count {
+        return false;
+    }
+    let supplier = unwrap_supplier_expr(args[at]);
+    match supplier.kind() {
+        "method_reference" => {
+            let mut cursor = supplier.walk();
+            let last = supplier
+                .children(&mut cursor)
+                .filter(|c| !is_java_comment(*c))
+                .last();
+            if last.is_none_or(|c| c.kind() != "new") {
+                return false;
+            }
+            let Some(target) = named_children(supplier)
+                .into_iter()
+                .find(|c| !is_java_comment(*c))
+            else {
+                return false;
+            };
+            terminal_type_name(target, source).is_some_and(is_ordered_map_type)
+        }
+        "lambda_expression" => {
+            let Some(mut body) = supplier.child_by_field_name("body") else {
+                return false;
+            };
+            body = unwrap_supplier_expr(body);
+            if body.kind() == "block" {
+                let stmts: Vec<_> = named_children(body)
+                    .into_iter()
+                    .filter(|c| !is_java_comment(*c))
+                    .collect();
+                if stmts.len() != 1 || stmts[0].kind() != "return_statement" {
+                    return false;
+                }
+                let Some(expr) = named_children(stmts[0])
+                    .into_iter()
+                    .find(|c| !is_java_comment(*c))
+                else {
+                    return false;
+                };
+                body = unwrap_supplier_expr(expr);
+            }
+            if body.kind() != "object_creation_expression" {
+                return false;
+            }
+            body.child_by_field_name("type")
+                .and_then(|ty| terminal_type_name(ty, source))
+                .is_some_and(is_ordered_map_type)
+        }
+        _ => false,
     }
 }
 
@@ -4312,6 +4410,51 @@ class Reader { static String home() { return getenv("HOME"); } }"#;
             let facts = scan(src);
             assert_eq!(facts.parse_errors, 0, "{src}");
             assert!(facts.risks.contains_key(&Risk::DynamicRegex), "{src}");
+        }
+    }
+
+    #[test]
+    fn ordered_map_supplier_uses_ast_and_skips_comments() {
+        for src in [
+            "import java.util.*; import java.util.stream.*; class T { void f(Stream<String> s) { s.collect(Collectors.toMap(k -> k, v -> v, (a, b) -> a, /* ordered */ LinkedHashMap::new)); } }",
+            "import java.util.*; import java.util.stream.*; class T { void f(Stream<String> s) { s.collect(Collectors.toMap(k -> k, v -> v, (a, b) -> a, () -> { return new TreeMap<>(); })); } }",
+            "import java.util.*; import java.util.function.*; import java.util.stream.*; class T { void f(Stream<String> s) { s.collect(Collectors.toMap(k -> k, v -> v, (a, b) -> a, (Supplier<Map<String, String>>) LinkedHashMap<String, String>::new)); } }",
+            "import java.util.*; import java.util.function.*; import java.util.stream.*; class T { void f(Stream<String> s) { s.collect(Collectors.toMap(k -> k, v -> v, (a, b) -> a, ((Supplier<Map<String, String>>) (() -> new TreeMap<>())))); } }",
+            "import java.util.*; import java.util.function.*; import java.util.stream.*; class T { void f(Stream<String> s) { s.collect(Collectors.groupingBy(k -> k, (Supplier<Map<String, List<String>>>) TreeMap::new, Collectors.toList())); } }",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(
+                !facts.risks.contains_key(&Risk::UnorderedIteration),
+                "{src}"
+            );
+        }
+
+        for (src, expected_lines) in [
+            (
+                "import java.util.*;\nimport java.util.stream.*;\nclass T { void f(Stream<String> s) {\n    s.collect(Collectors.toMap(k -> k, v -> v, (a, b) -> a,\n        () -> new HashMap<>() /* not TreeMap */));\n} }",
+                vec![4, 5],
+            ),
+            (
+                "import java.util.*;\nimport java.util.stream.*;\nclass T { void f(Stream<String> s) {\n    s.collect(Collectors.toMap(k -> k, v -> v, (a, b) -> a,\n        () -> new HashMap<String, TreeMap<String, Integer>>()));\n} }",
+                vec![4, 5],
+            ),
+            (
+                "import java.util.*;\nimport java.util.stream.*;\nclass T { void f(Stream<String> s) {\n    s.collect(Collectors.toMap(k -> k, v -> v, (a, b) -> a,\n        HashMap::new /* not TreeMap */));\n} }",
+                vec![4],
+            ),
+            (
+                "class T { Object f() { return java.util./* c */Map.of(\"a\", 1); } }",
+                vec![1],
+            ),
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert_eq!(
+                facts.risks.get(&Risk::UnorderedIteration),
+                Some(&expected_lines),
+                "{src}"
+            );
         }
     }
 }
