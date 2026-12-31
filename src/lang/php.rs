@@ -230,7 +230,10 @@ fn argument_name_and_value<'t>(
     arg: Node<'t>,
     source: &'t str,
 ) -> (Option<&'t str>, Option<Node<'t>>) {
-    let mut children = named_children(arg);
+    let mut children: Vec<_> = named_children(arg)
+        .into_iter()
+        .filter(|c| c.kind() != "comment")
+        .collect();
     if let Some(name) = arg.child_by_field_name("name") {
         let val = children.into_iter().find(|c| c.id() != name.id());
         return (Some(text(name, source)), val);
@@ -246,6 +249,7 @@ fn preg_pattern<'t>(node: Node<'t>, source: &'t str) -> Option<Node<'t>> {
     let args = named_children(node.child_by_field_name("arguments")?);
     let parsed: Vec<(Option<&str>, Option<Node>)> = args
         .into_iter()
+        .filter(|c| c.kind() != "comment")
         .map(|arg| argument_name_and_value(arg, source))
         .collect();
     if let Some((_, val)) = parsed.iter().find(|(name, _)| *name == Some("pattern")) {
@@ -259,38 +263,46 @@ fn preg_pattern<'t>(node: Node<'t>, source: &'t str) -> Option<Node<'t>> {
 
 /// How many folders above the file's own an expression names: 0 for `__DIR__` and
 /// `dirname(__FILE__)`, 1 for `dirname(__DIR__)` and `dirname(__FILE__, 2)`.
-fn folders_up(node: Node, source: &str) -> Option<usize> {
-    if text(node, source) == "__DIR__" {
-        return Some(0);
+fn folders_up<'a>(mut node: Node<'a>, source: &'a str) -> Option<usize> {
+    let mut total = 0usize;
+    loop {
+        node = unwrap_parens(node);
+        if text(node, source) == "__DIR__" {
+            return Some(total);
+        }
+        if node.kind() != "function_call_expression" {
+            return None;
+        }
+        let function = text(node.child_by_field_name("function")?, source);
+        if !function
+            .trim_start_matches('\\')
+            .eq_ignore_ascii_case("dirname")
+        {
+            return None;
+        }
+        let args = named_children(node.child_by_field_name("arguments")?);
+        let mut values = args
+            .into_iter()
+            .filter(|c| c.kind() != "comment")
+            .filter_map(|arg| argument_name_and_value(arg, source).1);
+        let path = unwrap_parens(values.next()?);
+        let levels = match values.next() {
+            Some(n) => {
+                let n = unwrap_parens(n);
+                let raw = text(n, source);
+                // `010` is octal in PHP: leave it computed.
+                raw.parse::<usize>()
+                    .ok()
+                    .filter(|_| !raw.starts_with('0'))?
+            }
+            None => 1,
+        };
+        if text(path, source) == "__FILE__" {
+            return total.checked_add(levels.checked_sub(1)?);
+        }
+        total = total.checked_add(levels)?;
+        node = path;
     }
-    if node.kind() != "function_call_expression" {
-        return None;
-    }
-    let function = text(node.child_by_field_name("function")?, source);
-    if !function
-        .trim_start_matches('\\')
-        .eq_ignore_ascii_case("dirname")
-    {
-        return None;
-    }
-    let args = named_children(node.child_by_field_name("arguments")?);
-    let mut values = args
-        .into_iter()
-        .filter_map(|arg| argument_name_and_value(arg, source).1);
-    let path = values.next()?;
-    let levels = match values.next() {
-        Some(n) => text(n, source)
-            // `010` is octal in PHP: leave it computed.
-            .parse::<usize>()
-            .ok()
-            .filter(|_| !text(n, source).starts_with('0'))?,
-        None => 1,
-    };
-    if text(path, source) == "__FILE__" {
-        return Some(levels - 1);
-    }
-
-    folders_up(path, source)?.checked_add(levels)
 }
 
 fn has_interpolation(node: Node) -> bool {
@@ -406,7 +418,7 @@ pub fn scan(source: &str) -> FileFacts {
         | "include_once_expression" => {
             match named_children(node)
                 .into_iter()
-                .next()
+                .find(|c| c.kind() != "comment")
                 .and_then(|a| include_target(a, source))
             {
                 Some(spec) => facts.imports.push(Import {
@@ -418,8 +430,9 @@ pub fn scan(source: &str) -> FileFacts {
             }
         }
         "namespace_use_clause" => {
-            let name = node
-                .named_child(0)
+            let name = named_children(node)
+                .into_iter()
+                .find(|c| c.kind() != "comment")
                 .map_or_else(|| text(node, source), |n| text(n, source));
             let prefix = node
                 .parent()
@@ -3659,5 +3672,44 @@ function one_line() { return 1; }\n";
         assert_eq!(paren_static.parse_errors, 0);
         assert!(!paren_static.risks.contains_key(&Risk::DynamicRegex));
         assert!(!paren_static.risks.contains_key(&Risk::RegexSyntax));
+    }
+
+    #[test]
+    fn skips_comments_in_include_use_preg_and_guards_dirname_zero() {
+        let zero = scan("<?php require dirname(__FILE__, 0) . '/a.php';");
+        assert_eq!(zero.parse_errors, 0);
+        assert!(zero.risks.contains_key(&Risk::DynamicCode));
+
+        for src in [
+            "<?php preg_match(/* pattern */ '/^a+$/', $s);",
+            "<?php preg_match(pattern: /* regex */ '/^a+$/', subject: $s);",
+            "<?php preg_match('/^a+$/' /* anchor */, $s);",
+        ] {
+            let facts = scan(src);
+            assert_eq!(facts.parse_errors, 0, "{src}");
+            assert!(!facts.risks.contains_key(&Risk::DynamicRegex), "{src}");
+        }
+
+        let req = scan("<?php require_once /* autoload */ 'vendor/autoload.php';");
+        assert_eq!(req.parse_errors, 0);
+        assert!(!req.risks.contains_key(&Risk::DynamicCode));
+        assert_eq!(
+            req.imports
+                .iter()
+                .map(|i| i.specifier.as_str())
+                .collect::<Vec<_>>(),
+            vec!["./vendor/autoload.php"]
+        );
+
+        let use_stmt = scan(r"<?php use /* comment */ Foo\Bar;");
+        assert_eq!(use_stmt.parse_errors, 0);
+        assert_eq!(
+            use_stmt
+                .imports
+                .iter()
+                .map(|i| i.specifier.as_str())
+                .collect::<Vec<_>>(),
+            vec![r"Foo\Bar"]
+        );
     }
 }
