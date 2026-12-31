@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -83,6 +84,107 @@ class RefreshTests(unittest.TestCase):
         build.assert_not_called()
         publish.assert_not_called()
 
+
+
+class PublishTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        self.origin, self.person, self.out = root / "origin.git", root / "person", root / "out"
+        env = {"CARDS_GIT_NAME": "cards", "CARDS_GIT_EMAIL": "cards@example.com",
+               "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        for patcher in (patch.dict(os.environ, env), patch.object(refresh.make, "OUT", str(self.out)),
+                        patch.object(refresh, "BRANCH", str(root / "branch"))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        refresh.run("git", "init", "-q", "--bare", str(self.origin))
+        refresh.run("git", "init", "-q", str(self.person))
+        self.git(self.person, "remote", "add", "origin", self.origin.as_uri())
+        (self.person / "README.md").write_text("about the cards")
+        self.commit_and_push("README")
+        self.push_by_hand("bob")
+        self.push_by_hand("carol")
+        self.by_hand = {"README.md": "about the cards", "bob/card-dark.png": "by hand", "carol/card-dark.png": "by hand"}
+        refresh.run("git", "clone", "-q", "--depth=1", "--branch", "contributors", self.origin.as_uri(), refresh.BRANCH)
+
+    def git(self, folder, *args):
+        return refresh.run("git", "-c", "user.name=person", "-c", "user.email=person@example.com", *args, cwd=folder).strip()
+
+    def commit_and_push(self, message):
+        self.git(self.person, "add", "-A")
+        self.git(self.person, "commit", "-q", "-m", message)
+        self.git(self.person, "push", "-q", "origin", "HEAD:refs/heads/contributors")
+
+    def push_by_hand(self, login):
+        self.git(self.person, "fetch", "-q", "origin", "contributors")
+        self.git(self.person, "checkout", "-q", "--detach", "FETCH_HEAD")
+        (self.person / login).mkdir()
+        (self.person / login / "card-dark.png").write_text("by hand")
+        self.commit_and_push(login)
+
+    def pushes_in_between(self, logins):
+        commit, waiting = refresh.commit, list(logins)
+
+        def commit_after_push(message):
+            if waiting:
+                self.push_by_hand(waiting.pop(0))
+            return commit(message)
+        return patch.object(refresh, "commit", side_effect=commit_after_push)
+
+    def build(self, login, text):
+        folder = self.out / login
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "card-dark.png").write_text(text)
+        (folder / ".avatar.png").write_text("not published")
+
+    def tip(self):
+        return self.git(self.origin, "rev-parse", "contributors")
+
+    def commits(self):
+        return int(self.git(self.origin, "rev-list", "--count", "contributors"))
+
+    def published(self):
+        names = self.git(self.origin, "ls-tree", "-r", "--name-only", "contributors").splitlines()
+        return {name: self.git(self.origin, "show", f"contributors:{name}") for name in names}
+
+    def test_every_run_leaves_one_commit_with_all_earlier_cards(self):
+        self.assertEqual(self.commits(), 3)
+        expected = dict(self.by_hand)
+        for login, text in [("alice", "first"), ("dave", "first"), ("alice", "second"), ("bob", "second")]:
+            self.build(login, text)
+            refresh.publish([login], f"Cards for {login}")
+            expected[f"{login}/card-dark.png"] = text
+            self.assertEqual(self.published(), expected)
+            self.assertEqual(self.commits(), 1)
+
+    def test_pushes_by_somebody_else_in_between_are_kept(self):
+        self.build("alice", "first")
+        with self.pushes_in_between(["erin", "frank"]):
+            refresh.publish(["alice"], "Cards for alice")
+        self.assertEqual(self.published(), dict(self.by_hand, **{
+            "alice/card-dark.png": "first", "erin/card-dark.png": "by hand", "frank/card-dark.png": "by hand"}))
+        self.assertEqual(self.commits(), 1)
+
+    def test_no_change_does_not_push(self):
+        before = self.tip()
+        self.build("bob", "by hand")
+        refresh.publish(["bob"], "Same card as the one pushed by hand")
+        self.assertEqual(self.tip(), before)
+        self.build("alice", "first")
+        refresh.publish(["alice"], "Cards for alice")
+        published = self.tip()
+        self.assertNotEqual(published, before)
+        refresh.publish(["alice"], "Cards for alice again")
+        self.assertEqual(self.tip(), published)
+
+    def test_gives_up_without_overwriting_when_every_push_loses(self):
+        others = [f"person-{n}" for n in range(refresh.PUSH_TRIES)]
+        self.build("alice", "first")
+        with self.pushes_in_between(others), self.assertRaises(subprocess.CalledProcessError):
+            refresh.publish(["alice"], "Cards for alice")
+        self.assertEqual(self.published(), dict(self.by_hand, **{f"{o}/card-dark.png": "by hand" for o in others}))
 
 
 class StaleRankTests(unittest.TestCase):

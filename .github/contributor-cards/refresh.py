@@ -11,6 +11,7 @@ SKIP = {"claude"}
 DRY = bool(os.environ.get("DRY"))
 WAIT = int(os.environ.get("CARDS_WAIT", "0"))
 THANKS = "Your Rust Anything badge and cards are"
+PUSH_TRIES = 5
 
 
 def run(*cmd, cwd=None):
@@ -36,7 +37,8 @@ def git(*args):
 def commit(message):
     name = os.environ.get("CARDS_GIT_NAME", "Erkam Yaman")
     email = os.environ.get("CARDS_GIT_EMAIL") or git("config", "user.email").strip()
-    git("-c", f"user.name={name}", "-c", f"user.email={email}", "commit", "-q", "-m", message)
+    return git("-c", f"user.name={name}", "-c", f"user.email={email}",
+               "commit-tree", "-m", message, git("write-tree").strip()).strip()
 
 
 def publish(logins, message):
@@ -45,23 +47,29 @@ def publish(logins, message):
             src = os.path.join(make.OUT, login)
             print(f"DRY would copy {login}/: {sorted(f for f in os.listdir(src) if not f.startswith('.'))}")
         return
-    git("pull", "-q", "--rebase", "origin", "contributors")
-    for login in logins:
-        src = os.path.join(make.OUT, login)
-        dst = os.path.join(BRANCH, login)
-        os.makedirs(dst, exist_ok=True)
-        for f in os.listdir(src):
-            if not f.startswith("."):
-                shutil.copy(os.path.join(src, f), dst)
-    git("add", "-A")
-    if not subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=BRANCH).returncode:
-        return
-    commit(message)
-    try:
-        git("push", "-q", "origin", "HEAD:contributors")
-    except subprocess.CalledProcessError:
-        git("pull", "-q", "--rebase", "origin", "contributors")
-        git("push", "-q", "origin", "HEAD:contributors")
+    for tries_left in reversed(range(PUSH_TRIES)):
+        git("fetch", "-q", "origin", "contributors")
+        newest = git("rev-parse", "FETCH_HEAD").strip()
+        git("checkout", "-q", "--detach", newest)
+        for login in logins:
+            src = os.path.join(make.OUT, login)
+            dst = os.path.join(BRANCH, login)
+            os.makedirs(dst, exist_ok=True)
+            for f in os.listdir(src):
+                if not f.startswith("."):
+                    shutil.copy(os.path.join(src, f), dst)
+        git("add", "--", *logins)
+        if not subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=BRANCH).returncode:
+            return
+        only_commit = commit(message)
+        git("checkout", "-q", "--detach", only_commit)
+        try:
+            git("push", "-q", f"--force-with-lease=refs/heads/contributors:{newest}",
+                "origin", f"{only_commit}:refs/heads/contributors")
+            return
+        except subprocess.CalledProcessError:
+            if not tries_left:
+                raise
 
 
 def comments():
