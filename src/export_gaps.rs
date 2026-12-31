@@ -230,7 +230,10 @@ fn python_import_target(lang: Lang, file: &str, module: &str, files: &[&String])
     let mut folders: Vec<&str> = file.split('/').collect();
     folders.pop();
     let tops = if folders.is_empty() { 1 } else { folders.len() };
-    let mut search: Vec<String> = (0..tops).map(|take| folders[..take].join("/")).collect();
+    let mut search: Vec<String> = (0..tops)
+        .map(|take| folders[..take].join("/"))
+        .filter(|dir| dir.is_empty() || !exists(&format!("{dir}/__init__.py")))
+        .collect();
     for (i, part) in parts.iter().enumerate() {
         let mut package = None;
         for base in &search {
@@ -1685,6 +1688,34 @@ mod tests {
         assert!(
             matches!(shapes.get("f"), Some(Shape::From { .. })),
             "{shapes:?}"
+        );
+    }
+
+    #[test]
+    fn an_absolute_import_does_not_match_a_module_inside_a_package_above_the_file() {
+        let root = crate::app::temp_dir("gaps-py-package-above").unwrap();
+        std::fs::create_dir_all(root.join("pkg/web")).unwrap();
+        std::fs::write(root.join("pkg/__init__.py"), "").unwrap();
+        std::fs::write(root.join("pkg/json.py"), "def loads(s):\n    return s\n").unwrap();
+        std::fs::write(
+            root.join("pkg/web/__init__.py"),
+            "from json import loads\n__all__ = [\"loads\"]\n",
+        )
+        .unwrap();
+        let named = [("pkg/json.py", "loads")];
+        let files = [
+            "pkg/__init__.py".to_string(),
+            "pkg/json.py".to_string(),
+            "pkg/web/__init__.py".to_string(),
+        ];
+        let account = super::account(&root, Lang::Python, &named, &files);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(
+            account
+                .left_out
+                .iter()
+                .any(|l| l.file == "pkg/web/__init__.py" && l.name == "loads"),
+            "{account:?}"
         );
     }
 }
