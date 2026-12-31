@@ -2046,10 +2046,12 @@ fn prepare_ts_transforms(
     std::fs::create_dir_all(&dir)?;
     let mut map = serde_json::Map::new();
     let mut failed = Vec::new();
+    let mut written = 0;
     let mut add = |key: String, source: &str| -> Result<()> {
         match crate::ts::transform::transform(Path::new(&key), source) {
             Ok(Some(js)) => {
-                let out = dir.join(format!("{}.js", map.len()));
+                let out = dir.join(format!("{written}.js"));
+                written += 1;
                 std::fs::write(&out, js).with_context(|| format!("writing {}", out.display()))?;
                 map.insert(key, Value::String(out.to_string_lossy().into_owned()));
             }
@@ -10262,6 +10264,45 @@ def unrelated():
             "the file is parsed once for both its facts and its types"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn each_watched_copy_is_transformed_into_its_own_file() {
+        let scratch = Scratch(crate::app::temp_dir("ts-transforms-watched").unwrap());
+        let dir = scratch.path().canonical().unwrap();
+        let (a, b) = (dir.join("a.ts"), dir.join("b.ts"));
+        std::fs::write(
+            &a,
+            "import './b.ts'\nenum A { One }\nexport const a = A.One\n",
+        )
+        .unwrap();
+        std::fs::write(&b, "enum B { Two }\nexport const b = B.Two\n").unwrap();
+        let reach = dir.join("reach.json");
+        let copies = BTreeMap::from([
+            (&a, "enum A { One }\nexport const watchedA = A.One\n"),
+            (&b, "enum B { Two }\nexport const watchedB = B.Two\n"),
+        ]);
+        std::fs::write(&reach, serde_json::to_string(&copies).unwrap()).unwrap();
+        let mut function = f(&[]);
+        function.file = "a.ts".into();
+        let m: Manifest = serde_json::from_value(serde_json::json!({
+            "schema": crate::bridge::SCHEMA,
+            "root": dir,
+            "unit": "a.ts",
+            "kind": "napi",
+            "crate_name": "a-rs",
+            "exports": [function],
+            "js_only": [],
+        }))
+        .unwrap();
+        let (map, failed) = prepare_ts_transforms(&dir, &m, vec![a.clone()], Some(&reach)).unwrap();
+        assert!(failed.is_empty(), "{failed:?}");
+        let map: BTreeMap<PathBuf, PathBuf> =
+            serde_json::from_str(&std::fs::read_to_string(map).unwrap()).unwrap();
+        for (file, name) in [(&a, "watchedA"), (&b, "watchedB")] {
+            let text = std::fs::read_to_string(&map[file]).unwrap();
+            assert!(text.contains(name), "{}: {text}", file.display());
+        }
     }
 
     #[test]
