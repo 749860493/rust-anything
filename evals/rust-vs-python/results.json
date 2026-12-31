@@ -1,0 +1,171 @@
+{
+ "about": {
+  "date": "2027-01-01",
+  "python": "Python 3.15.0",
+  "rust": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "machine": "Darwin 27.3.0 arm64, 10 cores",
+  "runs": 11,
+  "lines": {
+   "python": 140,
+   "rust": 347
+  }
+ },
+ "programs": {
+  "planets": {
+   "python": {
+    "seconds": 2.5439,
+    "cpu": 2.5238,
+    "memory": 15138816
+   },
+   "rust": {
+    "seconds": 0.0247,
+    "cpu": 0.0225,
+    "memory": 1720320
+   }
+  },
+  "typos": {
+   "python": {
+    "seconds": 2.0235,
+    "cpu": 2.0043,
+    "memory": 12468224
+   },
+   "rust": {
+    "seconds": 0.0605,
+    "cpu": 0.0581,
+    "memory": 2080768
+   }
+  },
+  "route": {
+   "python": {
+    "seconds": 1.0644,
+    "cpu": 1.0566,
+    "memory": 45318144
+   },
+   "rust": {
+    "seconds": 0.0837,
+    "cpu": 0.0797,
+    "memory": 11698176
+   }
+  },
+  "top": {
+   "python": {
+    "seconds": 6.8843,
+    "cpu": 6.7117,
+    "memory": 897433600
+   },
+   "rust": {
+    "seconds": 0.5323,
+    "cpu": 0.5237,
+    "memory": 363724800
+   }
+  },
+  "orders": {
+   "python": {
+    "seconds": 1.2909,
+    "cpu": 1.275,
+    "memory": 13746176
+   },
+   "rust": {
+    "seconds": 0.257,
+    "cpu": 0.2527,
+    "memory": 1900544
+   }
+  },
+  "sales": {
+   "python": {
+    "seconds": 0.9346,
+    "cpu": 0.9207,
+    "memory": 12238848
+   },
+   "rust": {
+    "seconds": 0.261,
+    "cpu": 0.2582,
+    "memory": 1867776
+   }
+  },
+  "words": {
+   "python": {
+    "seconds": 1.5971,
+    "cpu": 1.5892,
+    "memory": 27459584
+   },
+   "rust": {
+    "seconds": 0.4584,
+    "cpu": 0.4547,
+    "memory": 7815168
+   }
+  },
+  "sort": {
+   "python": {
+    "seconds": 1.1249,
+    "cpu": 1.0909,
+    "memory": 348192768
+   },
+   "rust": {
+    "seconds": 0.4568,
+    "cpu": 0.4471,
+    "memory": 123977728
+   }
+  },
+  "logs": {
+   "python": {
+    "seconds": 1.7179,
+    "cpu": 1.6969,
+    "memory": 13451264
+   },
+   "rust": {
+    "seconds": 0.7752,
+    "cpu": 0.7671,
+    "memory": 3817472
+   }
+  },
+  "checksum": {
+   "python": {
+    "seconds": 0.4993,
+    "cpu": 0.4734,
+    "memory": 14630912
+   },
+   "rust": {
+    "seconds": 0.473,
+    "cpu": 0.4681,
+    "memory": 1966080
+   }
+  },
+  "hello": {
+   "python": {
+    "seconds": 0.0152,
+    "cpu": 0.0132,
+    "memory": 11780096
+   },
+   "rust": {
+    "seconds": 0.0032,
+    "cpu": 0.0017,
+    "memory": 1638400
+   }
+  },
+  "typos_threads": {
+   "python": {
+    "seconds": 2.0761,
+    "cpu": 2.0454,
+    "memory": 17317888
+   },
+   "rust": {
+    "seconds": 0.0195,
+    "cpu": 0.1341,
+    "memory": 3375104
+   }
+  },
+  "typos_processes": {
+   "python": {
+    "seconds": 0.5434,
+    "cpu": 4.0443,
+    "memory": 23363584
+   },
+   "rust": {
+    "seconds": 0.0183,
+    "cpu": 0.123,
+    "memory": 3375104
+   }
+  }
+ }
+}

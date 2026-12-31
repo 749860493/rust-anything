@@ -30,4 +30,4 @@ The call into Rust costs about 100-300 ns and the Rust code is much faster than 
 
 Details: [Six languages](/docs/real-world/six-languages).
 
-Step by step: [Python to Rust migration](/docs/migrate/python-to-rust). How it relates to [PyO3](/docs/compare/pyo3).
+Step by step: [Python to Rust migration](/docs/migrate/python-to-rust). Ten programs measured in both languages: [Rust vs Python](/docs/compare/rust-vs-python). How it relates to [PyO3](/docs/compare/pyo3).

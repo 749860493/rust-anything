@@ -103,6 +103,7 @@ Install Rust Anything (npm i -g rust-anything, or cargo install rust-anything) a
 - [PyO3](https://rustanything.ai/docs/compare/pyo3) and [napi-rs](https://rustanything.ai/docs/compare/napi-rs) connect Rust to Python and Node. Rust Anything generates crates that use them and checks the port against the original.
 - [trycmd and snapbox](https://rustanything.ai/docs/compare/trycmd-snapbox) and [Hurl](https://rustanything.ai/docs/compare/hurl) test against output or rules you approve. Rust Anything takes the expected answers from the original program.
 - [GoReplay](https://rustanything.ai/docs/compare/goreplay) copies live HTTP traffic to a test server. Rust Anything compares the answers.
+- [Rust vs Python](https://rustanything.ai/docs/compare/rust-vs-python): ten programs measured with the same output in both languages. Nine ran 2 to 103 times faster in Rust and one no faster, with 2 to 9 times less memory. Also what Python does better, and a program that got 17 times faster by moving one function of 7 lines to Rust
 
 ## Blog
 

@@ -5,7 +5,7 @@ description: A step by step plan for moving Python code to Rust, with the measur
 
 # Python to Rust migration
 
-**Move one function or module at a time, keep the rest in Python, and check every step against the original.** Start with a measurement, because many Python programs are slow for reasons Rust will not fix.
+**Move one function or module at a time, keep the rest in Python, and check every step against the original.** Start with a measurement, because many Python programs are slow for reasons Rust will not fix. How big the gap gets, in ten programs: [Rust vs Python](/docs/compare/rust-vs-python).
 
 ## 1. Find out if Rust can help
 

@@ -145,6 +145,7 @@ export const en = {
       '/docs/compare/trycmd-snapbox': 'trycmd and snapbox',
       '/docs/compare/hurl': 'Hurl',
       '/docs/compare/goreplay': 'GoReplay',
+      '/docs/compare/rust-vs-python': 'Rust vs Python',
       '/docs/reference/cli': 'CLI',
       '/docs/reference/mcp-tools': 'MCP tools',
       '/docs/real-world/overview': 'Overview',
