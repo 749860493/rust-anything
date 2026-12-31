@@ -6786,9 +6786,17 @@ const enc = (v, stack = []) => {
     for (let i = 0; i < items.length; i++) items[i] = enc(v[i], next)
     return items
   }
-  if (typeof Buffer !== 'undefined' && Buffer.isBuffer(v)) return { $buffer: [...v] }
-  if (v instanceof Uint8Array) return { $bytes: [...v] }
-  if (ArrayBuffer.isView(v) && !(v instanceof DataView)) return { $typed: { kind: v.constructor.name, values: [...v].map(x => enc(x, next)) } }
+  const buffer = typeof Buffer !== 'undefined' && Buffer.isBuffer(v)
+  if (buffer || v instanceof Uint8Array) {
+    // A proxy can forward iteration but cannot be the receiver of the built-in values().
+    const bytes = ArrayBuffer.isView(v) ? [...Uint8Array.prototype.values.call(v)] : [...v]
+    return buffer ? { $buffer: bytes } : { $bytes: bytes }
+  }
+  if (ArrayBuffer.isView(v) && !(v instanceof DataView)) {
+    // All typed arrays share values(), including the bigint arrays.
+    const values = Array.from(Uint8Array.prototype.values.call(v), x => enc(x, next))
+    return { $typed: { kind: v.constructor.name, values } }
+  }
   if (v instanceof Map) return { $map: [...v].map(([k, x]) => [enc(k, next), enc(x, next)]) }
   if (v instanceof Set) return { $set: [...v].map(x => enc(x, next)) }
   if (v instanceof Date) return { $date: Number.isNaN(v.getTime()) ? 'Invalid' : v.toISOString() }
@@ -8894,6 +8902,17 @@ for (const T of [Float64Array, Float32Array, Int32Array, Uint8ClampedArray, BigI
 }
 assert(JSON.stringify(enc(new Float64Array([1, 2]))) !== JSON.stringify(enc(new Int32Array([1, 2]))), 'kinds differ')
 assert(round(new Uint8Array([1])) instanceof Uint8Array, 'bytes stay bytes')
+for (const v of [Buffer.from([1, 2]), Uint8Array.of(0, 1, 2, 3).subarray(1, 3)]) {
+  const proxy = new Proxy(v, { get(t, k) { return k === Symbol.iterator ? t[k].bind(t) : t[k] } })
+  assert(same(enc(proxy), enc(v)), 'forwarded ' + v.constructor.name)
+}
+for (const v of [Buffer.from([1, 2]), Uint8Array.of(0, 1, 2, 3).subarray(1, 3), Uint16Array.of(1, 2), Float64Array.of(-0, NaN), BigInt64Array.of(1n, -2n)]) {
+  const expected = enc(v)
+  let calls = 0
+  v[Symbol.iterator] = function* () { calls++; yield 99 }
+  const back = round(v)
+  assert(calls === 0 && same(enc(back), expected), 'indexed ' + v.constructor.name)
+}
 "#
         );
         let Ok(out) = Command::new("node")

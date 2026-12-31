@@ -70,6 +70,8 @@
 
 - Go: `record` preserves invalid UTF-8 bytes in stdout, including output before a panic. Previously a port printing replacement characters could pass `diff`. Record affected cases again to recover the original bytes.
 
+- For TypeScript and JavaScript, a custom iterator on a typed array or Buffer could make `diff` accept the wrong bytes. Record affected cases again and run `refresh` to update how `index.cjs` reads bytes in structured arguments.
+
 - On Windows, `js-compat` now reads fixed offsets such as `TZ=GMT+05:30` as Node does. Local dates and times used to come out in UTC.
 
 - `js-compat` now quotes only the first 1000 UTF-16 code units of a long invalid `BigInt` input followed by `…`, matching Node's error message.

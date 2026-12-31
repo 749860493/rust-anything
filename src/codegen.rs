@@ -2005,8 +2005,12 @@ const enc = (v, key = '', skipToJson = false) => {
   }
   if (v instanceof Date) return { $date: Number.isNaN(v.getTime()) ? 'Invalid' : v.toISOString() }
   if (v instanceof RegExp) return { $regexp: { source: v.source, flags: v.flags } }
-  if (isBuffer(v)) return { $buffer: Array.from(v) }
-  if (v instanceof Uint8Array) return { $bytes: Array.from(v) }
+  const buffer = isBuffer(v)
+  if (buffer || v instanceof Uint8Array) {
+    // A proxy can forward iteration but cannot be the receiver of the built-in values().
+    const bytes = ArrayBuffer.isView(v) ? [...Uint8Array.prototype.values.call(v)] : Array.from(v)
+    return buffer ? { $buffer: bytes } : { $bytes: bytes }
+  }
   if (v instanceof Map) return { $map: [...v].map(([k, x]) => [enc(k), enc(x)]) }
   if (v instanceof Set) return { $set: [...v].map(x => enc(x)) }
   if (!skipToJson && typeof v.toJSON === 'function') return enc(v.toJSON(key), key, true)
@@ -3760,6 +3764,24 @@ assert.equal(patterns[2], shared)
 assert.equal(shared.lastIndex, 2)
 assert.deepEqual(patterns[3], {})
 assert.deepEqual(patterns[4], /c/)
+"#,
+        );
+    }
+
+    #[test]
+    fn the_cjs_wrapper_reads_indexed_bytes() {
+        check_cjs_update(
+            r#"
+load(() => ({ update: raw => {
+  assert.deepEqual(JSON.parse(raw), { bytes: { $bytes: [1, 2] }, buffer: { $buffer: [3, 4] } })
+  return JSON.stringify({ after: {}, error: null, ret: null, stdout: '' })
+} }))
+const bytes = Uint8Array.of(0, 1, 2, 3).subarray(1, 3)
+const buffer = Buffer.from([3, 4])
+const forward = v => new Proxy(v, { get(t, k) { return k === Symbol.iterator ? t[k].bind(t) : t[k] } })
+module.exports.update({ bytes: forward(bytes), buffer: forward(buffer) })
+for (const v of [bytes, buffer]) v[Symbol.iterator] = function* () { yield 99 }
+module.exports.update({ bytes, buffer })
 "#,
         );
     }
