@@ -20,6 +20,17 @@
 
 Rust Anything रिकॉर्ड करता है कि कोई प्रोग्राम क्या करता है, वही इनपुट Rust पर फिर से चलाता है और दिखाता है कि दोनों कहाँ अलग हैं। इसे लोकल चलाएँ, कोडिंग एजेंट के साथ या उसके बिना। न कोई अकाउंट, न टेलीमेट्री।
 
+<p align="center">
+  <a href="https://rustanything.ai/docs/migrate/port-checker">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/port-checker/hi-dark.svg">
+      <img src="assets/port-checker/hi-light.svg" width="880" alt="क्या आपका कोड Rust में भी वही जवाब देता है? फ़ंक्शन पेस्ट करें. Python: round(2.5) = 2. Rust: 2.5_f64.round() = 3.">
+    </picture>
+  </a>
+</p>
+
+<p align="center">ये भी मुफ़्त हैं: <a href="https://rustanything.ai/docs/migrate/speedup-calculator"><b>आपका प्रोग्राम कितना तेज़ हो जाएगा?</b></a> · <a href="https://rustanything.ai/docs/migrate/rewritten-in-rust"><b>Rust में दोबारा लिखे गए 244 प्रोग्राम, और नतीजा क्या रहा</b></a></p>
+
 <table>
 <tr>
 <td width="33%" valign="top">

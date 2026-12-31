@@ -20,6 +20,17 @@
 
 Rust Anything bir programın ne yaptığını kaydeder, aynı girdileri Rust'a karşı yeniden oynatır ve ikisinin nerede ayrıldığını gösterir. Kodlama ajanıyla ya da ajansız, yerelde çalıştırın. Hesap ya da telemetri yok.
 
+<p align="center">
+  <a href="https://rustanything.ai/docs/migrate/port-checker">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/port-checker/tr-dark.svg">
+      <img src="assets/port-checker/tr-light.svg" width="880" alt="Kodunuz Rust'ta da aynı cevabı veriyor mu? Fonksiyonu yapıştırın. Python: round(2.5) = 2. Rust: 2.5_f64.round() = 3.">
+    </picture>
+  </a>
+</p>
+
+<p align="center">Bunlar da ücretsiz: <a href="https://rustanything.ai/docs/migrate/speedup-calculator"><b>Programınız ne kadar hızlanır?</b></a> · <a href="https://rustanything.ai/docs/migrate/rewritten-in-rust"><b>Rust ile yeniden yazılan 244 program ve sonuçları</b></a></p>
+
 <table>
 <tr>
 <td width="33%" valign="top">

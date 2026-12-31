@@ -20,6 +20,17 @@
 
 Rust Anything записывает, что делает программа, воспроизводит те же входные данные на Rust и показывает, где они расходятся. Запускайте его локально, с агентом для программирования или без него. Без аккаунта и телеметрии.
 
+<p align="center">
+  <a href="https://rustanything.ai/docs/migrate/port-checker">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/port-checker/ru-dark.svg">
+      <img src="assets/port-checker/ru-light.svg" width="880" alt="Даёт ли ваш код в Rust тот же ответ? Вставьте функцию. Python: round(2.5) = 2. Rust: 2.5_f64.round() = 3.">
+    </picture>
+  </a>
+</p>
+
+<p align="center">Тоже бесплатно: <a href="https://rustanything.ai/docs/migrate/speedup-calculator"><b>Насколько быстрее станет ваша программа?</b></a> · <a href="https://rustanything.ai/docs/migrate/rewritten-in-rust"><b>244 программы, переписанные на Rust, и что из этого вышло</b></a></p>
+
 <table>
 <tr>
 <td width="33%" valign="top">

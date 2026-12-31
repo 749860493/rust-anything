@@ -20,6 +20,17 @@
 
 Rust Anything programmanyň näme edýändigini ýazga alýar, şol bir girişleri Rust-a garşy gaýtadan işledýär we ikisiniň nirede tapawutlanýandygyny görkezýär. Ony kod ýazýan agent bilen ýa-da agentsiz, ýerli işlediň. Hasap ýa-da telemetriýa ýok.
 
+<p align="center">
+  <a href="https://rustanything.ai/docs/migrate/port-checker">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/port-checker/tk-dark.svg">
+      <img src="assets/port-checker/tk-light.svg" width="880" alt="Koduňyz Rust-da hem şol bir jogaby berýärmi? Funksiýany goýuň. Python: round(2.5) = 2. Rust: 2.5_f64.round() = 3.">
+    </picture>
+  </a>
+</p>
+
+<p align="center">Bular hem mugt: <a href="https://rustanything.ai/docs/migrate/speedup-calculator"><b>Programmaňyz näçe tizlenerdi?</b></a> · <a href="https://rustanything.ai/docs/migrate/rewritten-in-rust"><b>Rust-da täzeden ýazylan 244 programma we netijesi</b></a></p>
+
 <table>
 <tr>
 <td width="33%" valign="top">

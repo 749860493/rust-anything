@@ -20,6 +20,17 @@
 
 Rust Anything은 프로그램이 하는 일을 기록하고, 같은 입력을 Rust에 대고 재생한 뒤, 둘이 어디서 다른지 보여 줍니다. 코딩 에이전트가 있든 없든 로컬에서 실행하세요. 계정도 텔레메트리도 없습니다.
 
+<p align="center">
+  <a href="https://rustanything.ai/docs/migrate/port-checker">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/port-checker/ko-dark.svg">
+      <img src="assets/port-checker/ko-light.svg" width="880" alt="내 코드는 Rust에서도 같은 답을 낼까요? 함수 붙여넣기. Python: round(2.5) = 2. Rust: 2.5_f64.round() = 3.">
+    </picture>
+  </a>
+</p>
+
+<p align="center">이것도 무료: <a href="https://rustanything.ai/docs/migrate/speedup-calculator"><b>내 프로그램은 얼마나 빨라질까요?</b></a> · <a href="https://rustanything.ai/docs/migrate/rewritten-in-rust"><b>Rust로 다시 작성된 프로그램 244개와 그 결과</b></a></p>
+
 <table>
 <tr>
 <td width="33%" valign="top">

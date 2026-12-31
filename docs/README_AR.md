@@ -22,6 +22,17 @@
 
 يسجّل Rust Anything ما يفعله البرنامج، ثم يعيد تشغيل المدخلات نفسها على Rust ويُريك أين يختلف الاثنان. شغّله محليًا، مع وكيل برمجة أو من دونه. لا حساب ولا قياس عن بُعد.
 
+<p align="center">
+  <a href="https://rustanything.ai/docs/migrate/port-checker">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/port-checker/ar-dark.svg">
+      <img src="assets/port-checker/ar-light.svg" width="880" alt="هل يعطي كودك النتيجة نفسها في Rust؟ الصق دالة. Python: round(2.5) = 2. Rust: 2.5_f64.round() = 3.">
+    </picture>
+  </a>
+</p>
+
+<p align="center">مجاني أيضًا: <a href="https://rustanything.ai/docs/migrate/speedup-calculator"><b>كم ستزداد سرعة برنامجك؟</b></a> · <a href="https://rustanything.ai/docs/migrate/rewritten-in-rust"><b>244 برنامجًا أُعيدت كتابتها بلغة Rust، وكيف سار الأمر</b></a></p>
+
 <table>
 <tr>
 <td width="33%" valign="top">

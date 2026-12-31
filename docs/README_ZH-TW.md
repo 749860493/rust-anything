@@ -20,6 +20,17 @@
 
 Rust Anything 錄製一個程式的行為，把同樣的輸入在 Rust 上重播，並告訴你兩者哪裡不一樣。在本機執行，可搭配程式設計代理，也可以不用。不需要帳號，也沒有遙測。
 
+<p align="center">
+  <a href="https://rustanything.ai/docs/migrate/port-checker">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/port-checker/zh-tw-dark.svg">
+      <img src="assets/port-checker/zh-tw-light.svg" width="880" alt="你的程式碼在 Rust 裡會給出同樣的答案嗎？ 貼上一個函式. Python: round(2.5) = 2. Rust: 2.5_f64.round() = 3.">
+    </picture>
+  </a>
+</p>
+
+<p align="center">同樣免費：<a href="https://rustanything.ai/docs/migrate/speedup-calculator"><b>你的程式能快多少？</b></a> · <a href="https://rustanything.ai/docs/migrate/rewritten-in-rust"><b>244 個用 Rust 重寫的程式，以及結果如何</b></a></p>
+
 <table>
 <tr>
 <td width="33%" valign="top">

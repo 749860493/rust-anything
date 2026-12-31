@@ -22,6 +22,17 @@
 
 Rust Anything بىر پروگراممىنىڭ نېمە قىلىدىغانلىقىنى خاتىرىلەيدۇ، ئوخشاش كىرگۈزمىلەرنى Rust قا قايتا ئىجرا قىلىدۇ ۋە ئىككىسىنىڭ قەيەردە پەرقلىنىدىغانلىقىنى كۆرسىتىدۇ. ئۇنى كود يازىدىغان ۋاكالەتچى بىلەن ياكى ۋاكالەتچىسىز، يەرلىكتە ئىجرا قىلىڭ. ھېسابات ياكى تېلېمېترىيە يوق.
 
+<p align="center">
+  <a href="https://rustanything.ai/docs/migrate/port-checker">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/port-checker/ug-dark.svg">
+      <img src="assets/port-checker/ug-light.svg" width="880" alt="كودىڭىز Rust تىمۇ ئوخشاش جاۋاب بېرەمدۇ؟ فۇنكسىيە چاپلاڭ. Python: round(2.5) = 2. Rust: 2.5_f64.round() = 3.">
+    </picture>
+  </a>
+</p>
+
+<p align="center">بۇلارمۇ ھەقسىز: <a href="https://rustanything.ai/docs/migrate/speedup-calculator"><b>پروگراممىڭىز قانچىلىك تېزلىشىدۇ؟</b></a> · <a href="https://rustanything.ai/docs/migrate/rewritten-in-rust"><b>Rust تا قايتا يېزىلغان 244 پروگرامما ۋە نەتىجىسى</b></a></p>
+
 <table>
 <tr>
 <td width="33%" valign="top">

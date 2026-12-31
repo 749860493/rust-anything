@@ -20,6 +20,17 @@
 
 Rust Anything merekam apa yang dilakukan sebuah program, memutar ulang input yang sama terhadap Rust, dan menunjukkan di mana keduanya berbeda. Jalankan secara lokal, dengan atau tanpa coding agent. Tanpa akun dan tanpa telemetri.
 
+<p align="center">
+  <a href="https://rustanything.ai/docs/migrate/port-checker">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/port-checker/id-dark.svg">
+      <img src="assets/port-checker/id-light.svg" width="880" alt="Apakah hasil kode Anda sama di Rust? Tempel fungsi. Python: round(2.5) = 2. Rust: 2.5_f64.round() = 3.">
+    </picture>
+  </a>
+</p>
+
+<p align="center">Gratis juga: <a href="https://rustanything.ai/docs/migrate/speedup-calculator"><b>Berapa kali lebih cepat program Anda nanti?</b></a> · <a href="https://rustanything.ai/docs/migrate/rewritten-in-rust"><b>244 program yang ditulis ulang dengan Rust, dan hasilnya</b></a></p>
+
 <table>
 <tr>
 <td width="33%" valign="top">

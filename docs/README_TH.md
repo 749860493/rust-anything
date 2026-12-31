@@ -20,6 +20,17 @@
 
 Rust Anything บันทึกสิ่งที่โปรแกรมทำ เล่นอินพุตชุดเดิมซ้ำกับ Rust แล้วแสดงให้เห็นว่าทั้งสองต่างกันตรงไหน รันได้บนเครื่องของคุณ จะใช้เอเจนต์เขียนโค้ดหรือไม่ก็ได้ ไม่ต้องมีบัญชีและไม่มีเทเลเมทรี
 
+<p align="center">
+  <a href="https://rustanything.ai/docs/migrate/port-checker">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/port-checker/th-dark.svg">
+      <img src="assets/port-checker/th-light.svg" width="880" alt="โค้ดของคุณให้คำตอบเดิมใน Rust หรือไม่ วางฟังก์ชัน. Python: round(2.5) = 2. Rust: 2.5_f64.round() = 3.">
+    </picture>
+  </a>
+</p>
+
+<p align="center">ฟรีเช่นกัน: <a href="https://rustanything.ai/docs/migrate/speedup-calculator"><b>โปรแกรมของคุณจะเร็วขึ้นแค่ไหน</b></a> · <a href="https://rustanything.ai/docs/migrate/rewritten-in-rust"><b>244 โปรแกรมที่เขียนใหม่ด้วย Rust และผลที่ได้</b></a></p>
+
 <table>
 <tr>
 <td width="33%" valign="top">

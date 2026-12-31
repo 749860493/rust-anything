@@ -20,6 +20,17 @@
 
 Rust Anything は、プログラムの動作を記録し、同じ入力を Rust 側で再生して、両者が食い違う箇所を示します。コーディングエージェントの有無にかかわらず、ローカルで実行できます。アカウントもテレメトリもありません。
 
+<p align="center">
+  <a href="https://rustanything.ai/docs/migrate/port-checker">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/port-checker/ja-dark.svg">
+      <img src="assets/port-checker/ja-light.svg" width="880" alt="あなたのコードは Rust でも同じ答えを返しますか？ 関数を貼り付ける. Python: round(2.5) = 2. Rust: 2.5_f64.round() = 3.">
+    </picture>
+  </a>
+</p>
+
+<p align="center">こちらも無料: <a href="https://rustanything.ai/docs/migrate/speedup-calculator"><b>あなたのプログラムはどれだけ速くなる？</b></a> · <a href="https://rustanything.ai/docs/migrate/rewritten-in-rust"><b>Rust で書き直された 244 のプログラムと、その結果</b></a></p>
+
 <table>
 <tr>
 <td width="33%" valign="top">

@@ -20,6 +20,17 @@
 
 Rust Anything ஒரு program என்ன செய்யுதுன்னு record பண்ணி, அதே inputs-ஐ Rust மேல replay பண்ணி, ரெண்டும் எங்க வேறுபடுதுன்னு காட்டும். Coding agent-ஓடவோ இல்லாமலோ local-ஆ run பண்ணுங்க. Account-உம் இல்ல, telemetry-உம் இல்ல.
 
+<p align="center">
+  <a href="https://rustanything.ai/docs/migrate/port-checker">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/port-checker/ta-dark.svg">
+      <img src="assets/port-checker/ta-light.svg" width="880" alt="உங்க code Rust-லயும் அதே answer தருமா? Function ஒட்டுங்க. Python: round(2.5) = 2. Rust: 2.5_f64.round() = 3.">
+    </picture>
+  </a>
+</p>
+
+<p align="center">இதுவும் இலவசம்: <a href="https://rustanything.ai/docs/migrate/speedup-calculator"><b>உங்க program எவ்வளவு வேகமாகும்?</b></a> · <a href="https://rustanything.ai/docs/migrate/rewritten-in-rust"><b>Rust-ல rewrite பண்ண 244 programs, என்ன ஆச்சு?</b></a></p>
+
 <table>
 <tr>
 <td width="33%" valign="top">

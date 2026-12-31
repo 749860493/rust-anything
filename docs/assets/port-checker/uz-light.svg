@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="356" viewBox="0 0 880 356" role="img" aria-label="Kodingiz Rust'da ham xuddi shu javobni beradimi?">
+<style>
+.t{font:600 33px -apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;fill:#111111;letter-spacing:-0.5px}
+.l{font:400 26px -apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;fill:#5d6166}
+.c{font:400 29px ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace;fill:#111111}
+.a{font:600 29px ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono',monospace;fill:#111111;text-anchor:end}
+.x{fill:#b8321c}
+.b{font:600 26px -apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;fill:#ffffff;text-anchor:middle}
+.n{font:400 22px -apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;fill:#5d6166}
+.p{opacity:0;animation:p 20.4s linear infinite}
+.r{animation:r 20.4s linear infinite}
+.p0,.p0 .r{animation-delay:-1.50s}
+.p1,.p1 .r{animation-delay:1.90s}
+.p2,.p2 .r{animation-delay:5.30s}
+.p3,.p3 .r{animation-delay:8.70s}
+.p4,.p4 .r{animation-delay:12.10s}
+.p5,.p5 .r{animation-delay:15.50s}
+@keyframes p{0%{opacity:0}1.23%{opacity:1}15.69%{opacity:1}16.67%{opacity:0}100%{opacity:0}}
+@keyframes r{0%,3.92%{opacity:0}5.15%{opacity:1}100%{opacity:1}}
+@media (prefers-reduced-motion:reduce){.p,.r{animation:none}.p0{opacity:1}}</style>
+<rect x="1" y="1" width="878" height="354" rx="16" fill="#ffffff" stroke="#dcdcdc" stroke-width="1.5"/>
+<text class="t" x="40" y="68" textLength="722" lengthAdjust="spacingAndGlyphs">Kodingiz Rust'da ham xuddi shu javobni beradimi?</text>
+<path d="M40 98H840M40 166H840M40 234H840" stroke="#dcdcdc" stroke-width="1.5"/>
+<g class="p p0">
+<text class="l" x="40" y="142">Python</text><text class="c" x="196" y="142">round(2.5)</text><text class="a" x="840" y="142">2</text>
+<text class="l" x="40" y="210">Rust</text><text class="c" x="196" y="210">2.5_f64.round()</text><text class="a x r" x="840" y="210">3</text>
+</g>
+<g class="p p1">
+<text class="l" x="40" y="142">JavaScript</text><text class="c" x="196" y="142">[10, 9, 1].sort()</text><text class="a" x="840" y="142">1,10,9</text>
+<text class="l" x="40" y="210">Rust</text><text class="c" x="196" y="210">v.sort()</text><text class="a x r" x="840" y="210">1,9,10</text>
+</g>
+<g class="p p2">
+<text class="l" x="40" y="142">Ruby</text><text class="c" x="196" y="142">-7 / 2</text><text class="a" x="840" y="142">-4</text>
+<text class="l" x="40" y="210">Rust</text><text class="c" x="196" y="210">-7 / 2</text><text class="a x r" x="840" y="210">-3</text>
+</g>
+<g class="p p3">
+<text class="l" x="40" y="142">Java</text><text class="c" x="196" y="142">Math.round(-2.5)</text><text class="a" x="840" y="142">-2</text>
+<text class="l" x="40" y="210">Rust</text><text class="c" x="196" y="210">(-2.5_f64).round()</text><text class="a x r" x="840" y="210">-3</text>
+</g>
+<g class="p p4">
+<text class="l" x="40" y="142">PHP</text><text class="c" x="196" y="142">number_format(1.005, 2)</text><text class="a" x="840" y="142">1.01</text>
+<text class="l" x="40" y="210">Rust</text><text class="c" x="196" y="210">format!(&quot;{:.2}&quot;, 1.005)</text><text class="a x r" x="840" y="210">1.00</text>
+</g>
+<g class="p p5">
+<text class="l" x="40" y="142">Go</text><text class="c" x="196" y="142">json.Marshal(&quot;&lt;&quot;)</text><text class="a" x="840" y="142">&quot;\u003c&quot;</text>
+<text class="l" x="40" y="210">Rust</text><text class="c" x="196" y="210">serde_json::to_string(&quot;&lt;&quot;)?</text><text class="a x r" x="840" y="210">&quot;&lt;&quot;</text>
+</g>
+<rect x="40" y="262" width="272" height="60" rx="10" fill="#111111"/>
+<text class="b" x="176" y="301" textLength="220" lengthAdjust="spacingAndGlyphs">Funksiyani qo'ying</text>
+<text class="n" x="338" y="300" textLength="479" lengthAdjust="spacingAndGlyphs">Bepul, brauzeringizda. Kodingiz o'sha yerda qoladi.</text>
+</svg>

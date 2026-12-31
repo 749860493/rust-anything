@@ -22,6 +22,17 @@
 
 Rust Anything کاری را که یک برنامه انجام می‌دهد ضبط می‌کند، همان ورودی‌ها را روی Rust دوباره اجرا می‌کند و نشان می‌دهد کجا با هم فرق دارند. آن را به‌صورت محلی اجرا کنید، با ایجنت کدنویسی یا بدون آن. بدون حساب کاربری و بدون تله‌متری.
 
+<p align="center">
+  <a href="https://rustanything.ai/docs/migrate/port-checker">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/port-checker/fa-dark.svg">
+      <img src="assets/port-checker/fa-light.svg" width="880" alt="آیا کد شما در Rust همان پاسخ را می‌دهد؟ یک تابع بچسبانید. Python: round(2.5) = 2. Rust: 2.5_f64.round() = 3.">
+    </picture>
+  </a>
+</p>
+
+<p align="center">این‌ها هم رایگان‌اند: <a href="https://rustanything.ai/docs/migrate/speedup-calculator"><b>برنامه‌تان چقدر سریع‌تر می‌شود؟</b></a> · <a href="https://rustanything.ai/docs/migrate/rewritten-in-rust"><b>244 برنامه که با Rust بازنویسی شدند و نتیجهٔ کار</b></a></p>
+
 <table>
 <tr>
 <td width="33%" valign="top">

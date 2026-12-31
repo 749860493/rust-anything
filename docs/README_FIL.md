@@ -20,6 +20,17 @@
 
 Nire-record ng Rust Anything ang ginagawa ng isang programa, nire-replay ang parehong mga input laban sa Rust, at ipinapakita kung saan nagkakaiba ang dalawa. Patakbuhin ito nang lokal, may coding agent man o wala. Walang account o telemetry.
 
+<p align="center">
+  <a href="https://rustanything.ai/docs/migrate/port-checker">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/port-checker/fil-dark.svg">
+      <img src="assets/port-checker/fil-light.svg" width="880" alt="Pareho ba ang sagot ng code mo sa Rust? Mag-paste ng function. Python: round(2.5) = 2. Rust: 2.5_f64.round() = 3.">
+    </picture>
+  </a>
+</p>
+
+<p align="center">Libre rin: <a href="https://rustanything.ai/docs/migrate/speedup-calculator"><b>Gaano ang ibibilis ng programa mo?</b></a> · <a href="https://rustanything.ai/docs/migrate/rewritten-in-rust"><b>244 na programang isinulat muli sa Rust, at ang kinalabasan</b></a></p>
+
 <table>
 <tr>
 <td width="33%" valign="top">

@@ -20,6 +20,17 @@
 
 Rust Anything 录制一个程序的行为，把同样的输入在 Rust 上重放，并告诉你两者哪里不一样。在本地运行，可以搭配编程代理，也可以不用。不需要账号，也没有遥测。
 
+<p align="center">
+  <a href="https://rustanything.ai/docs/migrate/port-checker">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/port-checker/zh-dark.svg">
+      <img src="assets/port-checker/zh-light.svg" width="880" alt="你的代码在 Rust 里会给出同样的答案吗？ 粘贴一个函数. Python: round(2.5) = 2. Rust: 2.5_f64.round() = 3.">
+    </picture>
+  </a>
+</p>
+
+<p align="center">同样免费：<a href="https://rustanything.ai/zh/docs/migrate/speedup-calculator"><b>你的程序能快多少？</b></a> · <a href="https://rustanything.ai/docs/migrate/rewritten-in-rust"><b>244 个用 Rust 重写的程序，以及结果如何</b></a></p>
+
 <table>
 <tr>
 <td width="33%" valign="top">

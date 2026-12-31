@@ -20,6 +20,17 @@
 
 Rust Anything программа эмне кыларын жазып алат, ошол эле киргизүүлөрдү Rust'ка каршы кайра ойнотот жана экөө кайсы жерде айырмаланарын көрсөтөт. Аны коддоо агенти менен же агентсиз жергиликтүү иштетиңиз. Аккаунт да, телеметрия да жок.
 
+<p align="center">
+  <a href="https://rustanything.ai/docs/migrate/port-checker">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/port-checker/ky-dark.svg">
+      <img src="assets/port-checker/ky-light.svg" width="880" alt="Кодуңуз Rust'та да ошол эле жоопту береби? Функцияны чаптаңыз. Python: round(2.5) = 2. Rust: 2.5_f64.round() = 3.">
+    </picture>
+  </a>
+</p>
+
+<p align="center">Булар да акысыз: <a href="https://rustanything.ai/docs/migrate/speedup-calculator"><b>Программаңыз канчалык ылдамдайт?</b></a> · <a href="https://rustanything.ai/docs/migrate/rewritten-in-rust"><b>Rust'та кайра жазылган 244 программа жана жыйынтыгы</b></a></p>
+
 <table>
 <tr>
 <td width="33%" valign="top">

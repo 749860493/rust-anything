@@ -20,6 +20,17 @@
 
 Rust Anything enregistre ce que fait un programme, rejoue les mêmes entrées contre Rust et vous montre où les deux diffèrent. Lancez-le en local, avec ou sans agent de code. Ni compte ni télémétrie.
 
+<p align="center">
+  <a href="https://rustanything.ai/docs/migrate/port-checker">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/port-checker/fr-dark.svg">
+      <img src="assets/port-checker/fr-light.svg" width="880" alt="Votre code donne-t-il la même réponse en Rust ? Collez une fonction. Python: round(2.5) = 2. Rust: 2.5_f64.round() = 3.">
+    </picture>
+  </a>
+</p>
+
+<p align="center">Gratuits aussi : <a href="https://rustanything.ai/docs/migrate/speedup-calculator"><b>Combien de fois plus rapide serait votre programme ?</b></a> · <a href="https://rustanything.ai/docs/migrate/rewritten-in-rust"><b>244 programmes réécrits en Rust, et le résultat</b></a></p>
+
 <table>
 <tr>
 <td width="33%" valign="top">

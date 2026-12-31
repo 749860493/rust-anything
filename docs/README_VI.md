@@ -20,6 +20,17 @@
 
 Rust Anything ghi lại những gì một chương trình làm, phát lại cùng các đầu vào đó trên Rust và cho bạn thấy hai bên khác nhau ở đâu. Chạy cục bộ, có hoặc không có coding agent. Không cần tài khoản, không có telemetry.
 
+<p align="center">
+  <a href="https://rustanything.ai/docs/migrate/port-checker">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/port-checker/vi-dark.svg">
+      <img src="assets/port-checker/vi-light.svg" width="880" alt="Code của bạn có cho cùng kết quả trong Rust không? Dán một hàm. Python: round(2.5) = 2. Rust: 2.5_f64.round() = 3.">
+    </picture>
+  </a>
+</p>
+
+<p align="center">Cũng miễn phí: <a href="https://rustanything.ai/docs/migrate/speedup-calculator"><b>Chương trình của bạn sẽ nhanh hơn bao nhiêu?</b></a> · <a href="https://rustanything.ai/docs/migrate/rewritten-in-rust"><b>244 chương trình được viết lại bằng Rust và kết quả</b></a></p>
+
 <table>
 <tr>
 <td width="33%" valign="top">

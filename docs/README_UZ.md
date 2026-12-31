@@ -20,6 +20,17 @@
 
 Rust Anything dastur nima qilishini yozib oladi, xuddi shu kirish ma'lumotlarini Rust'ga qarshi qayta ishga tushiradi va ikkalasi qayerda farq qilishini ko'rsatadi. Uni kod yozuvchi agent bilan yoki agentsiz, lokal ishga tushiring. Akkaunt ham, telemetriya ham yo'q.
 
+<p align="center">
+  <a href="https://rustanything.ai/docs/migrate/port-checker">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/port-checker/uz-dark.svg">
+      <img src="assets/port-checker/uz-light.svg" width="880" alt="Kodingiz Rust'da ham xuddi shu javobni beradimi? Funksiyani qo'ying. Python: round(2.5) = 2. Rust: 2.5_f64.round() = 3.">
+    </picture>
+  </a>
+</p>
+
+<p align="center">Bular ham bepul: <a href="https://rustanything.ai/docs/migrate/speedup-calculator"><b>Dasturingiz qanchalik tezlashardi?</b></a> · <a href="https://rustanything.ai/docs/migrate/rewritten-in-rust"><b>Rust'da qayta yozilgan 244 ta dastur va natijasi</b></a></p>
+
 <table>
 <tr>
 <td width="33%" valign="top">

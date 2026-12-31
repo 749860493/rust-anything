@@ -20,6 +20,17 @@
 
 Rust Anything программаның нәрсә эшләгәнен яза, шул ук кертү мәгълүматларын Rust'ка каршы кабат эшләтә һәм икесенең кайда аерылганын күрсәтә. Аны кодлау агенты белән яки агентсыз, җирле эшләтегез. Аккаунт та, телеметрия дә юк.
 
+<p align="center">
+  <a href="https://rustanything.ai/docs/migrate/port-checker">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="assets/port-checker/tt-dark.svg">
+      <img src="assets/port-checker/tt-light.svg" width="880" alt="Кодыгыз Rust'та да шул ук җавапны бирәме? Функцияне куегыз. Python: round(2.5) = 2. Rust: 2.5_f64.round() = 3.">
+    </picture>
+  </a>
+</p>
+
+<p align="center">Болар да бушлай: <a href="https://rustanything.ai/docs/migrate/speedup-calculator"><b>Программагыз күпме тизләнер иде?</b></a> · <a href="https://rustanything.ai/docs/migrate/rewritten-in-rust"><b>Rust'та яңадан язылган 244 программа һәм нәтиҗәсе</b></a></p>
+
 <table>
 <tr>
 <td width="33%" valign="top">
