@@ -999,7 +999,9 @@ mod tests {
     fn named_parameter_suffixes_are_rejected_before_axum_route_generation() {
         let error = Route::parse("GET /files/{name}.txt").unwrap_err();
         assert!(
-            error.to_string().contains("path parameters cannot have trailing text"),
+            error
+                .to_string()
+                .contains("path parameters cannot have trailing text"),
             "{error}"
         );
 
