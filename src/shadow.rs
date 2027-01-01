@@ -667,6 +667,30 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
          \x20 }}\n\
          \x20 compare(name, args, want, {{ ok: encoded(result) }})\n\
          }}\n\
+         // A method can return a promise without being declared async. Start both calls in\n\
+         // invocation order and compare the settled results without replacing the caller's promise.\n\
+         function checkMethod(name: string, args: unknown[], expected: unknown, run: () => unknown): void {{\n\
+         \x20 if (!expected || typeof (expected as any).then !== 'function') {{\n\
+         \x20   return check(name, args, {{ ok: encoded(expected) }}, run)\n\
+         \x20 }}\n\
+         \x20 shadowStats.calls++\n\
+         \x20 const ok = (value: unknown) => ({{ ok: encoded(value) }})\n\
+         \x20 let actual: unknown\n\
+         \x20 try {{\n\
+         \x20   const value = run()\n\
+         \x20   actual = value && typeof (value as any).then === 'function'\n\
+         \x20     ? globalThis.Promise.resolve(value).then(ok, portThrown)\n\
+         \x20     : ok(value)\n\
+         \x20 }}\n\
+         \x20 catch (error) {{\n\
+         \x20   actual = portThrown(error)\n\
+         \x20 }}\n\
+         \x20 const finish = (want: unknown): void => {{\n\
+         \x20   if (actual instanceof globalThis.Promise) actual.then(a => compare(name, args, want, a))\n\
+         \x20   else compare(name, args, want, actual)\n\
+         \x20 }}\n\
+         \x20 globalThis.Promise.resolve(expected).then(v => finish(ok(v)), e => finish(thrown(e)))\n\
+         }}\n\
          // What the original threw: its message, its class and the built-in class that one extends.\n\
          function thrown(error: unknown): {{ error: string, error_type: string, error_base?: string }} {{\n\
          \x20 const type = errorType(error)\n\
@@ -786,7 +810,7 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
          \x20 const whole = module.default\n\
          \x20 return name === 'default' && whole !== null && typeof whole === 'object' ? whole.default : module[name] ?? whole?.[name]\n\
          }}\n\
-         return {{ exported, mode, native, shadowStats, onMismatch, report: (m: Mismatch): void => report(m), encoded, thrown, check, call, compares, live }}\n\
+         return {{ exported, mode, native, shadowStats, onMismatch, report: (m: Mismatch): void => report(m), checkMethod, thrown, check, call, compares, live }}\n\
          }})()\n\
          export const shadowStats = {shadow_helper}.shadowStats\n\
          /** Replace the default reporter (console.warn for the first 10 mismatches). */\n\
@@ -889,7 +913,7 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
              \x20     {shadow_helper}.check(`{name}.${{method}}`, args, {shadow_helper}.thrown(error), () => this.#native[method](...args))\n\
              \x20     throw error\n\
              \x20   }}\n\
-             \x20   {shadow_helper}.check(`{name}.${{method}}`, args, {{ ok: {shadow_helper}.encoded(expected) }}, () => this.#native[method](...args))\n\
+             \x20   {shadow_helper}.checkMethod(`{name}.${{method}}`, args, expected, () => this.#native[method](...args))\n\
              \x20   return expected\n\
              \x20 }}\n\
              }}\n",
@@ -2188,6 +2212,82 @@ assert.equal(s.shadowStats.calls, 3)"#,
             String::from_utf8_lossy(&out.stderr)
         );
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hello-world -");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn typescript_shadow_compares_settled_class_results_including_rejections() {
+        if !std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
+        let source = r#"export const negative = new RangeError('negative')
+export let release: (value: number) => void
+export const first = new Promise<number>(resolve => { release = resolve })
+export class Price {
+  read(n: number): Promise<number> {
+    if (n === 0) return first
+    if (n < 0) return Promise.reject(negative)
+    return Promise.resolve(n + 1)
+  }
+}"#;
+        let (root, crate_dir) = bridged("promise-method", "price.ts", source);
+        std::fs::write(
+            crate_dir.join("index.cjs"),
+            r#"exports.Price = class {
+  read(n) {
+    globalThis.calls.push(n)
+    if (n === -1) throw new RangeError('negative')
+    if (n === -2) return Promise.reject(new TypeError('negative'))
+    if (n === 2) return {}
+    return n + 1
+  }
+}"#,
+        )
+        .unwrap();
+        let shadow = super::shadow(&crate_dir, None).unwrap();
+        let out = std::process::Command::new("node")
+            .args([
+                "--no-warnings",
+                "--experimental-strip-types",
+                "--input-type=module",
+                "-e",
+            ])
+            .arg(
+                r#"import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+import { first, release, negative } from './price.ts'
+const s = await import(pathToFileURL(process.argv[1]).href)
+const seen = new Map()
+s.onMismatch(m => seen.set(m.args[0], m))
+globalThis.calls = []
+const p = new s.Price()
+assert.equal(p.read(0), first)
+assert.equal(await p.read(1), 2)
+assert.equal(await p.read(2), 3)
+assert.deepEqual(seen.get(2).expected, { ok: 3 })
+for (const n of [-1, -2]) await assert.rejects(p.read(n), e => e === negative)
+assert.deepEqual(globalThis.calls, [0, 1, 2, -1, -2])
+release(1)
+await new Promise(resolve => setImmediate(resolve))
+assert.deepEqual(s.shadowStats, { calls: 5, mismatches: 2 })
+assert.equal(seen.get(2).fn, 'Price.read')
+assert.equal(seen.get(-2).expected.error_type, 'RangeError')
+assert.equal(seen.get(-2).actual.error_type, 'TypeError')"#,
+            )
+            .arg(&shadow.path)
+            .current_dir(&root)
+            .env("RUST_ANYTHING_MODE", "shadow")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

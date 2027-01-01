@@ -52,6 +52,11 @@ that is not limited to data, are refused too.
 Types are read from JSDoc `@param {T}` and `@returns {T}` tags, or from a `.d.ts` file next to the
 source.
 
+When a TypeScript or JavaScript class method returns a promise, `shadow` returns
+that same promise to the caller. It calls the port immediately so consecutive
+calls reach both instances in the same order. Once both results settle, it
+compares the values or errors. This also covers methods written without `async`.
+
 For local classes, `analyze` and `bridge` follow named export lists such as
 `class Counter { ... } export { Counter as Tally }`. They read JSDoc on constructors
 and instance methods. An assignment such as `this.count = 0` in a JavaScript
