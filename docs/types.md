@@ -60,6 +60,12 @@ reports the blocker when the unit has no bridgeable exports. To compare the
 math inside a class like `Vector3`, expose a function that takes component
 values and returns plain data, then check the class separately with its callers.
 
+When a TypeScript or JavaScript constructor throws in shadow mode, the caller
+receives the original exception. For example, if `new Counter(-1)` throws a
+`RangeError` but the port accepts the input or throws a `TypeError`, the shadow
+reports a `Counter constructor` mismatch. With `record --messages`, a different
+error message also counts. Constructor mismatches stay out of the journal.
+
 | Source type | Port type | Notes |
 |---|---|---|
 | `{string}`, `{String}` | `String` | |
