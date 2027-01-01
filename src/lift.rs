@@ -1857,6 +1857,7 @@ impl<'a> EscapeScan<'a> {
 /// this is dropped (a failed lift, a panic and a finished lift alike).
 struct HiddenOriginal {
     moved: Vec<(PathBuf, PathBuf)>,
+    kept: Vec<PathBuf>,
 }
 
 const HIDDEN_SUFFIX: &str = ".rust-anything-hidden";
@@ -2171,6 +2172,7 @@ impl HiddenOriginal {
             }
         }
         let mut targets: Vec<PathBuf> = Vec::new();
+        let mut kept: Vec<PathBuf> = Vec::new();
         for word in run.iter().filter(|w| !w.starts_with('-')) {
             let Ok(path) = repo.join(word).canonical() else {
                 continue;
@@ -2185,10 +2187,8 @@ impl HiddenOriginal {
             if name == "rust" || name == ".git" || name.ends_with(HIDDEN_SUFFIX) {
                 continue;
             }
-            if wrapper_paths
-                .iter()
-                .any(|w| w == &path || path.starts_with(w))
-            {
+            if wrapper_paths.contains(&path) {
+                push_in_repo(repo, path, &mut kept);
                 continue;
             }
             let mut candidate = repo.to_path_buf();
@@ -2204,9 +2204,11 @@ impl HiddenOriginal {
                     break;
                 }
             }
-            if let Some(hide_path) = chosen
-                && !targets.iter().any(|t| hide_path.starts_with(t))
-            {
+            let Some(hide_path) = chosen else {
+                push_in_repo(repo, path, &mut kept);
+                continue;
+            };
+            if !targets.iter().any(|t| hide_path.starts_with(t)) {
                 targets.retain(|t| !t.starts_with(&hide_path));
                 targets.push(hide_path);
             }
@@ -2258,7 +2260,10 @@ impl HiddenOriginal {
                 refuse_leftover(parent)?;
             }
         }
-        let mut hidden = HiddenOriginal { moved: Vec::new() };
+        let mut hidden = HiddenOriginal {
+            moved: Vec::new(),
+            kept,
+        };
         for top in targets {
             let mut target = top.clone().into_os_string();
             target.push(HIDDEN_SUFFIX);
@@ -2402,21 +2407,28 @@ fn replay_detail(
     passed: usize,
     total: usize,
     hidden: &[String],
+    kept: &[String],
     fell_back: Option<usize>,
     wrapper: Option<&str>,
 ) -> String {
     let via = wrapper
         .map(|w| format!(" through wrapper `{w}` (did not run bare)"))
         .unwrap_or_default();
+    let (moved, stayed) = (hidden.join(", "), kept.join(", "));
     format!(
-        "{}/{} cases pass against the lifted binary{} with the original hidden ({}). {}",
+        "{}/{} cases pass against the lifted binary{} with the original {}. {}",
         passed,
         total,
         via,
-        if hidden.is_empty() {
-            "nothing in the repository was named by the recorded command, so nothing could be hidden".to_string()
-        } else {
-            format!("moved away for the run: {}", hidden.join(", "))
+        match (hidden.is_empty(), kept.is_empty()) {
+            (true, true) => "hidden (nothing in the repository was named by the recorded command, so nothing could be hidden)".to_string(),
+            (true, false) => format!(
+                "not hidden (the wrapper needs every path the recorded command names: {stayed})"
+            ),
+            (false, true) => format!("hidden (moved away for the run: {moved})"),
+            (false, false) => format!(
+                "hidden except what the wrapper needs (moved away for the run: {moved}; kept in place: {stayed})"
+            ),
         },
         match fell_back {
             Some(n) => format!("{n} {} fell back to the original", cases(n)),
@@ -2733,11 +2745,13 @@ fn lift_app_dir(opts: &LiftOptions) -> Result<LiftOutcome> {
     }
 
     let target_dir = app_dir.join("target");
+    let mut built = false;
     let before = if library {
         crate::library::cargo_build_lib(&app_dir, Some(&target_dir))
             .and_then(|()| crate::library::replay(&repo, &state, None))
     } else {
         front_door::cargo_build(&app_dir, Some(&target_dir)).and_then(|exe| {
+            built = true;
             let build = replay_build(wrapper_words, &exe);
             app::replay(&ReplayOptions {
                 case: None,
@@ -2753,7 +2767,10 @@ fn lift_app_dir(opts: &LiftOptions) -> Result<LiftOutcome> {
         Err(_) => None,
     };
     match before {
-        Err(e) => blockers.push(format!("the front door does not build: {e:#}")),
+        Err(e) => blockers.push(match wrapper_display.filter(|_| built) {
+            Some(w) => format!("the front door does not run through wrapper `{w}`: {e:#}"),
+            None => format!("the front door does not build: {e:#}"),
+        }),
         Ok(replay) => {
             if replay.passed != replay.total {
                 blockers.push(format!(
@@ -2765,9 +2782,12 @@ fn lift_app_dir(opts: &LiftOptions) -> Result<LiftOutcome> {
             }
             match &replay.fallback {
                 None => blockers.push(replay.partial_fallback.as_ref().map_or_else(
-                    || {
-                        "the front door does not report its fallbacks (src/original.rs changed?)"
-                            .to_string()
+                    || match wrapper_display {
+                        Some(w) => format!(
+                            "the front door does not report its fallbacks through wrapper `{w}`: the wrapper has to start the program it is given and pass its environment on (or src/original.rs changed)"
+                        ),
+                        None => "the front door does not report its fallbacks (src/original.rs changed?)"
+                            .to_string(),
                     },
                     ToString::to_string,
                 )),
@@ -3048,6 +3068,7 @@ fn lift_app_dir(opts: &LiftOptions) -> Result<LiftOutcome> {
             }
             let hidden = HiddenOriginal::hide(&repo, &run, wrapper_words)?;
             let names = hidden.names(&repo);
+            let kept = relative_to(&repo, &hidden.kept);
             let build = replay_build(wrapper_words, &exe);
             let replay = app::replay(&ReplayOptions {
                 case: None,
@@ -3077,6 +3098,7 @@ fn lift_app_dir(opts: &LiftOptions) -> Result<LiftOutcome> {
                         replay.passed,
                         replay.total,
                         &names,
+                        &kept,
                         answered,
                         wrapper_display,
                     ),
@@ -5722,9 +5744,9 @@ mod tests {
             replay_in_ci_detail(&one_across),
             "rust/app/tests/app_cases.rs runs the cases with trycmd on `cargo test`, which does not check the float tolerance, and skips the 1 case a normalizer that spans lines rewrote: run `rust-anything app replay <repo> --build <the binary>` in CI for those"
         );
-        assert!(replay_detail(2, 2, &[], None, None).contains("did not report fallback"));
+        assert!(replay_detail(2, 2, &[], &[], None, None).contains("did not report fallback"));
         assert_eq!(
-            replay_detail(2, 3, &["tcli.py".to_string()], Some(1), None),
+            replay_detail(2, 3, &["tcli.py".to_string()], &[], Some(1), None),
             "2/3 cases pass against the lifted binary with the original hidden (moved away for the run: tcli.py). 1 case fell back to the original"
         );
         assert_eq!(
@@ -5732,6 +5754,7 @@ mod tests {
                 1,
                 1,
                 &["greet.py".to_string()],
+                &[],
                 Some(0),
                 Some("./with-home.sh"),
             ),
@@ -6372,6 +6395,63 @@ mod tests {
         }
 
         std::fs::remove_dir_all(&outside).unwrap();
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[test]
+    fn replay_line_says_which_recorded_files_stay_for_the_wrapper() {
+        let repo = crate::app::temp_dir("lift-hide-kept").unwrap();
+        let repo = repo.canonical().unwrap();
+        for dir in ["greet", "src"] {
+            std::fs::create_dir_all(repo.join(dir)).unwrap();
+        }
+        for file in [
+            "wrap.sh",
+            "greet.py",
+            "greet/wrap.sh",
+            "greet/__main__.py",
+            "src/cli.py",
+        ] {
+            std::fs::write(repo.join(file), "").unwrap();
+        }
+        let line = |run: &str, wrapper: &str| {
+            let words = |text: &str| crate::app::shell_split(text).unwrap();
+            let hidden = HiddenOriginal::hide(&repo, &words(run), Some(&words(wrapper))).unwrap();
+            replay_detail(
+                1,
+                1,
+                &hidden.names(&repo),
+                &relative_to(&repo, &hidden.kept),
+                Some(0),
+                Some(wrapper),
+            )
+            .replace('\\', "/")
+        };
+        for (run, wrapper, expected) in [
+            (
+                "./wrap.sh python3 greet.py",
+                "./wrap.sh",
+                "the original hidden except what the wrapper needs (moved away for the run: greet.py; kept in place: wrap.sh)",
+            ),
+            (
+                "greet/wrap.sh python3 ./greet",
+                "greet/wrap.sh",
+                "the original not hidden (the wrapper needs every path the recorded command names: greet/wrap.sh, greet)",
+            ),
+            (
+                "./wrap.sh python3 greet.py",
+                "sh -c 'exec python3 \"$0\"' ./greet.py",
+                "the original hidden except what the wrapper needs (moved away for the run: wrap.sh; kept in place: greet.py)",
+            ),
+            (
+                "./wrap.sh ./src python3 src/cli.py",
+                "./wrap.sh ./src",
+                "the original hidden except what the wrapper needs (moved away for the run: src/cli.py; kept in place: wrap.sh, src)",
+            ),
+        ] {
+            let line = line(run, wrapper);
+            assert!(line.contains(expected), "{line}");
+        }
         std::fs::remove_dir_all(&repo).unwrap();
     }
 

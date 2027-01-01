@@ -360,6 +360,9 @@ rust-anything app lift .
   place while the original's entry point is moved away, `rust/app/tests/app_cases.rs` is marked
   `#[ignore]` (pointing CI at `rust-anything app replay <repo> --build "<wrapper> <the binary>"`),
   and the lift checklist, JSON output and `rust/audit.jsonl` note that the binary did not run bare.
+  A path the recorded command names stays in place when the wrapper needs it, such as a folder
+  that holds the wrapper, and the checklist lists it. So keep the wrapper outside a folder the
+  recorded command runs (`python3 ./greet`), or the replay runs with the original still there.
 - The checked crates are copied back through a journal, `rust/lift-commit.json`, which keeps the
   checked copy until the lift is logged in `rust/audit.jsonl`. A lift that stops while copying
   back or at its final build (Ctrl-C, a CI timeout) is finished by the next `app lift`, and a

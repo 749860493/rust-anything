@@ -1564,6 +1564,29 @@ fn lift_replays_cases_through_wrapper_command() {
         "{without_json}"
     );
 
+    for (wrapper, reason) in [
+        (
+            "./no-such-wrapper",
+            "the front door does not run through wrapper `./no-such-wrapper`",
+        ),
+        (
+            "python3 greet.py",
+            "the front door does not report its fallbacks through wrapper `python3 greet.py`",
+        ),
+    ] {
+        let refused = common::cli()
+            .args(["app", "lift", repo.to_str().unwrap(), "--wrapper", wrapper])
+            .arg("--json")
+            .output()
+            .unwrap();
+        let refused: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+        assert_eq!(refused["lifted"], false, "{refused}");
+        assert!(
+            refused["blockers"].to_string().contains(reason),
+            "{refused}"
+        );
+    }
+
     // With `--wrapper`, lifting succeeds, hides the original entry point while keeping the
     // wrapper runnable, and names the wrapper in the lift report and audit log.
     let with_wrapper = common::cli()
