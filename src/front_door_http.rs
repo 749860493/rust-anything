@@ -46,6 +46,10 @@ impl Route {
                 && !path.contains('#'),
             "route `{text}`: give `METHOD /path` (axum syntax: /users/{{id}}, /files/{{*rest}}), `/path` for any method, or `*`; query strings and fragments are not part of wired route paths"
         );
+        ensure!(
+            !has_named_parameter_suffix(path),
+            "route `{text}`: named path parameters must end their segment; Axum 0.8 does not support parameter suffixes such as `{{name}}.txt`"
+        );
         Ok(Route {
             method,
             path: path.to_string(),
@@ -62,6 +66,27 @@ impl Route {
     fn has_params(&self) -> bool {
         self.path.contains('{')
     }
+}
+
+/// Axum 0.8's pinned Matchit version does not support suffixes after named parameters.
+fn has_named_parameter_suffix(path: &str) -> bool {
+    path.split('/').any(|segment| {
+        let mut rest = segment;
+        while let Some(start) = rest.find('{') {
+            if rest[start..].starts_with("{{") {
+                rest = &rest[start + 2..];
+                continue;
+            }
+            let Some(end) = rest[start..].find('}').map(|offset| start + offset) else {
+                break;
+            };
+            if !rest[start..].starts_with("{*") && !rest[end + 1..].is_empty() {
+                return true;
+            }
+            rest = &rest[end + 1..];
+        }
+        false
+    })
 }
 
 /// Rejects routes another unit already answers, and a path both for any method and for one.
@@ -968,6 +993,18 @@ mod tests {
         let connect = Route::parse("CONNECT /tunnel").unwrap();
         assert_eq!(method_fn(&trace.method), "trace");
         assert_eq!(method_fn(&connect.method), "connect");
+    }
+
+    #[test]
+    fn named_parameter_suffixes_are_rejected_before_axum_route_generation() {
+        let error = Route::parse("GET /files/{name}.txt").unwrap_err();
+        assert!(
+            error.to_string().contains("named path parameters must end their segment"),
+            "{error}"
+        );
+
+        assert!(Route::parse("GET /users/id{id}").is_ok());
+        assert!(Route::parse("GET /files/{{name}}.txt").is_ok());
     }
 
     #[test]
