@@ -147,6 +147,10 @@ python3 rust-anything/evals/rust-vs-python/run.py
 
 Yes, for work that your own Python code does step by step. In our ten programs the gap went from 103 times down to nothing. It is small when Python already calls C code, and it doesn't matter while a program waits for a database or the network.
 
+### Why is my Rust slower than my Python?
+
+Most often it's a debug build. Start the program with `cargo run --release`. We sorted 249 public questions about slow Rust by cause, and this was one in four. [What the others were](/blog/why-is-my-rust-slow).
+
 ### Is Rust harder than Python?
 
 Yes. You write more code, decide about types and ownership, and wait for the compiler. In return the compiler finds many mistakes before your users do.
