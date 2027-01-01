@@ -270,11 +270,11 @@ pub fn replay(
             .wrap(&cmd, false)?;
         }
         let mut report = Report::default();
-        while let Some(mut bytes) =
+        while let Some(bytes) =
             line(&mut reader).context("trace must be newline-terminated and at most 1 MiB")?
         {
-            if report.cases == 0 && bytes.starts_with(b"\xef\xbb\xbf") {
-                bytes.drain(..3);
+            if report.cases > 0 && bytes.starts_with(b"\xef\xbb\xbf") {
+                anyhow::bail!("invalid trace at case {}", report.cases + 1);
             }
             report.cases += 1;
             ensure!(expected.is_none_or(|n| report.cases <= n), "extra trace");
@@ -514,5 +514,39 @@ print('{"output":"o"}', flush=True)
         let report = report.unwrap();
         assert_eq!((report.cases, report.matched), (1, 1), "{report:?}");
         assert!(report.failures.is_empty(), "{report:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bom_is_only_allowed_on_the_first_trace_line() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::app::temp_dir("trace-bom").unwrap();
+        let script = dir.join("reply.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nread line\nprintf '{\"call\":\"api\",\"request\":\"abc\"}\\n'\nread reply\nprintf '{\"output\":\"done\"}\\n'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let line = "{\"input\":\"x\",\"events\":[{\"call\":\"api\",\"request\":\"abc\",\"reply\":\"secret\"}],\"output\":\"done\"}";
+        let run = |bytes: &[u8]| {
+            replay(
+                bytes,
+                script.to_str().unwrap(),
+                Duration::from_secs(2),
+                true,
+                None,
+            )
+        };
+        let report = run(format!("\u{feff}{line}\n").as_bytes()).unwrap();
+        assert_eq!((report.cases, report.matched), (1, 1), "{report:?}");
+        assert!(report.failures.is_empty(), "{report:?}");
+        assert!(
+            run(format!("\u{feff}\u{feff}{line}\n").as_bytes()).is_err(),
+            "two leading BOMs are not a valid trace"
+        );
+        let err = run(format!("{line}\n\u{feff}{line}\n").as_bytes()).unwrap_err();
+        assert!(err.to_string().contains("invalid trace at case 2"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
