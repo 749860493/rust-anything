@@ -1,0 +1,175 @@
+{
+ "about": {
+  "date": "2027-01-01",
+  "c": "Apple clang version 21.0.0 (clang-2100.5.3.3)",
+  "rust": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+  "flags": [
+   "-O3",
+   "-ffp-contract=off",
+   "-Wall",
+   "-Wextra"
+  ],
+  "machine": "Darwin 27.3.0 arm64, 10 cores",
+  "runs": 15,
+  "lines": {
+   "c": 419,
+   "cpp": 263,
+   "rust": 315
+  }
+ },
+ "programs": {
+  "planets": {
+   "c": {
+    "seconds": 0.3131,
+    "cpu": 0.3121,
+    "memory": 1474560
+   },
+   "cpp": {
+    "seconds": 0.3495,
+    "cpu": 0.348,
+    "memory": 1490944
+   },
+   "rust": {
+    "seconds": 0.2022,
+    "cpu": 0.2009,
+    "memory": 1720320
+   }
+  },
+  "typos": {
+   "c": {
+    "seconds": 0.0354,
+    "cpu": 0.0338,
+    "memory": 1785856
+   },
+   "cpp": {
+    "seconds": 0.0325,
+    "cpu": 0.0315,
+    "memory": 1998848
+   },
+   "rust": {
+    "seconds": 0.0323,
+    "cpu": 0.0313,
+    "memory": 2048000
+   }
+  },
+  "route": {
+   "c": {
+    "seconds": 0.0615,
+    "cpu": 0.0603,
+    "memory": 4898816
+   },
+   "cpp": {
+    "seconds": 0.0953,
+    "cpu": 0.0943,
+    "memory": 8421376
+   },
+   "rust": {
+    "seconds": 0.078,
+    "cpu": 0.0768,
+    "memory": 11698176
+   }
+  },
+  "top": {
+   "c": {
+    "seconds": 0.4146,
+    "cpu": 0.4121,
+    "memory": 179240960
+   },
+   "cpp": {
+    "seconds": 0.3835,
+    "cpu": 0.3776,
+    "memory": 362266624
+   },
+   "rust": {
+    "seconds": 0.4459,
+    "cpu": 0.4426,
+    "memory": 275775488
+   }
+  },
+  "sales": {
+   "c": {
+    "seconds": 0.1359,
+    "cpu": 0.1345,
+    "memory": 1490944
+   },
+   "cpp": {
+    "seconds": 0.1688,
+    "cpu": 0.1674,
+    "memory": 1507328
+   },
+   "rust": {
+    "seconds": 0.182,
+    "cpu": 0.1805,
+    "memory": 1769472
+   }
+  },
+  "words": {
+   "c": {
+    "seconds": 0.5008,
+    "cpu": 0.4986,
+    "memory": 7569408
+   },
+   "cpp": {
+    "seconds": 0.5004,
+    "cpu": 0.4988,
+    "memory": 6209536
+   },
+   "rust": {
+    "seconds": 0.4449,
+    "cpu": 0.4436,
+    "memory": 7815168
+   }
+  },
+  "sort": {
+   "c": {
+    "seconds": 0.8469,
+    "cpu": 0.8447,
+    "memory": 75743232
+   },
+   "cpp": {
+    "seconds": 0.769,
+    "cpu": 0.7663,
+    "memory": 185778176
+   },
+   "rust": {
+    "seconds": 0.4082,
+    "cpu": 0.4043,
+    "memory": 123977728
+   }
+  },
+  "logs": {
+   "c": {
+    "seconds": 0.3319,
+    "cpu": 0.3306,
+    "memory": 1474560
+   },
+   "cpp": {
+    "seconds": 0.3089,
+    "cpu": 0.3071,
+    "memory": 1490944
+   },
+   "rust": {
+    "seconds": 0.3829,
+    "cpu": 0.3817,
+    "memory": 1720320
+   }
+  },
+  "hello": {
+   "c": {
+    "seconds": 0.0025,
+    "cpu": 0.0014,
+    "memory": 1474560
+   },
+   "cpp": {
+    "seconds": 0.0021,
+    "cpu": 0.0012,
+    "memory": 1490944
+   },
+   "rust": {
+    "seconds": 0.0022,
+    "cpu": 0.0013,
+    "memory": 1638400
+   }
+  }
+ }
+}

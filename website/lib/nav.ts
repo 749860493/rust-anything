@@ -122,6 +122,7 @@ export const docsNav: NavGroup[] = [
       { title: 'Hurl', path: '/docs/compare/hurl' },
       { title: 'GoReplay', path: '/docs/compare/goreplay' },
       { title: 'Rust vs Python', path: '/docs/compare/rust-vs-python' },
+      { title: 'Rust vs C and C++', path: '/docs/compare/rust-vs-c' },
     ],
   },
   {
