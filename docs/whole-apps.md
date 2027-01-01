@@ -492,7 +492,8 @@ ambiguous JSON before resolving pointers.
   before relying on the recording. Other fields, headers and side effects keep their existing
   comparisons.
 - `app replay --case 04-confirm` executes and checks all cases through `04-confirm`, including
-  the cancellation. It does not replay just the steps that capture an ID.
+  the cancellation. If `02-read.toml` is missing, replay counts `02-read` as a failure
+  even when the other three steps pass. Cases after `04-confirm` are outside the selection.
 - Flow inputs are not mutated into traps. Other inputs and the unknown-route trap retain their
   existing behavior. Without `flow`, paths and single-case replay behave as before.
 
