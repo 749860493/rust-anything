@@ -17,6 +17,8 @@ use syn::visit::Visit;
 const CONFIG: &str = r#"disallowed-methods = [
     { path = "std::process::Command::new", reason = "lift-command" },
     { path = "std::env::current_exe", reason = "lift-self" },
+    { path = "std::env::args", reason = "lift-args" },
+    { path = "std::env::args_os", reason = "lift-args" },
     { path = "std::os::unix::process::CommandExt::exec", reason = "lift-exec" },
     { path = "std::os::unix::process::CommandExt::process_group", reason = "lift-builder" },
     { path = "std::os::unix::process::CommandExt::uid", reason = "lift-builder" },
@@ -44,6 +46,9 @@ pub(super) enum Program {
     /// What `current_exe` returned: the binary starts itself. Holds where that call ends, for
     /// Clippy's answer whether it is the one of `std::env`.
     SelfExe(usize),
+    /// A word of the process's own command line: its user chose the program. Holds where the call
+    /// of `args` or `args_os` ends, for Clippy's answer whether it is the one of `std::env`.
+    UserWord(usize),
     /// A path that ends in the name of one of the binaries the lift ships.
     Product,
     /// Anything else: the lift cannot tell whether it is the original.
@@ -271,6 +276,7 @@ impl Probe<'_> {
                         .find_map(|note| match note["message"].as_str()? {
                             "lift-command" => Some(Kind::New),
                             "lift-self" => Some(Kind::CurrentExe),
+                            "lift-args" => Some(Kind::Args),
                             "lift-exec" => Some(Kind::Exec),
                             "lift-builder" => Some(Kind::Builder),
                             _ => None,
@@ -372,6 +378,7 @@ enum Kind {
     Builder,
     Exec,
     CurrentExe,
+    Args,
 }
 
 /// Methods that hand on the path they are called on, or the result it is in.
@@ -397,6 +404,25 @@ const KEEPS_PATH: [&str; 20] = [
     "to_string_lossy",
     "into_owned",
 ];
+
+/// Iterator methods that hand on some of the items unchanged. `peekable` is not one: `peek_mut`
+/// can replace an item.
+const KEEPS_ITEMS: [&str; 8] = [
+    "skip",
+    "take",
+    "skip_while",
+    "take_while",
+    "step_by",
+    "rev",
+    "fuse",
+    "filter",
+];
+
+/// Methods that pick one item of an iterator.
+const PICKS_ITEM: [&str; 6] = ["next", "next_back", "nth", "nth_back", "last", "find"];
+
+/// Methods of a list that hand on its items.
+const READS_LIST: [&str; 4] = ["collect", "iter", "first", "get"];
 
 type Sites = BTreeMap<usize, (usize, Kind)>;
 
@@ -432,7 +458,7 @@ impl Syntax {
     fn classify(&self, path: &Path, sites: &Sites, spawns: &mut Spawns) {
         for (&end, &(line, kind)) in sites {
             match kind {
-                Kind::Builder | Kind::CurrentExe => continue,
+                Kind::Builder | Kind::CurrentExe | Kind::Args => continue,
                 Kind::Exec if self.fresh(end, sites) => continue,
                 Kind::Exec => {
                     spawns.insert((path.to_owned(), line, Program::Unknown));
@@ -441,6 +467,11 @@ impl Syntax {
                     let program = match self.programs.get(&end) {
                         Some(Program::SelfExe(call))
                             if !matches!(sites.get(call), Some((_, Kind::CurrentExe))) =>
+                        {
+                            Program::Unknown
+                        }
+                        Some(Program::UserWord(call))
+                            if !matches!(sites.get(call), Some((_, Kind::Args))) =>
                         {
                             Program::Unknown
                         }
@@ -517,6 +548,10 @@ impl<'ast> Visit<'ast> for Syntax {
         self.visit_pat(&local.pat);
         if let Some(name) = sole_name(&local.pat) {
             self.bind(name, held);
+        } else if let syn::Pat::Ident(name) = &local.pat
+            && local.init.as_ref().is_some_and(|i| iterates_words(&i.expr))
+        {
+            self.bind(&name.ident, held);
         }
     }
 
@@ -549,9 +584,10 @@ impl Syntax {
         self.programs.insert(end, program);
     }
 
-    /// What an expression says about the program it names: a string literal keeps its text, and a
-    /// path or a local is known when it holds the running binary or one the lift ships. Anything
-    /// else stays unknown, so the lift still refuses it.
+    /// What an expression says about the program it names: a string literal keeps its text, a path
+    /// is known by its last part, and a local is known when it holds one of these, the running
+    /// binary or a word of the command line. Anything else stays unknown, so the lift still
+    /// refuses it.
     fn program(&self, expr: &Expr) -> Program {
         match expr {
             Expr::Reference(shared) if shared.mutability.is_none() => self.program(&shared.expr),
@@ -575,15 +611,37 @@ impl Syntax {
             },
             Expr::MethodCall(call) => match (call.method.to_string().as_str(), call.args.first()) {
                 ("join" | "with_file_name", Some(name)) => self.path(name),
+                ("map", Some(Expr::Closure(closure))) => self.mapped(closure),
                 (method, _) if KEEPS_PATH.contains(&method) => self.path(&call.receiver),
+                (method, _) if KEEPS_ITEMS.contains(&method) || PICKS_ITEM.contains(&method) => {
+                    match self.path(&call.receiver) {
+                        Program::Literal(name) => Program::Literal(name),
+                        held => user_word(held),
+                    }
+                }
+                (method, _) if READS_LIST.contains(&method) => user_word(self.path(&call.receiver)),
                 _ => Program::Unknown,
             },
+            Expr::Index(list) => user_word(self.path(&list.expr)),
             _ => Program::Unknown,
         }
     }
 
-    /// `program` for a path, where a literal says something only as the name of a binary the lift
-    /// ships (`bridge`, `bridge.exe`).
+    /// What a closure makes of each item, as long as its parameters hide no known local.
+    fn mapped(&self, closure: &syn::ExprClosure) -> Program {
+        let mut parameters = Names::default();
+        for input in &closure.inputs {
+            parameters.visit_pat(input);
+        }
+        let hides = |name| self.locals.iter().any(|held| held.contains_key(name));
+        if parameters.0.iter().any(hides) {
+            return Program::Unknown;
+        }
+        self.path(&closure.body)
+    }
+
+    /// `program` for a path, where a literal may be the name of a binary the lift ships (`bridge`,
+    /// `bridge.exe`).
     fn path(&self, expr: &Expr) -> Program {
         match self.program(expr) {
             Program::Literal(name)
@@ -593,7 +651,6 @@ impl Syntax {
             {
                 Program::Product
             }
-            Program::Literal(_) => Program::Unknown,
             known => known,
         }
     }
@@ -630,6 +687,44 @@ impl Syntax {
                 _ => None,
             };
         }
+    }
+}
+
+/// The names a pattern binds.
+#[derive(Default)]
+struct Names(Vec<String>);
+
+impl<'ast> Visit<'ast> for Names {
+    fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+        self.0.push(pat.ident.to_string());
+        syn::visit::visit_pat_ident(self, pat);
+    }
+}
+
+/// An item of what a call without arguments returned. Only `args` and `args_os` pass Clippy's
+/// answer for it.
+fn user_word(held: Program) -> Program {
+    match held {
+        Program::SelfExe(call) | Program::UserWord(call) => Program::UserWord(call),
+        _ => Program::Unknown,
+    }
+}
+
+/// Whether an expression is the process's own words, still as an iterator. A local of that type
+/// can be `mut`: nothing but another iterator over them fits into it.
+fn iterates_words(expr: &Expr) -> bool {
+    match expr {
+        Expr::Paren(paren) => iterates_words(&paren.expr),
+        Expr::Call(call) => {
+            call.args.is_empty()
+                && matches!(&*call.func, Expr::Path(func) if func.path.segments.last()
+                    .is_some_and(|name| name.ident == "args" || name.ident == "args_os"))
+        }
+        Expr::MethodCall(call) => {
+            KEEPS_ITEMS.contains(&call.method.to_string().as_str())
+                && iterates_words(&call.receiver)
+        }
+        _ => false,
     }
 }
 

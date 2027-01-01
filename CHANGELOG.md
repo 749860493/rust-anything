@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `app lift` takes a port that starts a program its user names, as `env`, `time` and `xargs` do, when the name comes straight from `std::env::args` or `args_os` (#3353). A path that ends in a literal, such as `folder.join("git")`, is judged by that name like a plain literal. Both are listed in the checklist, and the original's interpreter and program still fail.
+
 - `app lift --wrapper <command>` (and `wrapper` in the MCP tool `app_lift`) replays the front door and staged binary through a wrapper command with the binary path appended as its next argument, so recordings made through a wrapper script can be lifted (#3354). The wrapper stays runnable while the original's entry point is hidden, the generated `rust/app/tests/app_cases.rs` is marked `#[ignore = ...]` naming `rust-anything app replay`, and the wrapper is reported in the lift checklist, JSON output, `replay-report.md` and `rust/audit.jsonl`.
 - A whole app ported by hand: `gate` builds the port's program itself before it replays the recorded cases. It used to run the program the last full `app replay --build` had saved, so after an edit without a new build it tested the old program and could pass. In a fresh checkout nothing was saved, so there, and in the GitHub Action, it always failed. The build goes by the content of the files, not by their dates, and cargo runs inside `rust/`, so `rust/.cargo/config.toml` and `rust/rust-toolchain.toml` count.
 - `gate` of such a port no longer takes the original for the port: `app replay --build "node cli.js"` with the recorded command itself is not saved as the port's build, and `gate --build` refuses it. A saved script or packaged copy counts only for the code it passed with.

@@ -334,7 +334,10 @@ rust-anything app lift .
   A process that runs the original's interpreter or program blocks the lift, and so does one whose
   program the scan cannot tell. It can tell a string literal, the app itself
   (`std::env::current_exe()`) and a path that ends in the name of a binary the lifted crates build,
-  also through a `let` without `mut`, and lists the process. Then
+  also through a `let` without `mut`, and lists the process. A path is judged by its last part
+  when that is a literal (`folder.join("git")`), so `python3` still fails. A program that comes
+  straight from the command line (`std::env::args().nth(1)`) passes with a warning, because the
+  user chose it. Then
   the final replay runs with the files the recorded command names (their top-level folder) moved
   out of the way and put back afterwards, so a front door that still shells out to the original
   fails its cases. The checklist prints how many cases passed and which files were hidden; when the

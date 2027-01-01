@@ -1831,6 +1831,9 @@ impl<'a> EscapeScan<'a> {
                     exec::Program::SelfExe(_) => warnings.push(format!(
                         "{at}: starts itself from `current_exe`: a single executable answers its own roles"
                     )),
+                    exec::Program::UserWord(_) => warnings.push(format!(
+                        "{at}: starts the program its user names on the command line: the user chose it, not the port"
+                    )),
                     exec::Program::Product => warnings.push(format!(
                         "{at}: starts a binary the lifted app ships: a product entry point, not the original"
                     )),
@@ -3950,6 +3953,9 @@ mod tests {
         let itself = "starts itself";
         let ships = "starts a binary the lifted app ships";
         let refused = "spawns a process whose program is not a string literal";
+        let original = "starts `node`, the original's interpreter or program";
+        let installed = "starts the process `git`";
+        let user = "starts the program its user names on the command line";
         let cases = [
             (
                 itself,
@@ -3972,7 +3978,7 @@ mod tests {
                 r#"fn f() { Command::new(env::current_exe().unwrap().with_file_name("bridge")); }"#,
             ),
             (
-                refused,
+                original,
                 r#"fn f() { let exe = env::current_exe().unwrap().with_file_name("node"); Command::new(exe); }"#,
             ),
             (
@@ -3980,12 +3986,84 @@ mod tests {
                 r#"fn f() { let exe = ["bridge", "/usr/bin/node"][1]; Command::new(exe); }"#,
             ),
             (
-                refused,
+                original,
                 r#"fn f(dir: &Path) { let node = dir.join("node"); Command::new(node); }"#,
             ),
             (
-                refused,
+                "starts `tcli`, the original's interpreter or program",
                 r#"fn f(dir: &Path) { let tcli = dir.join("tcli"); Command::new(tcli); }"#,
+            ),
+            (
+                installed,
+                r#"fn f(dir: &Path) { let git = dir.join("git"); Command::new(git); }"#,
+            ),
+            (
+                installed,
+                r#"fn f(all: &std::ffi::OsStr, me: &Path) -> Option<()> { let path = env::split_paths(all).map(|dir| dir.join("git")).find(|path| path != me)?; Command::new(path); None }"#,
+            ),
+            (
+                original,
+                r#"fn f(all: &std::ffi::OsStr) -> Option<()> { let path = env::split_paths(all).map(|dir| dir.join("node")).find(|path| path.is_file())?; Command::new(path); None }"#,
+            ),
+            (
+                refused,
+                r#"fn f(dir: &Path, name: &str) { let exe = dir.join(name); Command::new(exe); }"#,
+            ),
+            (
+                refused,
+                r#"fn f(dir: &Path) { let mut exe = dir.join("git"); exe.set_file_name("node"); Command::new(exe); }"#,
+            ),
+            (
+                refused,
+                r#"fn f(all: Vec<PathBuf>) { let exe = env::current_exe().unwrap(); let other = all.into_iter().map(|exe| exe).next().unwrap(); Command::new(other); drop(exe); }"#,
+            ),
+            (
+                refused,
+                r#"fn f() { let part = Path::new("/usr/node/git").iter().nth(2).unwrap(); Command::new(part); }"#,
+            ),
+            (
+                user,
+                r#"fn f() -> Option<()> { let mut words = env::args_os().skip(2); Command::new(words.next()?).args(words); None }"#,
+            ),
+            (
+                user,
+                r#"fn f() { let words: Vec<String> = env::args().skip(1).collect(); Command::new(&words[0]).args(&words[1..]); }"#,
+            ),
+            (
+                user,
+                r#"use std::env::args_os; fn f() { let Some(program) = args_os().nth(1) else { return }; Command::new(program); }"#,
+            ),
+            (
+                user,
+                r#"fn f(dir: &Path) { let name = env::args().nth(1).unwrap(); Command::new(dir.join(name)); }"#,
+            ),
+            (
+                refused,
+                r#"fn f() { let mut program = env::args().nth(1).unwrap(); program = "node".into(); Command::new(program); }"#,
+            ),
+            (
+                refused,
+                r#"fn f() { let mut words: Vec<String> = env::args().collect(); words[1] = "node".into(); Command::new(&words[1]); }"#,
+            ),
+            (
+                refused,
+                r#"fn f() { let mut words = env::args().peekable(); *words.peek_mut().unwrap() = "node".into(); Command::new(words.next().unwrap()); }"#,
+            ),
+            (
+                refused,
+                r#"fn f() { let program = env::args().nth(1).unwrap_or_else(|| "node".into()); Command::new(program); }"#,
+            ),
+            (
+                original,
+                r#"fn f() { let program = env::args().map(|_| "node".to_string()).next().unwrap(); Command::new(program); }"#,
+            ),
+            (
+                refused,
+                r#"fn args() -> std::vec::IntoIter<String> { vec!["-v".to_string(), "node".to_string()].into_iter() } fn f() { let mut words = args().skip(1); Command::new(words.next().unwrap()); }"#,
+            ),
+            (
+                refused,
+                r#"fn f() { let exe = env::current_exe().unwrap(); let part = exe.iter().nth(1).unwrap(); Command::new(part); }"#,
             ),
             (
                 refused,
