@@ -284,7 +284,7 @@ export const faqText: typeof FAQ_TEXT = {
 export const questions: typeof PRO_FAQ = [
   {
     q: 'Pro có thêm gì so với CLI miễn phí?',
-    a: 'CLI miễn phí đo một lần chạy, ghi lại bản gốc, so sánh bản chuyển và chạy gate. Pro thêm [khoảng tăng tốc sát thực tế và chi phí token](/pro#worth-it) dựa trên các bản chuyển đã ghi nhận, [tra cứu crate Rust](/pro#lookup) cho package npm và PyPI, [skill chuyển đổi](/pro#skills) cho coding agent của bạn và [bài kiểm tra bảo mật chạy trên máy bạn](/pro#security).',
+    a: 'CLI miễn phí đo một lần chạy, ghi lại bản gốc, so sánh bản chuyển và chạy gate. Pro thêm [khoảng tăng tốc sát thực tế và chi phí token](/pro#worth-it) dựa trên các bản chuyển đã ghi nhận, [tra cứu crate Rust](/pro#lookup) cho 392 thư viện JavaScript, Python, Java, Go, PHP, C# và Ruby, [skill chuyển đổi](/pro#skills) cho coding agent của bạn và [bài kiểm tra bảo mật chạy trên máy bạn](/pro#security).',
   },
   {
     q: 'Có cần Pro để kiểm chứng một bản chuyển không?',
@@ -308,7 +308,7 @@ export const questions: typeof PRO_FAQ = [
   },
   {
     q: 'Pro có hỗ trợ các dependency của tôi không?',
-    a: 'Chỉ mục trên Pro server có các package npm và PyPI. Một số package không có crate Rust nào thay thế trực tiếp. Nếu một dependency cụ thể ảnh hưởng đến quyết định của bạn, hãy [hỏi chúng tôi xem đã có chưa](mailto:hello@rustanything.ai?subject=Pro%20package%20coverage) trước khi mua.',
+    a: 'Chỉ mục trên Pro server có 392 thư viện JavaScript, Python, Java, Go, PHP, C# và Ruby. Một số package không có crate Rust nào thay thế trực tiếp. Nếu một dependency cụ thể ảnh hưởng đến quyết định của bạn, hãy [hỏi chúng tôi xem đã có chưa](mailto:hello@rustanything.ai?subject=Pro%20package%20coverage) trước khi mua.',
   },
   {
     q: 'Pro server nhận được những gì?',

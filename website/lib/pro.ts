@@ -11,6 +11,7 @@ export const PORTAL_URL = 'https://polar.sh/rust-anything/portal'
 export const PRO = { monthly: 19, days90: 27, yearly: 190 }
 export const LAUNCH = { code: 'XMAS9', monthly: 9 }
 export const TEAM_SEAT = { monthly: 25 }
+export const LIBRARIES = 392
 
 // Public facts only. License verification and paid tools stay on the Pro service.
 export const PLANS = {

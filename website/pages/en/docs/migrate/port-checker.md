@@ -1,5 +1,6 @@
 <script>
 import PortChecker from "../../../../components/docs/PortChecker" with { island: "load" }
+import ProCard from "../../../../components/docs/ProCard" with { island: "load" }
 </script>
 
 ---
@@ -10,6 +11,8 @@ description: "Before you convert Python, JavaScript, Java, C#, Go, PHP or Ruby t
 # Rust port checker
 
 **Paste a function and see which lines give another answer in Rust, with an input that shows it.** The check runs in your browser. Your code isn't sent anywhere.
+
+<ProCard />
 
 <PortChecker />
 

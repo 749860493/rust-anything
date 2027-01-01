@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { check, EXAMPLES, guess, type Language, RULES } from '../lib/portcheck'
+import { LIBRARIES } from '../lib/pro'
 
 const PATH = '/docs/migrate/port-checker'
 
@@ -35,6 +36,19 @@ test('port checker opens an example for the chosen language', async ({ page }) =
   await checker.getByRole('combobox').selectOption('go')
   await expect(checker.getByRole('textbox')).toHaveValue(EXAMPLES.go)
   await expect(checker.getByRole('status')).toContainText('3 lines can answer differently')
+})
+
+test('port checker shows a way to Pro above the tool', async ({ page }) => {
+  for (const width of [320, 390, 1440]) {
+    await page.setViewportSize({ width, height: 844 })
+    await page.goto(PATH)
+    const card = page.getByRole('link', { name: 'See Pro' })
+    await expect(card).toContainText(`${LIBRARIES} libraries`)
+    expect((await card.boundingBox())!.y).toBeLessThan((await page.locator('#port-checker').boundingBox())!.y)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+  }
+  await page.getByRole('link', { name: 'See Pro' }).click()
+  await page.waitForURL('**/pro#lookup')
 })
 
 test('port checker recognizes its examples and leaves ordinary lines alone', () => {

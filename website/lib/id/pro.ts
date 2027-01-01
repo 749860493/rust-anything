@@ -284,7 +284,7 @@ export const faqText: typeof FAQ_TEXT = {
 export const questions: typeof PRO_FAQ = [
   {
     q: 'Apa kelebihan Pro dibanding CLI gratis?',
-    a: 'CLI gratis mengukur satu eksekusi, merekam aslinya, membandingkan port, dan menjalankan gate. Pro menambahkan [rentang percepatan yang realistis dan biaya token](/pro#worth-it) dari port yang sudah tercatat, [pencarian crate Rust](/pro#lookup) untuk package npm dan PyPI, [skill migrasi](/pro#skills) untuk agenmu, dan [pemeriksaan keamanan yang berjalan lokal](/pro#security).',
+    a: 'CLI gratis mengukur satu eksekusi, merekam aslinya, membandingkan port, dan menjalankan gate. Pro menambahkan [rentang percepatan yang realistis dan biaya token](/pro#worth-it) dari port yang sudah tercatat, [pencarian crate Rust](/pro#lookup) untuk 392 library JavaScript, Python, Java, Go, PHP, C#, dan Ruby, [skill migrasi](/pro#skills) untuk agenmu, dan [pemeriksaan keamanan yang berjalan lokal](/pro#security).',
   },
   {
     q: 'Perlukah Pro untuk memverifikasi port?',
@@ -308,7 +308,7 @@ export const questions: typeof PRO_FAQ = [
   },
   {
     q: 'Apakah Pro mencakup dependency proyek saya?',
-    a: 'Indeks di server Pro mencakup package npm dan PyPI. Sebagian package tidak punya padanan langsung di Rust. Kalau keputusanmu bergantung pada satu dependency tertentu, [tanyakan dulu ketersediaannya](mailto:hello@rustanything.ai?subject=Pro%20package%20coverage) sebelum berlangganan.',
+    a: 'Indeks di server Pro mencakup 392 library JavaScript, Python, Java, Go, PHP, C#, dan Ruby. Sebagian package tidak punya padanan langsung di Rust. Kalau keputusanmu bergantung pada satu dependency tertentu, [tanyakan dulu ketersediaannya](mailto:hello@rustanything.ai?subject=Pro%20package%20coverage) sebelum berlangganan.',
   },
   {
     q: 'Data apa yang diterima server Pro?',
