@@ -1,7 +1,8 @@
 import { securityChecks } from '../../lib/proSecurity'
 import { proSkills } from '../../lib/proSkills'
-import { CHECKOUT_URL, LAUNCH, PRO, TEAM_SEAT, WALLET_ZONES, type Period } from '../../lib/pro'
+import { CHECKOUT_URL, COMPANY_PACK, LAUNCH, PRO, TEAM_SEAT, WALLET_ZONES, type Period } from '../../lib/pro'
 import { fill, withLocale } from '../../lib/locales'
+import { COMPANY_PAGE } from '../../lib/offers'
 import { CheckIcon } from '../site/icons'
 import { Lights, Tree } from '../xmas/Xmas'
 import PayWays, { PAY_TEXT } from './PayWays'
@@ -68,6 +69,12 @@ export const PRICING_TEXT = {
         'Billed {yearly} annually. Twelve regular monthly payments total {monthlyYear}. If eligible, staying on the monthly Christmas price costs {launchYear} over 12 months. All totals before tax.',
     },
   },
+  company: {
+    name: 'Company pack',
+    once: 'once',
+    action: 'See the company pack',
+    benefits: ['Two ports, no seats', 'All {skills} skills as files in your repository', 'A handover your team keeps'],
+  },
   team: {
     name: 'Team',
     seats: '2–25 seats',
@@ -91,9 +98,9 @@ export const PRICING_TEXT = {
 }
 export type PricingText = typeof PRICING_TEXT
 
-function Benefits({ items }: { items: string[] }) {
+function Benefits({ items, place = 'md:row-start-5' }: { items: string[]; place?: string }) {
   return (
-    <ul className="mb-1 space-y-2.5 md:row-start-5 border-t border-line pt-4 text-sm leading-relaxed">
+    <ul className={`mb-1 space-y-2.5 ${place} border-t border-line pt-4 text-sm leading-relaxed`}>
       {items.map((item) => (
         <li key={item} className="flex items-start gap-2.5">
           <CheckIcon className="mt-1 size-4 shrink-0 text-good" />
@@ -220,40 +227,58 @@ export default function Pricing({
               ))}
             </div>
           </section>
-          <section aria-labelledby="plan-team" className={plan}>
-            <div className="flex flex-wrap items-center gap-3">
-              <h3 id="plan-team" className="text-xl font-semibold">{t.team.name}</h3>
-              <span className="rounded-full bg-brand-soft px-2.5 py-1 text-xs font-semibold">{t.team.seats}</span>
-            </div>
-            <div className="text-sm text-muted">
-              <p>
-                <span className={amount}>${TEAM_SEAT.monthly}</span>
-                <span className="ms-1 inline-block">{t.team.per}</span>
+          <div className="min-w-0 bg-card md:col-span-2 lg:row-span-6 lg:grid lg:grid-rows-subgrid lg:gap-y-4">
+            <section
+              aria-labelledby="plan-company"
+              className="flex min-w-0 flex-col gap-4 p-5 pt-7 sm:p-6 sm:pt-7 md:grid md:grid-cols-2 md:gap-x-8 md:p-4 md:pt-7 lg:row-span-4 lg:grid-rows-subgrid xl:gap-x-12 xl:p-6 xl:pt-7"
+            >
+              <h3 id="plan-company" className="text-xl font-semibold">{t.company.name}</h3>
+              <p className="text-sm text-muted">
+                <span className={amount}>${COMPANY_PACK}</span> <span className="ms-1">{t.company.once}</span>
               </p>
-              <p className="mt-1">{t.team.note}</p>
+              <a href={COMPANY_PAGE.path} className={`${secondary} block md:row-start-3`}>{t.company.action}</a>
+              <Benefits
+                items={t.company.benefits.map((item) => fill(item, values))}
+                place="md:col-start-2 md:row-span-3 md:row-start-1 md:border-t-0 md:pt-1"
+              />
+            </section>
+            <div className="grid gap-px border-t border-line bg-line md:grid-cols-2 lg:row-span-2 lg:grid-rows-[repeat(5,auto)_1fr]">
+              <section aria-labelledby="plan-team" className={plan}>
+                <div className="flex flex-wrap items-center gap-3">
+                  <h3 id="plan-team" className="text-xl font-semibold">{t.team.name}</h3>
+                  <span className="rounded-full bg-brand-soft px-2.5 py-1 text-xs font-semibold">{t.team.seats}</span>
+                </div>
+                <div className="text-sm text-muted">
+                  <p>
+                    <span className={amount}>${TEAM_SEAT.monthly}</span>
+                    <span className="ms-1 inline-block">{t.team.per}</span>
+                  </p>
+                  <p className="mt-1">{t.team.note}</p>
+                </div>
+                <a
+                  href="mailto:hello@rustanything.ai?subject=Rust%20Anything%20Team%20quote"
+                  className={`${secondary} block`}
+                >
+                  {t.team.action}
+                </a>
+                <Benefits items={t.team.benefits} />
+              </section>
+              <section aria-labelledby="plan-enterprise" className={plan}>
+                <div className="flex flex-wrap items-center gap-3">
+                  <h3 id="plan-enterprise" className="text-xl font-semibold">{t.enterprise.name}</h3>
+                  <span className="rounded-full bg-brand-soft px-2.5 py-1 text-xs font-semibold">{t.enterprise.seats}</span>
+                </div>
+                <p className="text-base font-medium leading-snug md:self-center">{t.enterprise.note}</p>
+                <a
+                  href="mailto:hello@rustanything.ai?subject=Rust%20Anything%20Enterprise"
+                  className={`${secondary} block`}
+                >
+                  {t.enterprise.action}
+                </a>
+                <Benefits items={t.enterprise.benefits} />
+              </section>
             </div>
-            <a
-              href="mailto:hello@rustanything.ai?subject=Rust%20Anything%20Team%20quote"
-              className={`${secondary} block`}
-            >
-              {t.team.action}
-            </a>
-            <Benefits items={t.team.benefits} />
-          </section>
-          <section aria-labelledby="plan-enterprise" className={plan}>
-            <div className="flex flex-wrap items-center gap-3">
-              <h3 id="plan-enterprise" className="text-xl font-semibold">{t.enterprise.name}</h3>
-              <span className="rounded-full bg-brand-soft px-2.5 py-1 text-xs font-semibold">{t.enterprise.seats}</span>
-            </div>
-            <p className="text-base font-medium leading-snug md:self-center">{t.enterprise.note}</p>
-            <a
-              href="mailto:hello@rustanything.ai?subject=Rust%20Anything%20Enterprise"
-              className={`${secondary} block`}
-            >
-              {t.enterprise.action}
-            </a>
-            <Benefits items={t.enterprise.benefits} />
-          </section>
+          </div>
         </div>
         <PayWays t={t.pay} locale={locale} />
       </div>

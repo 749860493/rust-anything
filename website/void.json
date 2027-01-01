@@ -29,6 +29,8 @@
       "/terms": "/en/terms",
       "/kvkk": "/en/kvkk",
       "/verify": "/en/verify",
+      "/companies": "/en/companies",
+      "/companies/license": "/en/company-license",
       "/sponsor": "/en/sponsor",
       "/docs/*": "/en/docs/:splat",
       "/blog": "/en/blog",

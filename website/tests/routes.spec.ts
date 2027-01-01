@@ -5,7 +5,7 @@ import { docPages } from '../scripts/pages.mjs'
 
 test('all published pages, translations and search results resolve', async ({ page }) => {
   test.setTimeout(150_000)
-  const routes = ['/', '/about', '/contact', '/brand', '/verify', '/pro', '/pro/setup', '/zh/pro', '/zh/pro/setup', '/vi/pro', '/vi/pro/setup', '/id/pro', '/id/pro/setup', '/privacy', '/terms', '/kvkk', ...OFFER_PAGES.map((entry) => entry.path)]
+  const routes = ['/', '/about', '/contact', '/brand', '/verify', '/pro', '/pro/setup', '/zh/pro', '/zh/pro/setup', '/vi/pro', '/vi/pro/setup', '/id/pro', '/id/pro/setup', '/privacy', '/terms', '/kvkk', '/companies/license', ...OFFER_PAGES.map((entry) => entry.path)]
   for (const { code } of LOCALES) {
     if (code !== 'en') routes.push('/' + code)
     routes.push(...docPages(code).map((entry: { route: string }) => entry.route))

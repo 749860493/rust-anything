@@ -58,6 +58,7 @@ for (const p of [
   "/privacy",
   "/terms",
   "/kvkk",
+  "/companies/license",
   ...OFFER_PAGES.map((page) => page.path),
   "/blog",
 ])

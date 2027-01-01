@@ -7,7 +7,8 @@ import { CLICK_COUNTER } from '../lib/events.ts'
 import { defineMiddleware } from 'void'
 import monaSans from '@fontsource-variable/mona-sans/files/mona-sans-latin-wdth-normal.woff2?url'
 import { DESCRIPTION, REPO_URL, SITE_ORIGIN } from '../lib/site.ts'
-import { offerPage, OFFER_PAGES } from '../lib/offers.ts'
+import { companyOffers } from '../lib/companies.ts'
+import { COMPANY_PAGE, offerPage, OFFER_PAGES } from '../lib/offers.ts'
 import { BLOG, postAt, posts } from '../lib/blog.ts'
 import { publicPath } from '../lib/nav.ts'
 import { LOCALES, hasTranslation, localeInfo, localeOf, stripLocale, withLocale } from '../lib/locales.ts'
@@ -36,7 +37,7 @@ const LOCALE_LINKS = (rest: string) =>
   LOCALES.filter((l) => hasTranslation(rest, l.code)).map((l) => `<link rel="alternate" hreflang="${l.lang}" href="${SITE_ORIGIN}${withLocale(rest, l.code)}">`).join('') +
   `<link rel="alternate" hreflang="x-default" href="${SITE_ORIGIN}${withLocale(rest, 'en')}">`
 
-const ENGLISH_ONLY = new Set(['/about', '/contact', '/brand', '/pro', '/pro/setup', '/verify', '/privacy', '/terms', '/kvkk', ...OFFER_PAGES.map((page) => page.path), BLOG.path, ...posts.map((post) => post.path)])
+const ENGLISH_ONLY = new Set(['/about', '/contact', '/brand', '/pro', '/pro/setup', '/verify', '/privacy', '/terms', '/kvkk', '/companies/license', ...OFFER_PAGES.map((page) => page.path), BLOG.path, ...posts.map((post) => post.path)])
 
 const PRO_QUESTIONS: Record<string, typeof PRO_FAQ> = { zh, vi, id }
 
@@ -149,7 +150,8 @@ function structuredData(path: string, title: string, description: string, html: 
       ],
     })
   }
-  if (offerPage(rest)) {
+  const offer = offerPage(rest)
+  if (offer) {
     return jsonLd({
       '@context': 'https://schema.org',
       '@graph': [
@@ -164,6 +166,8 @@ function structuredData(path: string, title: string, description: string, html: 
           author: AUTHOR,
           publisher: { '@id': ORG_ID },
         },
+        ...faqPage(url, (offer.questions ?? []).map(({ q, a }) => ({ q, a: a.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1') }))),
+        ...(offer === COMPANY_PAGE ? companyOffers() : []),
       ],
     })
   }

@@ -1,4 +1,4 @@
-import { LAUNCH, MCP_URL, PLANS, PORTAL_URL, PRO, TEAM_SEAT } from './pro.ts'
+import { COMPANY_CHECKOUT, COMPANY_PACK, LAUNCH, MCP_URL, PLANS, PORTAL_URL, PRO, TEAM_SEAT } from './pro.ts'
 import { PRO_FAQ } from './proFaq.ts'
 import { SAMPLE_VERDICT } from './proSample.ts'
 import { securityChecks } from './proSecurity.ts'
@@ -76,6 +76,7 @@ ${list(PRO_WHEN_NOT)}
 | Pro monthly | $${PRO.monthly} per month. $${LAUNCH.monthly} per month with ${LAUNCH.code} for the first 100 people who use it, kept while subscribed | [Checkout on Polar](${PLANS.pro.monthly.checkout}) |
 | Pro 90 days | $${PRO.days90} once, does not renew | [Checkout on Polar](${PLANS.pro.days90.checkout}) |
 | Pro yearly | $${PRO.yearly} per year | [Checkout on Polar](${PLANS.pro.yearly.checkout}) |
+| Company pack | $${COMPANY_PACK} once for one company and two ports, does not renew${COMPANY_CHECKOUT ? '' : '. Not on sale yet'} | [Company pack](${ORIGIN}/companies) |
 | Team | $${TEAM_SEAT.monthly} per seat per month, 2 to 25 seats | Quote from hello@rustanything.ai |
 | Enterprise | 26 seats or more | Quote from hello@rustanything.ai |
 

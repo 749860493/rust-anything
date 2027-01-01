@@ -121,6 +121,16 @@ export const pricing: PricingText = {
         'Thanh toán {yearly} mỗi năm. Trả theo tháng với giá gốc thì 12 tháng là {monthlyYear}. Nếu bạn được hưởng giá Giáng sinh theo tháng và giữ gói liên tục, 12 tháng là {launchYear}. Tất cả đều chưa gồm thuế.',
     },
   },
+  company: {
+    name: 'Gói công ty',
+    once: 'trả một lần',
+    action: 'Xem gói công ty (tiếng Anh)',
+    benefits: [
+      'Hai bản chuyển, không tính theo số người',
+      'Toàn bộ {skills} skill dưới dạng tệp trong kho mã nguồn của bạn',
+      'Tài liệu bàn giao ở lại với nhóm của bạn',
+    ],
+  },
   team: {
     name: 'Nhóm',
     seats: '2–25 người',

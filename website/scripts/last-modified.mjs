@@ -7,6 +7,7 @@ const PAGE = /^website\/pages\/([^/]+)\/(.+?)(?:\.island\.tsx|\.md)$/
 const PARTS = {
   index: ['website/components/landing/'],
   pro: ['website/components/pro/', 'website/lib/pro'],
+  companies: ['website/components/offers/CompaniesPage', 'website/lib/companies'],
   sponsor: ['website/components/offers/SponsorPage', 'website/components/offers/ReadmePicture', 'website/lib/sponsor'],
 }
 const DATE = /^\d{4}-\d{2}-\d{2}$/
@@ -15,7 +16,7 @@ const git = (...args) =>
   execFileSync('git', ['-c', 'core.quotePath=false', ...args], { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 1 << 28 })
 
 function routeOf(locale, page) {
-  const rest = page === 'index' ? '' : `/${page.replace('pro-setup', 'pro/setup')}`
+  const rest = page === 'index' ? '' : `/${page.replace('pro-setup', 'pro/setup').replace('company-license', 'companies/license')}`
   return `${locale === 'en' ? '' : `/${locale}`}${rest}` || '/'
 }
 

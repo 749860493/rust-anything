@@ -80,7 +80,7 @@ for (const width of [320, 390, 768, 1024, 1360]) {
     await expect(intro).toBeInViewport()
     expect(await intro.evaluate(el => el.getBoundingClientRect().bottom <=
       document.getElementById('pricing-title')!.getBoundingClientRect().top)).toBe(true)
-    await expect(pricing.getByRole('heading', { level: 3 })).toHaveText(['Free', 'Pro', 'Team', 'Enterprise'])
+    await expect(pricing.getByRole('heading', { level: 3 })).toHaveText(['Free', 'Pro', 'Company pack', 'Team', 'Enterprise'])
     await expect(pricing.getByRole('region', { name: 'Pro', exact: true }).locator('s')).toHaveText(`$${PRO.monthly}`)
     await expect(pricing.getByText(`$${LAUNCH.monthly}`, { exact: true })).toBeVisible()
     const team = pricing.getByRole('region', { name: 'Team' })
@@ -93,7 +93,7 @@ for (const width of [320, 390, 768, 1024, 1360]) {
       el.getBoundingClientRect().bottom <= document.getElementById(id)!.getBoundingClientRect().top,
     ))).toBe(true)
     if (width >= 1024) {
-      await expect(pricing.getByRole('link', { name: 'Contact sales' })).toBeInViewport()
+      await expect(pricing.getByRole('link', { name: 'See the company pack' })).toBeInViewport()
       await expect(checkout).toBeInViewport()
     }
     const single = pricing.getByRole('link', { name: /once for 90 days/ })
@@ -120,10 +120,10 @@ for (const width of [320, 390, 768, 1024, 1360]) {
     await expect(page.getByText(`$${PRO.monthly}`, { exact: true })).toBeHidden()
     if (width >= 768) {
       const tops = await pricing.locator('section > a:visible').evaluateAll((links) => links.map((link) => link.getBoundingClientRect().top))
-      expect(tops).toHaveLength(4)
+      expect(tops).toHaveLength(5)
       expect(Math.abs(tops[0] - tops[1])).toBeLessThan(1)
-      expect(Math.abs(tops[2] - tops[3])).toBeLessThan(1)
-      if (width >= 1024) expect(Math.max(...tops) - Math.min(...tops)).toBeLessThan(1)
+      expect(Math.abs(tops[3] - tops[4])).toBeLessThan(1)
+      if (width >= 1024) expect(Math.abs(tops[1] - tops[2])).toBeLessThan(1)
     }
     await expect(checkout).toHaveAttribute('href', CHECKOUT_URL.yearly)
     await checkout.scrollIntoViewIfNeeded()

@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import Rich from '../Rich'
+import { CloseIcon } from '../site/icons'
 import { links, strong } from './styles'
 
 export const count = (n: number) => n.toLocaleString('en-US')
@@ -60,5 +61,23 @@ export function Figures({ items }: { items: string[][] }) {
         </div>
       ))}
     </dl>
+  )
+}
+
+export function Questions({ items }: { items: { q: string; a: string }[] }) {
+  return (
+    <ul className="divide-y divide-line">
+      {items.map(({ q, a }) => (
+        <li key={q}>
+          <details className="group">
+            <summary className="flex cursor-pointer items-center justify-between gap-4 py-4 font-medium hover:text-rust">
+              {q}
+              <CloseIcon className="size-4 shrink-0 rotate-45 text-muted group-open:rotate-0" />
+            </summary>
+            <p className={`max-w-2xl pb-5 text-[15px] leading-relaxed text-muted ${links}`}><Rich text={a} /></p>
+          </details>
+        </li>
+      ))}
+    </ul>
   )
 }

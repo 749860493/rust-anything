@@ -121,6 +121,16 @@ export const pricing: PricingText = {
         'Ditagih {yearly} per tahun. Dua belas bulan dengan harga normal totalnya {monthlyYear}. Kalau kamu mendapat harga Natal bulanan dan terus berlangganan, totalnya {launchYear} untuk 12 bulan. Semuanya belum termasuk pajak.',
     },
   },
+  company: {
+    name: 'Company pack',
+    once: 'sekali bayar',
+    action: 'Lihat isinya (bahasa Inggris)',
+    benefits: [
+      'Dua port, tidak dihitung per pengguna',
+      'Semua {skills} skill sebagai berkas di repositorimu',
+      'Dokumen serah terima yang tetap dipegang timmu',
+    ],
+  },
   team: {
     name: 'Tim',
     seats: '2–25 pengguna',

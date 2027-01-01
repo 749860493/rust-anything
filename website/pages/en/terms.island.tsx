@@ -10,7 +10,7 @@ export default function Terms() {
       navbar={<Navbar currentPath="/terms" locale="en" ui={messages('en').ui} nav={localizedNav('en')} />}
     >
       <h1>Terms of service</h1>
-      <p>Last updated: 28 December 2026.</p>
+      <p>Last updated: 1 January 2027.</p>
       <p>
         These terms cover rustanything.ai and Rust Anything Pro, run by Erkam Yaman in Istanbul, Türkiye. Contact:{' '}
         <a href="mailto:hello@rustanything.ai">hello@rustanything.ai</a>.
@@ -28,6 +28,10 @@ export default function Terms() {
         <li>The <a href="/pro">Pro page</a> shows what each plan includes and what it costs.</li>
         <li>A Pro license is for one developer. Keep your key private and do not share or resell it.</li>
         <li>We may stop a key that is shared, resold or used to attack the service.</li>
+        <li>
+          The <a href="/companies">company pack</a> has <a href="/companies/license">its own license</a>. For the pack,
+          that one counts.
+        </li>
       </ul>
 
       <h2>Payment, renewal and cancellation</h2>

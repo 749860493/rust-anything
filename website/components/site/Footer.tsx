@@ -1,7 +1,7 @@
 import Logo from '../Logo'
 import { REPO_URL } from '../../lib/site'
 import { hasTranslation, messages, withLocale } from '../../lib/i18n'
-import { SPONSOR_PAGE } from '../../lib/offers'
+import { COMPANY_PAGE, SPONSOR_PAGE } from '../../lib/offers'
 
 const AUTHOR_LINKS = [
   {
@@ -35,6 +35,7 @@ export default function Footer({ locale = 'en' }: { locale?: string }) {
       title: ui.footerProduct,
       links: [
         ['Rust Anything Pro', L('/pro')],
+        [COMPANY_PAGE.label, COMPANY_PAGE.path, 'en'],
         [ui.quickStart, L('/docs/introduction/quick-start')],
         [ui.cliReference, L('/docs/reference/cli')],
         [ui.footerLanguages, L('/docs/languages/overview')],

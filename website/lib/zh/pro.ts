@@ -106,6 +106,12 @@ export const pricing: PricingText = {
         '按年付款，每年 {yearly}。按月付款的话，原价 12 个月共 {monthlyYear}；如果符合条件并一直保持圣诞价，12 个月共 {launchYear}。以上金额均不含税。',
     },
   },
+  company: {
+    name: '公司套装',
+    once: '一次性付款',
+    action: '查看公司套装（英文）',
+    benefits: ['两个移植项目，不按席位收费', '全部 {skills} 个技能都以文件形式放进你的仓库', '一份留给团队的交接文档'],
+  },
   team: {
     name: '团队版',
     seats: '2–25 个席位',

@@ -1,6 +1,12 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
+import { COMPANY, COMPANY_QUESTIONS } from '../lib/companies'
+import { PRO_PAGES } from '../lib/locales'
 import { OFFER_PAGES } from '../lib/offers'
+import { COMPANY_CHECKOUT, COMPANY_PACK } from '../lib/pro'
 import { PROJECTS, SPONSORS_URL } from '../lib/sponsor'
+
+const graph = async (page: Page) =>
+  (await page.locator('script[type="application/ld+json"]').allTextContents()).flatMap((text) => JSON.parse(text)['@graph'] ?? [])
 
 test.beforeEach(async ({ page, baseURL }) => {
   await page.route('**/*', (route) =>
@@ -63,3 +69,70 @@ test('the sponsor page shows one main place, the others in one row and how the n
     await expect(link).toHaveAttribute('target', '_blank')
   }
 })
+
+test('the company page shows the price twice, each time with the one button that works today', async ({ page }) => {
+  await page.goto('/companies')
+  const cards = page.getByRole('region', { name: COMPANY.card.name })
+  await expect(cards).toHaveCount(2)
+  for (const card of await cards.all()) {
+    await expect(card).toContainText(`$${COMPANY_PACK} once`)
+    const button = card.getByRole('link').first()
+    if (COMPANY_CHECKOUT) {
+      await expect(button).toHaveAccessibleName(`Get the company pack for $${COMPANY_PACK} (opens in a new tab)`)
+      await expect(button).toHaveAttribute('href', COMPANY_CHECKOUT)
+      await expect(button).toHaveAttribute('target', '_blank')
+      await expect(card).toContainText('Enter your VAT number at checkout')
+      await expect(card).not.toContainText('Not on sale yet')
+    } else {
+      await expect(button).toHaveAccessibleName('Write to me')
+      await expect(button).toHaveAttribute('href', 'mailto:hello@rustanything.ai?subject=Company%20pack')
+      await expect(card).toContainText('Not on sale yet')
+    }
+  }
+  const product = (await graph(page)).find((node) => node['@type'] === 'Product')
+  expect(product?.offers.price).toBe(COMPANY_CHECKOUT ? COMPANY_PACK : undefined)
+})
+
+test('a click on the company checkout opens a new tab and sends only the page and the target', async ({ page, context, baseURL }) => {
+  test.skip(!COMPANY_CHECKOUT, 'the company pack is not on sale yet')
+  await context.route((url) => url.origin !== baseURL, (route) => route.abort())
+  await page.goto('/companies')
+  const sent = page.waitForRequest('**/api/event')
+  const tab = context.waitForEvent('page')
+  await page.getByRole('link', { name: /^Get the company pack/ }).first().click()
+  expect((await sent).postDataJSON()).toEqual({ page: '/companies', to: 'checkout-company' })
+  await (await tab).close()
+})
+
+test('the company page answers at most nine questions, by keyboard and in the structured data', async ({ page }) => {
+  expect(COMPANY_QUESTIONS.length).toBeLessThanOrEqual(9)
+  await page.goto('/companies')
+  const questions = page.getByRole('region', { name: 'Questions' }).locator('details')
+  await expect(questions).toHaveCount(COMPANY_QUESTIONS.length)
+  for (const question of await questions.all()) {
+    await expect(question.locator('p')).toBeHidden()
+    await question.locator('summary').press('Enter')
+    await expect(question.locator('p')).toBeVisible()
+  }
+  const faq = (await graph(page)).find((node) => node['@type'] === 'FAQPage')
+  expect(faq.mainEntity.map(({ name }: { name: string }) => name)).toEqual(COMPANY_QUESTIONS.map(({ q }) => q))
+  expect(JSON.stringify(faq)).not.toContain('](')
+})
+
+test('the company page has at most 720 words with every answer open', async ({ page }) => {
+  await page.goto('/companies')
+  await page.evaluate(() => document.querySelectorAll('details').forEach((details) => (details.open = true)))
+  const words = (await page.locator('main').innerText()).split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word))
+  expect(words.length).toBeLessThanOrEqual(720)
+})
+
+for (const path of PRO_PAGES) {
+  test(`${path} leads companies to the company pack`, async ({ page }) => {
+    await page.goto(path)
+    const entry = page.locator('#pricing section[aria-labelledby="plan-company"]')
+    await expect(entry).toContainText(`$${COMPANY_PACK}`)
+    await expect(entry.getByRole('link')).toHaveAttribute('href', '/companies')
+    await entry.getByRole('link').click()
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(/Move your program to Rust/)
+  })
+}

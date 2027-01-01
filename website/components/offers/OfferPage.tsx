@@ -11,7 +11,7 @@ export default function OfferPage({
   children,
 }: {
   navbar: ReactNode
-  title: string
+  title: ReactNode
   intro: ReactNode
   actions: ReactNode
   aside: ReactNode
