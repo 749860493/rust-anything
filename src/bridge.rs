@@ -1485,25 +1485,35 @@ fn is_string_literal(ts: &str) -> bool {
             || (ts.starts_with('`') && ts.ends_with('`')))
 }
 
+fn type_syntax(ts: &str) -> Vec<(usize, char)> {
+    let mut out = Vec::new();
+    let mut chars = ts.char_indices();
+    while let Some((i, c)) = chars.next() {
+        let rest = chars.as_str();
+        if c == '/' && rest.starts_with('/') {
+            chars.find(|(_, c)| *c == '\n');
+        } else if c == '/' && rest.starts_with('*') {
+            let end = rest[1..].find("*/").map_or(ts.len(), |n| i + n + 3);
+            chars.find(|(at, _)| *at == end);
+        } else {
+            out.push((i, c));
+            if matches!(c, '\'' | '"' | '`') {
+                while let Some((_, inner)) = chars.next() {
+                    if inner == '\\' {
+                        chars.next();
+                    } else if inner == c {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 fn balanced(ts: &str) -> bool {
     let mut depth = 0i32;
-    let mut quote = None;
-    let mut escaped = false;
-    for c in ts.chars() {
-        if let Some(delimiter) = quote {
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == delimiter {
-                quote = None;
-            }
-            continue;
-        }
-        if c == '\'' || c == '"' || c == '\x60' {
-            quote = Some(c);
-            continue;
-        }
+    for (_, c) in type_syntax(ts) {
         match c {
             '(' => depth += 1,
             ')' => {
@@ -1518,34 +1528,14 @@ fn balanced(ts: &str) -> bool {
     depth == 0
 }
 
-/// Splits on a separator outside brackets and quoted TypeScript literals. The arrow
+/// Splits on a separator outside brackets, comments and quoted TypeScript literals. The arrow
 /// token (=>) does not close a generic bracket.
 fn split_top(ts: &str, sep: char) -> Vec<&str> {
     let mut out = Vec::new();
     let mut depth = 0i32;
     let mut start = 0;
-    let mut quote = None;
-    let mut escaped = false;
     let mut prev = None;
-
-    for (i, c) in ts.char_indices() {
-        if let Some(delimiter) = quote {
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == delimiter {
-                quote = None;
-            }
-            continue;
-        }
-
-        if c == '\'' || c == '"' || c == '\x60' {
-            quote = Some(c);
-            prev = Some(c);
-            continue;
-        }
-
+    for (i, c) in type_syntax(ts) {
         let arrow = c == '>' && prev == Some('=');
         prev = Some(c);
         match c {
@@ -1559,7 +1549,6 @@ fn split_top(ts: &str, sep: char) -> Vec<&str> {
             _ => {}
         }
     }
-
     out.push(ts[start..].trim());
     out.retain(|p| !p.is_empty());
     out
@@ -6034,6 +6023,26 @@ mod tests {
             split_top("`template|literal` | string", '|'),
             ["`template|literal`", "string"]
         );
+    }
+
+    #[test]
+    fn quotes_and_separators_in_type_comments_are_not_syntax() {
+        for (ts, rust) in [
+            (
+                "{\n  // the user's name\n  name: string\n} | null",
+                "Option<serde_json::Value>",
+            ),
+            (
+                "{ /** Don't pass | an empty one. */ name: string } | undefined",
+                "Option<serde_json::Value>",
+            ),
+            ("'a' /* don't */ | number | 'b'", "serde_json::Value"),
+            ("'https://a|b' | null", "Option<String>"),
+            ("'/*' | '*/'", "String"),
+        ] {
+            assert_eq!(RType::from_ts(ts).rust(), rust, "{ts}");
+        }
+        assert!(!balanced("a /* don't */) | (b"));
     }
 
     #[test]
