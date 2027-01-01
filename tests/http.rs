@@ -3054,6 +3054,37 @@ fn http_flow_reuses_new_ids_and_checks_the_mutating_prefix() {
 }
 
 #[test]
+fn http_flow_replay_counts_missing_cases_only_through_the_selected_step() {
+    let Some((repo, python)) = flow_repo("missing-prefix") else {
+        return;
+    };
+    let recorded = flow_record(&repo, python);
+    assert!(
+        recorded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&recorded.stderr)
+    );
+    let dir = app::cases_dir(&repo).join("http");
+    let replay = || flow_replay(&repo, python, "correct", Some("04-confirm"));
+    std::fs::remove_file(dir.join("05-delete.toml")).unwrap();
+    assert_eq!(flow_success(&replay())["passed"], 4);
+
+    // The missing read supplies no binding, so all three remaining steps still succeed.
+    std::fs::remove_file(dir.join("02-read.toml")).unwrap();
+    let out = replay();
+    assert_eq!(out.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["passed"], 3);
+    assert_eq!(report["total"], 4);
+    assert_eq!(
+        report["selection"],
+        serde_json::json!({"kind":"cases","selected":4,"available":5})
+    );
+    assert_eq!(report["failures"][0]["case"], "02-read");
+    assert_eq!(report["failures"][0]["problems"][0]["field"], "recording");
+}
+
+#[test]
 fn http_flow_rejects_wrong_references_and_statuses_before_later_writes() {
     let Some((repo, python)) = flow_repo("abort") else {
         return;

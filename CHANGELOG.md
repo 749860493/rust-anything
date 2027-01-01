@@ -32,6 +32,8 @@
 
 - `app front-door` never starts the original server on the port the front door serves on. When the system happened to pick that number, requests went straight to the original.
 
+- When `app replay --case` selects an HTTP flow step, a missing `.toml` for an earlier recorded case now counts as a failure. Replay could previously report that every selected case passed after silently skipping that step.
+
 - `app record --normalize key-order` now marks changing JSON values in the same layout that `app replay` compares. A changing number could make the original app fail its own recording.
 
 - With `--normalize key-order`, JSON Lines output now replays when a number changes between runs. Replay still checks the stable fields on each line and the number of rows.

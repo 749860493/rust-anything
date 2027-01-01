@@ -3569,16 +3569,18 @@ pub(crate) fn replay(
             .collect::<std::collections::BTreeSet<_>>()
             .len()
     });
-    if let Some(name) = case
+    let flow_end = if let Some(name) = case
         && let Some(index) = specs
             .iter()
             .position(|s| s.name == name && s.flow.is_some())
     {
         // Earlier requests can mutate the resource even without capturing another binding.
         specs.truncate(index + 1);
+        Some(name)
     } else {
         specs = app::only_case(specs, case, |s| &s.name)?;
-    }
+        None
+    };
     let fixed_port = port.or(config.http.as_ref().and_then(|h| h.port));
     let reqs: Vec<_> = specs
         .iter()
@@ -3603,10 +3605,7 @@ pub(crate) fn replay(
         total: 0,
         skipped: 0,
         failures: Vec::new(),
-        selection: available.map(|available| app::ReplaySelection::Cases {
-            selected: specs.len(),
-            available,
-        }),
+        selection: None,
         partial_fallback: None,
         fallback: None,
         report: dir.join(app::REPORT_FILE),
@@ -3789,13 +3788,13 @@ pub(crate) fn replay(
             });
         }
     }
-    // A case the recording wrote whose `.toml` is gone does not reach `specs` at all, so it used
-    // to leave both counts: a build that only failed there read as `5/5 passed`. `app replay`
-    // counts a case it cannot find as one that did not pass, as a CLI recording's gone case is
-    // counted; `--case` asks for one case, so it asks about no other.
-    if case.is_none() {
+    // A missing .toml never reaches specs. A flow selects every case through its last
+    // step in case-name order, even when the recorded names are in a different order.
+    if case.is_none() || flow_end.is_some() {
         for name in &config.recorded {
-            if specs.iter().any(|s| &s.name == name) {
+            if flow_end.is_some_and(|end| name.as_str() > end)
+                || specs.iter().any(|s| &s.name == name)
+            {
                 continue;
             }
             reports.record(name, None);
@@ -3816,6 +3815,10 @@ pub(crate) fn replay(
             });
         }
     }
+    outcome.selection = available.map(|available| app::ReplaySelection::Cases {
+        selected: outcome.total,
+        available,
+    });
     reports.finish(&mut outcome);
     Ok(outcome)
 }
