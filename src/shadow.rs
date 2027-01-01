@@ -648,6 +648,11 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
          \x20   report(m)\n\
          \x20 }}\n\
          }}\n\
+         // A synchronous result can have a throwing, non-enumerable then getter.\n\
+         function isThenable(value: unknown): value is PromiseLike<unknown> {{\n\
+         \x20 try {{ return typeof (value as any)?.then === 'function' }}\n\
+         \x20 catch {{ return false }}\n\
+         }}\n\
          function check(name: string, args: unknown[], want: unknown, run: () => unknown): void {{\n\
          \x20 shadowStats.calls++\n\
          \x20 let result: unknown\n\
@@ -658,8 +663,8 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
          \x20   return compare(name, args, want, portThrown(error))\n\
          \x20 }}\n\
          \x20 // An async port: compare when it settles; callers never wait for Rust.\n\
-         \x20 if (result && typeof (result as any).then === 'function') {{\n\
-         \x20   (result as Promise<unknown>).then(\n\
+         \x20 if (isThenable(result)) {{\n\
+         \x20   result.then(\n\
          \x20     value => compare(name, args, want, {{ ok: encoded(value) }}),\n\
          \x20     error => compare(name, args, want, portThrown(error)),\n\
          \x20   )\n\
@@ -670,7 +675,7 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
          // A method can return a promise without being declared async. Start both calls in\n\
          // invocation order and compare the settled results without replacing the caller's promise.\n\
          function checkMethod(name: string, args: unknown[], expected: unknown, run: () => unknown): void {{\n\
-         \x20 if (!expected || typeof (expected as any).then !== 'function') {{\n\
+         \x20 if (!isThenable(expected)) {{\n\
          \x20   return check(name, args, {{ ok: encoded(expected) }}, run)\n\
          \x20 }}\n\
          \x20 shadowStats.calls++\n\
@@ -678,7 +683,7 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
          \x20 let actual: unknown\n\
          \x20 try {{\n\
          \x20   const value = run()\n\
-         \x20   actual = value && typeof (value as any).then === 'function'\n\
+         \x20   actual = isThenable(value)\n\
          \x20     ? globalThis.Promise.resolve(value).then(ok, portThrown)\n\
          \x20     : ok(value)\n\
          \x20 }}\n\
@@ -2227,7 +2232,11 @@ assert.equal(s.shadowStats.calls, 3)"#,
         let source = r#"export const negative = new RangeError('negative')
 export let release: (value: number) => void
 export const first = new Promise<number>(resolve => { release = resolve })
+export const current = Object.defineProperty({ n: 1 }, 'then', {
+  get() { throw new Error('then getter') }
+})
 export class Price {
+  snapshot(): { n: number } { return current }
   read(n: number): Promise<number> {
     if (n === 0) return first
     if (n < 0) return Promise.reject(negative)
@@ -2238,6 +2247,12 @@ export class Price {
         std::fs::write(
             crate_dir.join("index.cjs"),
             r#"exports.Price = class {
+  snapshot() {
+    globalThis.calls.push('snapshot')
+    return Object.defineProperty({ n: 1 }, 'then', {
+      get() { throw new Error('port then getter') }
+    })
+  }
   read(n) {
     globalThis.calls.push(n)
     if (n === -1) throw new RangeError('negative')
@@ -2259,7 +2274,7 @@ export class Price {
             .arg(
                 r#"import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
-import { first, release, negative } from './price.ts'
+import { first, release, negative, current } from './price.ts'
 const s = await import(pathToFileURL(process.argv[1]).href)
 const seen = new Map()
 s.onMismatch(m => seen.set(m.args[0], m))
@@ -2276,7 +2291,10 @@ await new Promise(resolve => setImmediate(resolve))
 assert.deepEqual(s.shadowStats, { calls: 5, mismatches: 2 })
 assert.equal(seen.get(2).fn, 'Price.read')
 assert.equal(seen.get(-2).expected.error_type, 'RangeError')
-assert.equal(seen.get(-2).actual.error_type, 'TypeError')"#,
+assert.equal(seen.get(-2).actual.error_type, 'TypeError')
+assert.equal(p.snapshot(), current)
+assert.equal(globalThis.calls.at(-1), 'snapshot')
+assert.deepEqual(s.shadowStats, { calls: 6, mismatches: 2 })"#,
             )
             .arg(&shadow.path)
             .current_dir(&root)
