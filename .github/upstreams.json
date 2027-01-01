@@ -1,12 +1,12 @@
 [
   {
     "repo": "mattzcarey/everystate",
-    "commit": "76d8caab2acd72e00c83fb7c816bf9503b7ae78b",
+    "commit": "fa358130f6278257a5e29f9367006aecb8e8f2f8",
     "ported": "the state exploration in `record` and `explore` (`src/explore.rs`, #1228)"
   },
   {
     "repo": "morluto/rea",
-    "commit": "56cf98c81370bc535fc9e2fe7d311f35b54743cf",
+    "commit": "ec47190da03da0f7022cb23c2f8bcf3c95c120a9",
     "ported": "bounded answers and `result`, source maps in `profile`, file digests and the recording runtime (`docs/research/rea-comparison.md`)"
   }
 ]

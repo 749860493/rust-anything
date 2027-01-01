@@ -57,6 +57,19 @@ schemas. None of those have a counterpart here.
   schema compaction were not adopted: clap rejects an invalid enum value on any occurrence,
   serde_json refuses lone surrogates, and rust-anything's MCP schemas have no `$ref` defaults.
 
+## Retained results, 2027-01-01
+
+For [#2839](https://github.com/erkamyaman/rust-anything/issues/2839) we screened the subjects of the
+3,196 commits from `56cf98c8` through `ec47190d` and read the ones near what we took: bounded
+answers, source maps, file digests and the recording runtime. None needed a change here:
+
+- [Inline `data:` source maps](https://github.com/morluto/rea/commit/131a8943d4) are already read by
+  `SourceMap::for_script`, both as base64 and as percent-encoded text.
+- [Complete Unicode characters in error previews](https://github.com/morluto/rea/commit/1ae40b386a)
+  is the rule `process::Retention::Tail` follows since 2026-12-23.
+- Most of the rest reads new binary formats, stops cancelled MCP calls, speeds up REA's own CI or
+  completes options in a shell, and has no counterpart here.
+
 ## The two projects
 
 | | rust-anything | REA |

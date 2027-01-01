@@ -57,6 +57,18 @@ from `0c1615d2` through `76d8caab`. None changed a rule this explorer shares:
 - The remaining commits are TLC runner, WebAssembly build, packaging and Windows install work
   with no counterpart here.
 
+## Retained results, 2027-01-01
+
+For [#2838](https://github.com/erkamyaman/rust-anything/issues/2838) we read the 10 commits from
+`76d8caab` through `fa358130`. None changes a rule this explorer shares:
+
+- The fixes for primes behind a `LET` name, primed functions, `INSTANCE`, temporal properties and
+  constant constraints decide what a TLA+ formula means. The explorer calls the methods of the
+  original class and has no formula to evaluate.
+- The search in `src/checker.rs` and `src/par.rs` changed only in how a property is evaluated: a
+  compiled plan runs first, and the evaluator decides where the plan does not. The order of the
+  search, its bounds and what counts as the same state stayed as they were.
+
 ## Reproduce
 
 ```sh
