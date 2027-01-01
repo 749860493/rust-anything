@@ -40,6 +40,7 @@
     "cliReference": "Tham chiếu CLI",
     "issues": "Issues",
     "status": "Trạng thái",
+    "companies": "Doanh nghiệp",
     "sponsor": "Tài trợ",
     "footerBrand": "Thương hiệu",
     "madeBy": "Tạo bởi",
@@ -79,6 +80,7 @@
       "compare": "So sánh công cụ"
     },
     "items": {
+      "/docs/guides/after-the-port": "Sau khi port",
       "/docs/introduction/what-is-rust-anything": "rust-anything là gì",
       "/docs/introduction/quick-start": "Bắt đầu nhanh",
       "/docs/introduction/install": "Cài đặt",
@@ -165,6 +167,7 @@
     }
   },
   "hero": {
+    "announceCompanies": "Nhóm của bạn mới làm quen với Rust?",
     "title1": "Viết lại ứng dụng của bạn bằng Rust.",
     "title2": "Chứng minh nó vẫn hoạt động y như cũ.",
     "sub": "Rust Anything ghi lại những gì mã của bạn làm, rồi phát lại từng trường hợp đã ghi trên bản chuyển sang Rust. Agent của bạn viết Rust. Không có gì được phát hành cho đến khi đầu ra khớp nhau.",

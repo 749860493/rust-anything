@@ -44,7 +44,7 @@ The free, open source CLI. Record the original, replay it against Rust, gate the
 <img src="docs/assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Is Rust worth it for your code? See a realistic speedup range and the token cost first, plus 52 migration skills. $9 a month, or $27 once for 90 days.<br>
-<a href="https://rustanything.ai/pro">See Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">Free calculator</a>
+<a href="https://rustanything.ai/pro">See Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">Free calculator</a> · <a href="https://rustanything.ai/companies">For companies</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
@@ -234,6 +234,12 @@ rust-anything app inspect trace-01 --status 404
 For a CLI or server, `app record` captures real interactions. Include the side effects you care about, such as [webhooks, mail or database changes](docs/whole-apps.md#side-effects-email-webhooks-and-databases). `app front-door` lets Rust handle some requests and forward the rest. Use `app replay` to track both matches and fallbacks as you migrate each route.
 
 Run `rust-anything obligations . --check` to find gaps and review any proposed waivers. Once replay passes with zero fallbacks and each unit passes its gate, `app lift` can produce a standalone Rust app. [Whole-app guide](docs/whole-apps.md) · [Rollout and rollback](docs/rollout.md) · [Limits of verification](docs/how-it-works.md#what-it-cant-catch)
+
+## After the port
+
+Somebody will change the Rust code later. Keep the recording and [run `gate` in CI](docs/install.md#in-ci): a change that alters a recorded answer fails the build.
+
+**Is your team new to Rust?** The [company pack](https://rustanything.ai/companies) adds a handover. While your coding agent ports, it writes pages for your team: what the program does, where Rust differs and why, and how to change a rule. $499 once for one company, two programs and any number of people.
 
 ## Case studies
 

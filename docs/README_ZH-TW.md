@@ -43,7 +43,7 @@ Rust Anything 錄製一個程式的行為，把同樣的輸入在 Rust 上重播
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 你的程式碼值得改用 Rust 嗎？動手前先看實際的加速範圍和 token 成本，另附 52 個遷移 skill。每月 9 美元，或一次付 27 美元用 90 天。<br>
-<a href="https://rustanything.ai/pro">了解 Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">免費試算工具</a>
+<a href="https://rustanything.ai/pro">了解 Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">免費試算工具</a> · <a href="https://rustanything.ai/companies">企業方案</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
@@ -233,6 +233,12 @@ rust-anything app inspect trace-01 --status 404
 對 CLI 或伺服器，`app record` 會擷取真實互動。把你在意的副作用也納入，例如 [webhook、郵件或資料庫變更](whole-apps.md#side-effects-email-webhooks-and-databases)。`app front-door` 讓 Rust 處理部分請求，其餘轉送出去。每搬一條 route，都用 `app replay` 追蹤相符數與 fallback 數。
 
 執行 `rust-anything obligations . --check` 找出缺口，並審查提議的豁免。當重播以零 fallback 通過、每個單元也都通過自己的 gate 時，`app lift` 就能產生獨立的 Rust 應用程式。[整個應用程式指南](whole-apps.md) · [上線與回滾](rollout.md) · [驗證的限制](how-it-works.md#what-it-cant-catch)
+
+## 移植之後
+
+日後總會有人修改 Rust 程式碼。保留錄製結果，並[在 CI 執行 `gate`](install.md#in-ci)：只要改動讓任何一個錄下的答案不同，建置就會失敗。
+
+**團隊剛接觸 Rust？** [企業方案](https://rustanything.ai/companies)另附交接文件。移植過程中，你的程式設計代理會替團隊寫下說明頁：程式做什麼、Rust 版哪裡不同與原因、如何修改一條規則。一次付 499 美元，適用一家公司、兩個程式，人數不限。
 
 ## 案例研究
 

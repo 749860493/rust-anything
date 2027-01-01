@@ -105,6 +105,16 @@
     box-shadow 0.25s,
     transform 0.25s;
 }
+.announce:has(+ .announce-companies) {
+  margin-bottom: 10px;
+}
+.announce-companies {
+  display: flex;
+  width: fit-content;
+  border-color: var(--line);
+  background: var(--bg);
+  animation: none;
+}
 @property --announce-angle {
   syntax: '<angle>';
   inherits: false;

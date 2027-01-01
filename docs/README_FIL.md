@@ -43,7 +43,7 @@ Ang libre at open source na CLI. I-record ang original, i-replay laban sa Rust, 
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Sulit ba ang Rust para sa code mo? Makatotohanang saklaw ng pagbilis at ang token cost bago ka magsimula, kasama ang 52 migration skill. $9 kada buwan, o isang bayad na $27 para sa 90 araw.<br>
-<a href="https://rustanything.ai/pro">Tingnan ang Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">Libreng calculator</a>
+<a href="https://rustanything.ai/pro">Tingnan ang Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">Libreng calculator</a> · <a href="https://rustanything.ai/companies">Para sa mga kumpanya</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
@@ -233,6 +233,12 @@ rust-anything app inspect trace-01 --status 404
 Para sa isang CLI o server, kinukuha ng `app record` ang totoong interactions. Isama ang side effects na mahalaga sa iyo, gaya ng [webhooks, mail o pagbabago sa database](whole-apps.md#side-effects-email-webhooks-and-databases). Hinahayaan ng `app front-door` na hawakan ng Rust ang ilang request at ipinapasa ang iba. Gamitin ang `app replay` para subaybayan ang matches at fallbacks habang inililipat mo ang bawat route.
 
 Patakbuhin ang `rust-anything obligations . --check` para hanapin ang mga puwang at suriin ang mga iminungkahing waiver. Kapag pumasa na ang replay nang walang fallback at pumasa ang bawat unit sa gate nito, kayang gumawa ng `app lift` ng standalone na Rust app. [Gabay sa buong app](whole-apps.md) · [Rollout at rollback](rollout.md) · [Mga limitasyon ng verification](how-it-works.md#what-it-cant-catch)
+
+## Pagkatapos ng port
+
+May magbabago ng Rust code balang araw. Itago ang recording at [patakbuhin ang `gate` sa CI](install.md#in-ci): babagsak ang build kapag binago ng isang edit ang naka-record na sagot.
+
+**Bago pa lang ba sa Rust ang team mo?** May dagdag na handover ang [company pack](https://rustanything.ai/companies). Habang nagpo-port ang coding agent mo, nagsusulat ito ng mga pahina para sa team mo: ano ang ginagawa ng programa, saan naiiba ang Rust at bakit, at paano baguhin ang isang rule. Isang bayad na $499 para sa isang kumpanya, dalawang programa at kahit ilang tao.
 
 ## Mga case study
 

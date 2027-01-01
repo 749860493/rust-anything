@@ -43,7 +43,7 @@ Rust Anything bir programın ne yaptığını kaydeder, aynı girdileri Rust'a k
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Kodunuzu Rust'a taşımaya değer mi? Başlamadan önce gerçekçi hızlanma aralığını ve token maliyetini görün, artı 52 geçiş skill'i. Ayda 9 dolar ya da 90 gün için tek seferlik 27 dolar.<br>
-<a href="https://rustanything.ai/pro">Pro'yu inceleyin</a> · <a href="https://rustanything.ai/pro#speed-budget">Ücretsiz hesaplayıcı</a>
+<a href="https://rustanything.ai/pro">Pro'yu inceleyin</a> · <a href="https://rustanything.ai/pro#speed-budget">Ücretsiz hesaplayıcı</a> · <a href="https://rustanything.ai/companies">Şirketler için</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
@@ -233,6 +233,12 @@ rust-anything app inspect trace-01 --status 404
 Bir CLI ya da sunucu için `app record` gerçek etkileşimleri yakalar. Önem verdiğiniz yan etkileri, örneğin [webhook'ları, e-postayı ya da veritabanı değişikliklerini](whole-apps.md#side-effects-email-webhooks-and-databases) dahil edin. `app front-door`, bazı istekleri Rust'ın karşılamasını ve gerisini iletmesini sağlar. Her route'u taşırken hem eşleşmeleri hem fallback'leri izlemek için `app replay` kullanın.
 
 Boşlukları bulmak ve önerilen muafiyetleri gözden geçirmek için `rust-anything obligations . --check` çalıştırın. Replay sıfır fallback ile geçtiğinde ve her birim kendi gate'ini geçtiğinde, `app lift` tek başına çalışan bir Rust uygulaması üretebilir. [Bütün uygulama rehberi](whole-apps.md) · [Yayına alma ve geri dönüş](rollout.md) · [Doğrulamanın sınırları](how-it-works.md#what-it-cant-catch)
+
+## Port'tan sonra
+
+Rust kodunu ileride biri değiştirecek. Kaydı saklayın ve [`gate`'i CI'da çalıştırın](install.md#in-ci): kayıtlı bir cevap değişirse build başarısız olur.
+
+**Ekibiniz Rust'ta yeni mi?** [Şirket paketi](https://rustanything.ai/companies) buna devir teslim belgelerini ekler. Kodlama ajanınız port sırasında ekibiniz için sayfalar yazar: program ne yapar, Rust nerede ve neden farklı, bir kural nasıl değiştirilir. Bir şirket, iki program ve istediğiniz kadar kişi için tek seferlik 499 dolar.
 
 ## Vaka çalışmaları
 

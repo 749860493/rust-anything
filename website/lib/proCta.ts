@@ -1,4 +1,4 @@
-import { LAUNCH, PRO } from './pro'
+import { COMPANY_PACK, LAUNCH, PRO } from './pro'
 
 export interface ProCta {
   text: string
@@ -23,8 +23,17 @@ const crates: ProCta = {
   href: '/pro#lookup',
   label: 'See a package lookup',
 }
+const handover: ProCta = {
+  text: `Is your team new to Rust? With the company pack, your coding agent writes a handover while it ports: how the program behaves, where Rust differs and why. $${COMPANY_PACK} once.`,
+  href: '/companies',
+  label: 'See the company pack',
+}
 
 const CTAS: Record<string, ProCta> = {
+  '/docs/migrate/incremental-rewrite': handover,
+  '/docs/migrate/rewrite-in-rust': handover,
+  '/docs/whole-apps/lift': handover,
+  '/docs/whole-apps/overview': handover,
   '/docs/agents/claude-code': estimate,
   '/docs/agents/codex': estimate,
   '/docs/compare/rust-vs-c': plans,

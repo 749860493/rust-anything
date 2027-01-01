@@ -43,7 +43,7 @@ La CLI gratuita e open source. Registra l'originale, rieseguilo contro Rust, fai
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Vale la pena passare il tuo codice a Rust? Un intervallo realistico di accelerazione e il costo in token prima di iniziare, più 52 skill di migrazione. 9 $ al mese, oppure 27 $ una volta sola per 90 giorni.<br>
-<a href="https://rustanything.ai/pro">Scopri Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">Calcolatore gratuito</a>
+<a href="https://rustanything.ai/pro">Scopri Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">Calcolatore gratuito</a> · <a href="https://rustanything.ai/companies">Per le aziende</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
@@ -233,6 +233,12 @@ rust-anything app inspect trace-01 --status 404
 Per una CLI o un server, `app record` cattura le interazioni reali. Includi gli effetti collaterali che ti interessano, come [webhook, email o modifiche al database](whole-apps.md#side-effects-email-webhooks-and-databases). `app front-door` lascia gestire a Rust alcune richieste e inoltra le altre. Usa `app replay` per seguire sia le corrispondenze sia i fallback mentre migri ogni rotta.
 
 Esegui `rust-anything obligations . --check` per trovare le lacune e rivedere le esenzioni proposte. Quando il replay passa con zero fallback e ogni unità supera il suo gate, `app lift` può produrre un'app Rust autonoma. [Guida alle applicazioni intere](whole-apps.md) · [Rilascio e rollback](rollout.md) · [Limiti della verifica](how-it-works.md#what-it-cant-catch)
+
+## Dopo il port
+
+Prima o poi qualcuno cambierà il codice Rust. Conserva la registrazione ed [esegui `gate` nella CI](install.md#in-ci): una modifica che altera una risposta registrata fa fallire la build.
+
+**Il tuo team è alle prime armi con Rust?** Il [pacchetto per aziende](https://rustanything.ai/companies) aggiunge la documentazione per il passaggio di consegne. Durante il port, il tuo agente di programmazione scrive pagine per il team: cosa fa il programma, dove Rust è diverso e perché, e come cambiare una regola. 499 $ una volta sola per un'azienda, due programmi e un numero qualsiasi di persone.
 
 ## Casi di studio
 

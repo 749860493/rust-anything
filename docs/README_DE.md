@@ -43,7 +43,7 @@ Die kostenlose Open-Source-CLI. Das Original aufzeichnen, gegen Rust abspielen, 
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Lohnt sich Rust für deinen Code? Ein realistischer Bereich für den Geschwindigkeitsgewinn und die Token-Kosten, bevor du anfängst, dazu 52 Migrations-Skills. 9 $ im Monat oder einmalig 27 $ für 90 Tage.<br>
-<a href="https://rustanything.ai/pro">Pro ansehen</a> · <a href="https://rustanything.ai/pro#speed-budget">Kostenloser Rechner</a>
+<a href="https://rustanything.ai/pro">Pro ansehen</a> · <a href="https://rustanything.ai/pro#speed-budget">Kostenloser Rechner</a> · <a href="https://rustanything.ai/companies">Für Firmen</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
@@ -233,6 +233,12 @@ rust-anything app inspect trace-01 --status 404
 Für eine CLI oder einen Server erfasst `app record` echte Interaktionen. Nimm die Nebenwirkungen mit auf, die dir wichtig sind, etwa [Webhooks, Mail oder Datenbankänderungen](whole-apps.md#side-effects-email-webhooks-and-databases). `app front-door` lässt Rust einige Anfragen bearbeiten und leitet den Rest weiter. Mit `app replay` verfolgst du Übereinstimmungen und Fallbacks, während du jede Route migrierst.
 
 Führe `rust-anything obligations . --check` aus, um Lücken zu finden und vorgeschlagene Ausnahmen zu prüfen. Sobald das Replay ohne Fallbacks besteht und jede Einheit ihr gate besteht, kann `app lift` eine eigenständige Rust-App erzeugen. [Leitfaden für ganze Apps](whole-apps.md) · [Rollout und Rollback](rollout.md) · [Grenzen der Verifikation](how-it-works.md#what-it-cant-catch)
+
+## Nach der Portierung
+
+Irgendwann ändert jemand den Rust-Code. Behalte die Aufzeichnung und [lass `gate` in der CI laufen](install.md#in-ci): Weicht nach einer Änderung eine aufgezeichnete Antwort ab, schlägt der Build fehl.
+
+**Ist dein Team neu in Rust?** Das [Firmenpaket](https://rustanything.ai/companies) enthält zusätzlich eine Übergabedokumentation. Während dein Coding-Agent portiert, schreibt er Seiten für dein Team: was das Programm tut, wo und warum Rust abweicht und wie man eine Regel ändert. Einmalig 499 $ für eine Firma, zwei Programme und beliebig viele Personen.
 
 ## Fallstudien
 

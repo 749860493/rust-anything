@@ -43,7 +43,7 @@ Free, open source CLI. Original-ஐ record பண்ணுங்க, அதை R
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 உங்க code-ஐ Rust-க்கு மாத்துறது worth-ஆ? ஆரம்பிக்கிறதுக்கு முன்னாடியே ஒரு realistic speedup range, token cost, கூடவே 52 migration skills. மாசம் $9, இல்லன்னா 90 நாளுக்கு ஒரே தடவை $27.<br>
-<a href="https://rustanything.ai/pro">Pro-வைப் பாருங்க</a> · <a href="https://rustanything.ai/pro#speed-budget">இலவச calculator</a>
+<a href="https://rustanything.ai/pro">Pro-வைப் பாருங்க</a> · <a href="https://rustanything.ai/pro#speed-budget">இலவச calculator</a> · <a href="https://rustanything.ai/companies">Companies-க்கு</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
@@ -233,6 +233,12 @@ rust-anything app inspect trace-01 --status 404
 ஒரு CLI இல்ல server-க்கு, `app record` real interactions-ஐ capture பண்ணும். உங்களுக்கு முக்கியமான side effects-ஐ சேருங்க, உதாரணமா [webhooks, mail இல்ல database changes](whole-apps.md#side-effects-email-webhooks-and-databases). `app front-door` சில requests-ஐ Rust கையாள விட்டு, மீதியை forward பண்ணும். ஒவ்வொரு route-ஐயும் migrate பண்ணும்போது matches மற்றும் fallbacks ரெண்டையும் track பண்ண `app replay` use பண்ணுங்க.
 
 Gaps-ஐக் கண்டுபிடிக்கவும் propose பண்ண waivers-ஐ review பண்ணவும் `rust-anything obligations . --check` run பண்ணுங்க. Replay zero fallbacks-ஓட pass ஆகி, ஒவ்வொரு unit-உம் அதோட gate-ஐ pass பண்ணதும், `app lift` ஒரு standalone Rust app-ஐ உருவாக்க முடியும். [Whole-app guide](whole-apps.md) · [Rollout மற்றும் rollback](rollout.md) · [Verification-ஓட வரம்புகள்](how-it-works.md#what-it-cant-catch)
+
+## Port-க்கு அப்புறம்
+
+பின்னாடி யாராவது Rust code-ஐ மாத்துவாங்க. Recording-ஐ வெச்சுக்கிட்டு [`gate`-ஐ CI-ல run பண்ணுங்க](install.md#in-ci): record பண்ண பதிலை மாத்துற மாற்றம் வந்தா build fail ஆகும்.
+
+**உங்க team Rust-க்குப் புதுசா?** [Company pack](https://rustanything.ai/companies)-ல ஒரு handover-உம் சேர்ந்து வரும். Port பண்ணும்போதே உங்க coding agent உங்க team-க்கு pages எழுதும்: program என்ன செய்யுது, Rust எங்க, ஏன் வேறுபடுது, ஒரு rule-ஐ எப்படி மாத்துறது. ஒரு company, ரெண்டு programs, எத்தனை பேர் வேணும்னாலும், ஒரே தடவை $499.
 
 ## Case studies
 

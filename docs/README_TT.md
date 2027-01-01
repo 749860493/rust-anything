@@ -43,7 +43,7 @@ Rust Anything программаның нәрсә эшләгәнен яза, ш�
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Кодыгызны Rust'ка күчерергә тора мы? Башлаганчы чынбарлыкка якын тизләнү диапазонын һәм token бәясен белегез, өстәвенә 52 күчерү skill'ы. Аена 9 доллар яки 90 көнгә бер тапкыр 27 доллар.<br>
-<a href="https://rustanything.ai/pro">Pro'ны карагыз</a> · <a href="https://rustanything.ai/pro#speed-budget">Бушлай калькулятор</a>
+<a href="https://rustanything.ai/pro">Pro'ны карагыз</a> · <a href="https://rustanything.ai/pro#speed-budget">Бушлай калькулятор</a> · <a href="https://rustanything.ai/companies">Компанияләр өчен</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
@@ -233,6 +233,12 @@ rust-anything app inspect trace-01 --status 404
 CLI яки сервер өчен `app record` чын үзара тәэсирләрне тота. Сезгә мөһим булган ян йогынтыларны, мәсәлән [webhook'ларны, почтаны яки мәгълүмат базасы үзгәрешләрен](whole-apps.md#side-effects-email-webhooks-and-databases) кертегез. `app front-door` кайбер сорауларны Rust'ка эшкәртергә һәм калганнарын җибәрергә мөмкинлек бирә. Һәр route'ны күчергәндә туры килүләрне дә, fallback'ларны да күзәтү өчен `app replay` кулланыгыз.
 
 Бушлыкларны табу һәм тәкъдим ителгән азат итүләрне карап чыгу өчен `rust-anything obligations . --check` эшләтегез. Кабат эшләтү нуль fallback белән үткәч һәм һәр берәмлек үз gate'ын үткәч, `app lift` мөстәкыйль Rust кушымтасы ясый ала. [Бөтен кушымта кулланмасы](whole-apps.md) · [Эшкә кертү һәм кире кайтару](rollout.md) · [Тикшерүнең чикләре](how-it-works.md#what-it-cant-catch)
+
+## Күчергәннән соң
+
+Rust кодын соңрак кемдер үзгәртәчәк. Язманы саклагыз һәм [`gate`'ны CI'да эшләтегез](install.md#in-ci): үзгәреш язылган җавапны үзгәртсә, build уңышсыз тәмамлана.
+
+**Командагыз Rust белән яңа гына эшли башладымы?** [Компания пакеты](https://rustanything.ai/companies) тапшыру документларын өсти. Күчерү барышында кодлау агентыгыз командагыз өчен битләр яза: программа нәрсә эшли, Rust кайда һәм нигә аерыла, кагыйдәне ничек үзгәртергә. Бер компания, ике программа һәм теләсә күпме кеше өчен бер тапкыр 499 доллар.
 
 ## Мисаллар
 

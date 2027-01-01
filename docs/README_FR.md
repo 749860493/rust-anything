@@ -43,7 +43,7 @@ La CLI gratuite et open source. Enregistrez l'original, rejouez-le contre Rust, 
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Rust en vaut-il la peine pour votre code ? Une fourchette d'accélération réaliste et le coût en tokens avant de commencer, plus 52 skills de migration. 9 $ par mois, ou 27 $ en une seule fois pour 90 jours.<br>
-<a href="https://rustanything.ai/pro">Voir Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">Calculateur gratuit</a>
+<a href="https://rustanything.ai/pro">Voir Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">Calculateur gratuit</a> · <a href="https://rustanything.ai/companies">Pour les entreprises</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
@@ -233,6 +233,12 @@ rust-anything app inspect trace-01 --status 404
 Pour une CLI ou un serveur, `app record` capture de vraies interactions. Incluez les effets de bord qui vous importent, comme les [webhooks, les e-mails ou les changements en base de données](whole-apps.md#side-effects-email-webhooks-and-databases). `app front-door` laisse Rust traiter certaines requêtes et transmet le reste. Utilisez `app replay` pour suivre à la fois les correspondances et les fallbacks pendant que vous migrez chaque route.
 
 Lancez `rust-anything obligations . --check` pour trouver les lacunes et relire les dérogations proposées. Une fois que le replay passe avec zéro fallback et que chaque unité passe son gate, `app lift` peut produire une application Rust autonome. [Guide des applications entières](whole-apps.md) · [Déploiement et retour arrière](rollout.md) · [Limites de la vérification](how-it-works.md#what-it-cant-catch)
+
+## Après le portage
+
+Quelqu'un modifiera le code Rust plus tard. Gardez l'enregistrement et [lancez `gate` en CI](install.md#in-ci) : une modification qui change une réponse enregistrée fait échouer le build.
+
+**Votre équipe débute en Rust ?** Le [pack entreprise](https://rustanything.ai/companies) ajoute un dossier de passation. Pendant le portage, votre agent de code écrit des pages pour votre équipe : ce que fait le programme, où Rust diffère et pourquoi, et comment changer une règle. 499 $ en une seule fois pour une entreprise, deux programmes et autant de personnes que vous voulez.
 
 ## Études de cas
 

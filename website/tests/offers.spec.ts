@@ -126,6 +126,21 @@ test('the company page has at most 720 words with every answer open', async ({ p
   expect(words.length).toBeLessThanOrEqual(720)
 })
 
+for (const [from, label] of [['/', 'For companies'], ['/docs/guides/after-the-port', 'For companies'], ['/tr', 'Şirketler için']] as const) {
+  test(`${from} leads companies to the company pack from the top menu`, async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 800 })
+    await page.goto(from)
+    await expect(page.locator('header nav:visible').getByRole('link', { name: label })).toHaveAttribute('href', '/companies')
+    const edge = await page.locator('header a:visible').last().evaluate((link) => innerWidth - link.getBoundingClientRect().right)
+    expect(edge).toBeGreaterThanOrEqual(16)
+    await page.setViewportSize({ width: 390, height: 800 })
+    await page.locator('header button[aria-expanded]:visible').click()
+    const link = page.getByRole('dialog').getByRole('link', { name: label })
+    await link.click()
+    await expect(page).toHaveURL(/\/companies$/)
+  })
+}
+
 for (const path of PRO_PAGES) {
   test(`${path} leads companies to the company pack`, async ({ page }) => {
     await page.goto(path)

@@ -45,7 +45,7 @@
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 هل يستحق Rust العناء لكودك؟ اعرف نطاق التسريع الواقعي وتكلفته بالتوكنات قبل أن تبدأ، إضافة إلى 52 مهارة (skill) للترحيل. 9 دولارات شهريًا، أو 27 دولارًا مرة واحدة لمدة 90 يومًا.<br>
-<a href="https://rustanything.ai/pro">اطّلع على Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">حاسبة مجانية</a>
+<a href="https://rustanything.ai/pro">اطّلع على Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">حاسبة مجانية</a> · <a href="https://rustanything.ai/companies">للشركات</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
@@ -235,6 +235,12 @@ rust-anything app inspect trace-01 --status 404
 لأداة CLI أو خادم، يلتقط `app record` تفاعلات حقيقية. ضمّن الآثار الجانبية التي تهمك، مثل [webhooks أو البريد أو تغييرات قاعدة البيانات](whole-apps.md#side-effects-email-webhooks-and-databases). يتيح `app front-door` لـ Rust معالجة بعض الطلبات ويمرّر الباقي. استخدم `app replay` لتتبّع التطابقات وحالات fallback معًا أثناء ترحيل كل مسار.
 
 شغّل `rust-anything obligations . --check` للعثور على الثغرات ومراجعة الإعفاءات المقترحة. بمجرد أن ينجح replay دون أي fallback وتجتاز كل وحدة gate الخاص بها، يمكن لـ `app lift` إنتاج تطبيق Rust مستقل. [دليل التطبيقات الكاملة](whole-apps.md) · [الطرح والتراجع](rollout.md) · [حدود التحقق](how-it-works.md#what-it-cant-catch)
+
+## بعد النقل إلى Rust
+
+سيغيّر أحدهم شيفرة Rust لاحقًا. احتفظ بالتسجيل و[شغّل `gate` في CI](install.md#in-ci): أي تغيير يبدّل إجابة مسجّلة يُفشل البناء.
+
+**هل فريقك جديد على Rust؟** تضيف [حزمة الشركات](https://rustanything.ai/companies) وثائق تسليم. بينما ينقل وكيل البرمجة الخاص بك البرنامج، يكتب صفحات لفريقك: ماذا يفعل البرنامج، وأين يختلف Rust ولماذا، وكيف تُغيَّر قاعدة ما. 499 دولارًا مرة واحدة لشركة واحدة وبرنامجين وأي عدد من الأشخاص.
 
 ## دراسات حالة
 

@@ -18,7 +18,7 @@ function RustifyLink({ current, href, title }: { current: boolean; href: string;
       aria-current={current ? 'page' : undefined}
     >
       <img src="/brand/rustify.svg" width={20} height={20} alt="" />
-      Rustify
+      <span className="lg:max-xl:sr-only">Rustify</span>
     </a>
   )
 }
@@ -172,7 +172,7 @@ export default function Navbar({
         <Logo size={32} compact />
       </a>
       <div className="ms-auto flex items-center gap-0.5 sm:gap-1">
-        <nav className="me-3 hidden items-center gap-1 border-line pe-3 lg:flex lg:border-e" aria-label={ui.menu}>
+        <nav className="me-1 hidden items-center gap-1 border-line pe-2 lg:flex lg:border-e xl:me-3 xl:pe-3" aria-label={ui.menu}>
           {LINKS.map((l) => (
             <a
               key={l.href}
@@ -186,10 +186,17 @@ export default function Navbar({
           <RustifyLink current={path === '/docs/guides/rustify'} href={L('/docs/guides/rustify')} title={ui.rustify} />
           <a
             href={L('/pro')}
-            className="ms-1 inline-flex h-8 items-center rounded-md border border-rust/35 bg-rust/10 hover:bg-rust/15 px-3 text-sm font-semibold text-[#94370d] dark:text-rust hover:underline"
+            className="ms-1 inline-flex h-8 items-center rounded-md border border-rust/35 bg-rust/10 hover:bg-rust/15 px-2 text-sm xl:px-3 font-semibold text-[#94370d] dark:text-rust hover:underline"
             aria-current={path === '/pro' ? 'page' : undefined}
           >
             Pro
+          </a>
+          <a
+            href="/companies"
+            className="ms-1 inline-flex h-8 items-center whitespace-nowrap rounded-md border border-rust/35 bg-rust/10 hover:bg-rust/15 px-2 text-sm xl:px-3 font-semibold text-[#94370d] dark:text-rust hover:underline"
+            aria-current={path === '/companies' ? 'page' : undefined}
+          >
+            {ui.companies}
           </a>
         </nav>
         <a
@@ -263,12 +270,14 @@ export default function Navbar({
               </div>
               <nav className="thin-scrollbar flex-1 overflow-y-auto px-3 py-4" aria-label={ui.docs}>
                 <div className="mb-4 flex flex-col">
-                  <a
-                    href={L('/pro')}
-                    className="mb-1 self-start rounded-md border-2 border-rust px-2 py-0.5 text-sm font-semibold text-rust"
-                  >
-                    Pro
-                  </a>
+                  <div className="mb-1 flex flex-wrap gap-2">
+                    <a href={L('/pro')} className="rounded-md border-2 border-rust px-2 py-0.5 text-sm font-semibold text-rust">
+                      Pro
+                    </a>
+                    <a href="/companies" className="rounded-md border-2 border-rust px-2 py-0.5 text-sm font-semibold text-rust">
+                      {ui.companies}
+                    </a>
+                  </div>
                   <RustifyLink current={path === '/docs/guides/rustify'} href={L('/docs/guides/rustify')} title={ui.rustify} />
                   {LINKS.map((l) => (
                     <a key={l.href} href={l.href} className="rounded-md px-2 py-1.5 text-sm font-semibold">

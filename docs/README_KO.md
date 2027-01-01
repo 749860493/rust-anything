@@ -43,7 +43,7 @@ Rust Anything은 프로그램이 하는 일을 기록하고, 같은 입력을 Ru
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 내 코드를 Rust로 옮길 가치가 있을까? 시작하기 전에 현실적인 속도 향상 범위와 토큰 비용을 확인하세요. 52개의 마이그레이션 스킬도 들어 있습니다. 월 9달러, 또는 90일에 27달러 한 번 결제.<br>
-<a href="https://rustanything.ai/pro">Pro 보기</a> · <a href="https://rustanything.ai/pro#speed-budget">무료 계산기</a>
+<a href="https://rustanything.ai/pro">Pro 보기</a> · <a href="https://rustanything.ai/pro#speed-budget">무료 계산기</a> · <a href="https://rustanything.ai/companies">회사용</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
@@ -233,6 +233,12 @@ rust-anything app inspect trace-01 --status 404
 CLI나 서버에서는 `app record`가 실제 상호작용을 기록합니다. [웹훅, 메일, 데이터베이스 변경](whole-apps.md#side-effects-email-webhooks-and-databases)처럼 중요하게 여기는 부수 효과도 포함하세요. `app front-door`는 일부 요청을 Rust가 처리하게 하고 나머지는 전달합니다. 라우트를 하나씩 옮기면서 `app replay`로 일치와 폴백을 모두 추적하세요.
 
 `rust-anything obligations . --check`를 실행해 빈틈을 찾고 제안된 면제를 검토하세요. 재생이 폴백 0으로 통과하고 각 유닛이 gate를 통과하면, `app lift`로 독립 실행형 Rust 앱을 만들 수 있습니다. [앱 전체 가이드](whole-apps.md) · [배포와 롤백](rollout.md) · [검증의 한계](how-it-works.md#what-it-cant-catch)
+
+## 포팅 이후
+
+나중에 누군가는 Rust 코드를 고치게 됩니다. 기록을 보관하고 [CI에서 `gate`를 실행하세요](install.md#in-ci). 기록된 답이 달라지는 변경이 있으면 빌드가 실패합니다.
+
+**팀이 Rust가 처음인가요?** [회사용 패키지](https://rustanything.ai/companies)에는 인수인계 문서가 더해집니다. 코딩 에이전트가 포팅하면서 팀이 볼 페이지를 함께 작성합니다. 프로그램이 무엇을 하는지, Rust가 어디서 왜 다른지, 규칙을 어떻게 바꾸는지 담습니다. 회사 한 곳, 프로그램 두 개, 인원 제한 없이 499달러 한 번 결제.
 
 ## 사례 연구
 

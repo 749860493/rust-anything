@@ -40,6 +40,7 @@
     "cliReference": "CLI संदर्भ",
     "issues": "Issues",
     "status": "स्थिति",
+    "companies": "कंपनियों के लिए",
     "sponsor": "स्पॉन्सर करें",
     "footerBrand": "ब्रांड",
     "madeBy": "निर्माता"
@@ -55,6 +56,7 @@
       "project": "प्रोजेक्ट"
     },
     "items": {
+      "/docs/guides/after-the-port": "पोर्ट के बाद",
       "/docs/introduction/what-is-rust-anything": "rust-anything क्या है",
       "/docs/introduction/quick-start": "त्वरित शुरुआत",
       "/docs/introduction/install": "इंस्टॉल",
@@ -103,6 +105,7 @@
     }
   },
   "hero": {
+    "announceCompanies": "क्या आपकी टीम Rust में नई है?",
     "title1": "अपना ऐप Rust में दोबारा लिखें।",
     "title2": "साबित करें कि वह वैसे ही चलता है।",
     "sub": "Rust Anything रिकॉर्ड करता है कि आपका कोड क्या करता है, फिर हर रिकॉर्ड किए गए मामले को Rust पोर्ट पर दोबारा चलाता है। Rust आपका एजेंट लिखता है। जब तक आउटपुट मेल न खाएँ, कुछ भी शिप नहीं होता।",

@@ -6,6 +6,7 @@ import { REPO_URL } from '../../lib/site'
 import { fill, hasTranslation, withLocale } from '../../lib/locales'
 import { Tree } from '../xmas/Xmas'
 import type { Messages } from '../../lib/messages/en'
+import { messages } from '../../lib/i18n'
 
 type Lang = {
   name: string
@@ -133,6 +134,14 @@ export default function Hero({ t, locale = 'en' }: { t: Messages['hero']; locale
     </a>
   )
 
+  const go = (
+    <span className="announce-go" aria-hidden="true">
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+        <path d="M6 3.5 10.5 8 6 12.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </span>
+  )
+
   return (
     <section className="hero" aria-labelledby="hero-title">
       <div className="wrap hero-grid">
@@ -142,11 +151,12 @@ export default function Hero({ t, locale = 'en' }: { t: Messages['hero']; locale
             <a className="announce" href={own ? L('/pro#sample-answer') : '/pro'}>
               <span className="announce-tag">Pro</span>
               <span className="announce-text">{t.announce}</span>
-              <span className="announce-go" aria-hidden="true">
-                <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-                  <path d="M6 3.5 10.5 8 6 12.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-              </span>
+              {go}
+            </a>
+            <a className="announce announce-companies" href="/companies">
+              <span className="announce-tag">{messages(locale).ui.companies}</span>
+              <span className="announce-text">{t.announceCompanies}</span>
+              {go}
             </a>
           </div>
           <h1 id="hero-title">

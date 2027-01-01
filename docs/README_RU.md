@@ -43,7 +43,7 @@ Rust Anything записывает, что делает программа, во
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Стоит ли переносить ваш код на Rust? Реалистичный диапазон ускорения и стоимость в токенах ещё до начала, а также 52 навыка для миграции. $9 в месяц или один раз $27 за 90 дней.<br>
-<a href="https://rustanything.ai/pro">Подробнее о Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">Бесплатный калькулятор</a>
+<a href="https://rustanything.ai/pro">Подробнее о Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">Бесплатный калькулятор</a> · <a href="https://rustanything.ai/companies">Для компаний</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
@@ -233,6 +233,12 @@ rust-anything app inspect trace-01 --status 404
 Для CLI или сервера `app record` записывает реальные взаимодействия. Включите важные для вас побочные эффекты, например [вебхуки, почту или изменения в базе данных](whole-apps.md#side-effects-email-webhooks-and-databases). `app front-door` позволяет Rust обрабатывать часть запросов и передаёт остальные дальше. Используйте `app replay`, чтобы отслеживать и совпадения, и откаты по мере переноса каждого маршрута.
 
 Запустите `rust-anything obligations . --check`, чтобы найти пробелы и просмотреть предложенные исключения. Когда воспроизведение проходит без откатов, а каждый модуль проходит свой gate, `app lift` может собрать самостоятельное приложение на Rust. [Руководство по целым приложениям](whole-apps.md) · [Выкатка и откат](rollout.md) · [Пределы проверки](how-it-works.md#what-it-cant-catch)
+
+## После переноса
+
+Потом кто-то будет менять код на Rust. Сохраните запись и [запускайте `gate` в CI](install.md#in-ci): если правка меняет записанный ответ, сборка падает.
+
+**Ваша команда только знакомится с Rust?** [Пакет для компаний](https://rustanything.ai/companies) добавляет документы для передачи проекта. Пока ваш агент для программирования переносит код, он пишет страницы для вашей команды: что делает программа, где Rust отличается и почему, как изменить правило. $499 один раз: одна компания, две программы, сколько угодно людей.
 
 ## Примеры из практики
 

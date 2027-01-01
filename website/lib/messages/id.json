@@ -40,6 +40,7 @@
     "cliReference": "Referensi CLI",
     "issues": "Issue",
     "status": "Status",
+    "companies": "Perusahaan",
     "sponsor": "Sponsor",
     "footerBrand": "Merek",
     "madeBy": "Dibuat oleh",
@@ -79,6 +80,7 @@
       "compare": "Bandingkan alat"
     },
     "items": {
+      "/docs/guides/after-the-port": "Setelah port",
       "/docs/introduction/what-is-rust-anything": "Apa itu Rust Anything",
       "/docs/introduction/quick-start": "Mulai cepat",
       "/docs/introduction/install": "Instalasi",
@@ -165,6 +167,7 @@
     }
   },
   "hero": {
+    "announceCompanies": "Tim Anda baru mengenal Rust?",
     "title1": "Tulis ulang aplikasimu dalam Rust.",
     "title2": "Buktikan perilakunya tetap sama.",
     "sub": "Rust Anything merekam apa yang dilakukan kodemu, lalu memutar ulang setiap kasus rekaman terhadap port Rust. Agenmu yang menulis Rust-nya. Tidak ada yang dirilis sebelum keluarannya cocok.",

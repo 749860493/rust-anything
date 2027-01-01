@@ -43,7 +43,7 @@ Rust Anything бағдарламаның не істейтінін жазып а
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Кодыңызды Rust-қа көшіруге тұра ма? Бастамас бұрын шынайы жылдамдау ауқымы мен token құнын біліңіз, оған қоса 52 көшіру skill-і. Айына 9 доллар немесе 90 күнге бір рет 27 доллар.<br>
-<a href="https://rustanything.ai/pro">Pro-ны көру</a> · <a href="https://rustanything.ai/pro#speed-budget">Тегін калькулятор</a>
+<a href="https://rustanything.ai/pro">Pro-ны көру</a> · <a href="https://rustanything.ai/pro#speed-budget">Тегін калькулятор</a> · <a href="https://rustanything.ai/companies">Компанияларға</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
@@ -233,6 +233,12 @@ rust-anything app inspect trace-01 --status 404
 CLI немесе сервер үшін `app record` нақты өзара әрекеттесулерді жазады. Өзіңізге маңызды жанама әсерлерді қосыңыз, мысалы [webhook-тар, пошта немесе дерекқор өзгерістері](whole-apps.md#side-effects-email-webhooks-and-databases). `app front-door` кейбір сұрауларды Rust-қа өңдетіп, қалғанын әрі қарай жібереді. Әр маршрутты көшірген сайын сәйкестіктерді де, fallback-терді де бақылау үшін `app replay` қолданыңыз.
 
 Олқылықтарды табу және ұсынылған босатуларды қарап шығу үшін `rust-anything obligations . --check` іске қосыңыз. Қайта ойнату нөл fallback-пен өтіп, әр бірлік өз gate-інен өткенде, `app lift` дербес Rust қолданбасын жасай алады. [Тұтас қолданба нұсқаулығы](whole-apps.md) · [Шығару және кері қайтару](rollout.md) · [Тексерудің шектері](how-it-works.md#what-it-cant-catch)
+
+## Көшіргеннен кейін
+
+Rust кодын кейін біреу өзгертеді. Жазбаны сақтап, [`gate`-ті CI-да іске қосыңыз](install.md#in-ci): өзгеріс жазылған жауапты өзгертсе, build сәтсіз аяқталады.
+
+**Командаңыз Rust-ты енді бастап жатыр ма?** [Компания пакеті](https://rustanything.ai/companies) бағдарламаны әрі қарай қолдауға арналған құжаттаманы қосады. Көшіру кезінде кодтау агентіңіз командаңызға арналған беттер жазады: бағдарлама не істейді, Rust қай жерде және неге өзгеше, ережені қалай өзгертуге болады. Бір компанияға, екі бағдарламаға, адам санына шектеусіз, бір рет 499 доллар.
 
 ## Кейс зерттеулері
 

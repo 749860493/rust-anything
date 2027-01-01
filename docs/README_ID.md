@@ -43,7 +43,7 @@ CLI gratis dan open source. Rekam versi asli, putar ulang terhadap Rust, periksa
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Apakah Rust sepadan untuk kode Anda? Rentang percepatan yang realistis dan biaya token sebelum Anda mulai, plus 52 skill migrasi. $9 per bulan, atau sekali bayar $27 untuk 90 hari.<br>
-<a href="https://rustanything.ai/id/pro">Lihat Pro</a> · <a href="https://rustanything.ai/id/pro#speed-budget">Kalkulator gratis</a>
+<a href="https://rustanything.ai/id/pro">Lihat Pro</a> · <a href="https://rustanything.ai/id/pro#speed-budget">Kalkulator gratis</a> · <a href="https://rustanything.ai/companies">Untuk perusahaan</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
@@ -233,6 +233,12 @@ rust-anything app inspect trace-01 --status 404
 Untuk CLI atau server, `app record` menangkap interaksi nyata. Sertakan efek samping yang penting bagi Anda, seperti [webhook, email, atau perubahan database](whole-apps.md#side-effects-email-webhooks-and-databases). `app front-door` membiarkan Rust menangani sebagian request dan meneruskan sisanya. Gunakan `app replay` untuk melacak kecocokan dan fallback saat Anda memigrasikan setiap route.
 
 Jalankan `rust-anything obligations . --check` untuk menemukan celah dan meninjau waiver yang diusulkan. Setelah replay lulus tanpa fallback dan setiap unit lulus gate-nya, `app lift` dapat menghasilkan aplikasi Rust yang berdiri sendiri. [Panduan aplikasi utuh](whole-apps.md) · [Rollout dan rollback](rollout.md) · [Batas verifikasi](how-it-works.md#what-it-cant-catch)
+
+## Setelah port
+
+Suatu saat seseorang akan mengubah kode Rust. Simpan rekamannya dan [jalankan `gate` di CI](install.md#in-ci): perubahan yang membuat jawaban terekam jadi berbeda akan menggagalkan build.
+
+**Tim Anda baru mengenal Rust?** [Paket perusahaan](https://rustanything.ai/companies) menambahkan dokumen serah terima. Selama port, coding agent Anda menulis halaman untuk tim: apa yang dilakukan program, di mana Rust berbeda dan mengapa, serta cara mengubah sebuah aturan. Sekali bayar $499 untuk satu perusahaan, dua program, dan berapa pun jumlah orangnya.
 
 ## Studi kasus
 

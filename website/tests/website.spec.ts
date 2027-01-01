@@ -656,7 +656,7 @@ test('desktop navigation stays on a single centered row', async ({ page }) => {
     await page.evaluate(() => document.fonts.ready)
     const nav = page.locator('header nav:visible').first()
     const links = nav.locator('a')
-    await expect(links).toHaveText(['Docs', 'Languages', 'Real-world ports', 'Blog', 'Rustify', 'Pro'])
+    await expect(links).toHaveText(['Docs', 'Languages', 'Real-world ports', 'Blog', 'Rustify', 'Pro', 'For companies'])
     const centers = await links.evaluateAll(nodes => nodes.map(node => {
       const rect = node.getBoundingClientRect()
       return rect.top + rect.height / 2
@@ -670,7 +670,7 @@ for (const width of [320, 1440]) {
   test(`home offers the Pro example and pricing separately from the free CLI at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 840 })
     await page.goto('/')
-    await expect(page.locator('.announce')).toHaveAttribute('href', '/pro#sample-answer')
+    await expect(page.locator('.announce').first()).toHaveAttribute('href', '/pro#sample-answer')
     const actions = page.locator('.cta-actions')
     await expect(actions.getByText('Start with the free CLI')).toHaveAttribute('href', '/docs/introduction/quick-start')
     expect(await actions.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)

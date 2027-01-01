@@ -40,6 +40,7 @@
     "cliReference": "CLI маалымдамасы",
     "issues": "Issue'лар",
     "status": "Абалы",
+    "companies": "Компанияларга",
     "sponsor": "Демөөрчү болуу",
     "footerBrand": "Бренд",
     "madeBy": "Автору"
@@ -55,6 +56,7 @@
       "project": "Долбоор"
     },
     "items": {
+      "/docs/guides/after-the-port": "Көчүргөндөн кийин",
       "/docs/introduction/what-is-rust-anything": "rust-anything деген эмне",
       "/docs/introduction/quick-start": "Тез баштоо",
       "/docs/introduction/install": "Орнотуу",
@@ -103,6 +105,7 @@
     }
   },
   "hero": {
+    "announceCompanies": "Командаңыз Rust менен жаңы эле иштей баштадыбы?",
     "title1": "Колдонмоңузду Rust тилинде кайра жазыңыз.",
     "title2": "Анын так ошондой иштээрин далилдеңиз.",
     "sub": "Rust Anything кодуңуз эмне кылып жатканын жазып алат, андан кийин ар бир жазылган кейсти Rust портуна каршы кайра ойнотот. Rust кодун агентиңиз жазат. Натыйжалар дал келмейинче эч нерсе чыгарылбайт.",

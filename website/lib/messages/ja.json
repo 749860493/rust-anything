@@ -40,6 +40,7 @@
     "cliReference": "CLI リファレンス",
     "issues": "Issues",
     "status": "ステータス",
+    "companies": "企業向け",
     "sponsor": "スポンサー",
     "footerBrand": "ブランド",
     "madeBy": "作者"
@@ -55,6 +56,7 @@
       "project": "プロジェクト"
     },
     "items": {
+      "/docs/guides/after-the-port": "移植のあと",
       "/docs/introduction/what-is-rust-anything": "rust-anything とは",
       "/docs/introduction/quick-start": "クイックスタート",
       "/docs/introduction/install": "インストール",
@@ -103,6 +105,7 @@
     }
   },
   "hero": {
+    "announceCompanies": "チームは Rust が初めてですか？",
     "title1": "アプリを Rust で書き直す。",
     "title2": "同じ挙動であることを証明する。",
     "sub": "Rust Anything はコードの挙動を記録し、記録したすべてのケースを Rust の移植版に対してリプレイします。Rust を書くのはエージェントです。出力が一致するまで何も出荷されません。",

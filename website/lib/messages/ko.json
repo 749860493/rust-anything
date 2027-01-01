@@ -40,6 +40,7 @@
     "cliReference": "CLI 레퍼런스",
     "issues": "이슈",
     "status": "현황",
+    "companies": "회사용",
     "sponsor": "후원",
     "footerBrand": "브랜드",
     "madeBy": "제작"
@@ -55,6 +56,7 @@
       "project": "프로젝트"
     },
     "items": {
+      "/docs/guides/after-the-port": "포팅 이후",
       "/docs/introduction/what-is-rust-anything": "rust-anything이란",
       "/docs/introduction/quick-start": "빠른 시작",
       "/docs/introduction/install": "설치",
@@ -103,6 +105,7 @@
     }
   },
   "hero": {
+    "announceCompanies": "팀이 Rust가 처음인가요?",
     "title1": "앱을 Rust로 다시 작성하세요.",
     "title2": "똑같이 동작한다는 것을 증명하세요.",
     "sub": "rust-anything은 코드가 하는 일을 기록한 뒤, 기록된 모든 케이스를 Rust 포트에 대해 재생합니다. Rust 코드는 에이전트가 작성합니다. 출력이 일치하기 전까지는 아무것도 배포되지 않습니다.",

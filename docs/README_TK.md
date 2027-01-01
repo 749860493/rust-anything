@@ -43,7 +43,7 @@ Mugt, açyk çeşmeli CLI. Asyl programmany ýazga alyň, ony Rust-a garşy gaý
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Koduňyzy Rust-a geçirmäge degýärmi? Başlamazdan öň hakyky tizlenme aralygyny we token bahasyny biliň, üstesine 52 geçiş skill-i. Aýda 9 dollar ýa-da 90 gün üçin bir gezek 27 dollar.<br>
-<a href="https://rustanything.ai/pro">Pro-ny görüň</a> · <a href="https://rustanything.ai/pro#speed-budget">Mugt kalkulýator</a>
+<a href="https://rustanything.ai/pro">Pro-ny görüň</a> · <a href="https://rustanything.ai/pro#speed-budget">Mugt kalkulýator</a> · <a href="https://rustanything.ai/companies">Kompaniýalar üçin</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
@@ -233,6 +233,12 @@ rust-anything app inspect trace-01 --status 404
 CLI ýa-da serwer üçin `app record` hakyky özara täsirleri tutýar. Size möhüm bolan goşmaça täsirleri, mysal üçin [webhook-lary, poçtany ýa-da maglumat bazasynyň üýtgeşmelerini](whole-apps.md#side-effects-email-webhooks-and-databases) goşuň. `app front-door` käbir haýyşlary Rust-a bermäge we galanlaryny ugratmaga mümkinçilik berýär. Her route-y göçürenizde gabat gelmeleri we fallback-leri yzarlamak üçin `app replay` ulanyň.
 
 Boşluklary tapmak we teklip edilen boşatmalary gözden geçirmek üçin `rust-anything obligations . --check` işlediň. Gaýtadan işletme nol fallback bilen geçende we her birlik öz gate-inden geçende, `app lift` özbaşdak Rust programmasyny döredip biler. [Tutuş programma gollanmasy](whole-apps.md) · [Işe goýbermek we yzyna gaýtarmak](rollout.md) · [Barlagyň çäkleri](how-it-works.md#what-it-cant-catch)
+
+## Geçirenden soň
+
+Rust koduny soň kimdir biri üýtgeder. Ýazgyny saklaň we [`gate`-i CI-da işlediň](install.md#in-ci): üýtgeşme ýazga alnan jogaby üýtgetse, build şowsuz bolýar.
+
+**Toparyňyz Rust-da täzemi?** [Kompaniýa bukjasy](https://rustanything.ai/companies) tabşyryş resminamalaryny goşýar. Geçiriş wagtynda kod ýazýan agentiňiz toparyňyz üçin sahypalar ýazýar: programma näme edýär, Rust nirede we näme üçin tapawutlanýar, bir düzgüni nähili üýtgetmeli. Bir kompaniýa, iki programma we islendik sanda adam üçin bir gezek 499 dollar.
 
 ## Mysal öwrenişler
 

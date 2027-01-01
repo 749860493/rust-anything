@@ -50,6 +50,7 @@
     "cliReference": "CLI reference",
     "issues": "Issues",
     "status": "Status",
+    "companies": "Companies-க்கு",
     "sponsor": "Sponsor",
     "footerBrand": "பிராண்ட்",
     "madeBy": "உருவாக்கியவர்"
@@ -65,6 +66,7 @@
       "project": "Project"
     },
     "items": {
+      "/docs/guides/after-the-port": "Port-க்கு அப்புறம்",
       "/docs/introduction/what-is-rust-anything": "Rust Anything-ன்னா என்ன",
       "/docs/introduction/quick-start": "Quick start",
       "/docs/introduction/install": "Install",
@@ -115,6 +117,7 @@
     }
   },
   "hero": {
+    "announceCompanies": "உங்க team Rust-க்குப் புதுசா?",
     "title1": "உங்க app-ஐ Rust-ல மாற்றி எழுதுங்க.",
     "title2": "அதே மாதிரி வேலை செய்யுதுன்னு நிரூபிங்க.",
     "sub": "உங்க code என்ன செய்யுதுன்னு Rust Anything record பண்ணி, record ஆன எல்லா case-ஐயும் Rust port மேல replay பண்ணும். உங்க agent Rust எழுதும். Outputs match ஆகுற வரை எதுவும் ship ஆகாது.",

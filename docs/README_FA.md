@@ -45,7 +45,7 @@ CLI رایگان و متن‌باز. نسخهٔ اصلی را ضبط کنید، 
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 آیا Rust برای کد شما ارزشش را دارد؟ بازهٔ واقع‌بینانهٔ افزایش سرعت و هزینهٔ توکنی را پیش از شروع ببینید، به‌علاوهٔ 52 skill مهاجرت. ماهی 9 دلار، یا یک‌بار 27 دلار برای 90 روز.<br>
-<a href="https://rustanything.ai/pro">دیدن Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">ماشین‌حساب رایگان</a>
+<a href="https://rustanything.ai/pro">دیدن Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">ماشین‌حساب رایگان</a> · <a href="https://rustanything.ai/companies">برای شرکت‌ها</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
@@ -235,6 +235,12 @@ rust-anything app inspect trace-01 --status 404
 برای یک CLI یا سرور، `app record` تعامل‌های واقعی را ضبط می‌کند. اثرهای جانبی مهم برای خودتان را بگنجانید، مثل [webhookها، ایمیل یا تغییرهای پایگاه داده](whole-apps.md#side-effects-email-webhooks-and-databases). `app front-door` اجازه می‌دهد Rust برخی درخواست‌ها را پاسخ دهد و بقیه را به نسخهٔ اصلی می‌فرستد. با `app replay` هم مطابقت‌ها و هم fallbackها را هنگام مهاجرت هر route دنبال کنید.
 
 `rust-anything obligations . --check` را اجرا کنید تا شکاف‌ها را پیدا کنید و معافیت‌های پیشنهادی را بازبینی کنید. وقتی replay با صفر fallback قبول شد و هر واحد gate خودش را گذراند، `app lift` می‌تواند یک اپ مستقل Rust بسازد. [راهنمای اپلیکیشن کامل](whole-apps.md) · [انتشار و بازگشت](rollout.md) · [محدودیت‌های راستی‌آزمایی](how-it-works.md#what-it-cant-catch)
+
+## بعد از پورت
+
+بعداً کسی کد Rust را تغییر خواهد داد. پاسخ‌های ضبط‌شده را نگه دارید و [`gate` را در CI اجرا کنید](install.md#in-ci): تغییری که یک پاسخ ضبط‌شده را عوض کند، build را ناموفق می‌کند.
+
+**تیم شما تازه با Rust آشنا شده است؟** [بستهٔ شرکت‌ها](https://rustanything.ai/companies) مستندات تحویل را اضافه می‌کند. هنگام پورت، ایجنت کدنویسی شما برای تیم صفحه‌هایی می‌نویسد: برنامه چه می‌کند، Rust کجا فرق دارد و چرا، و یک قاعده را چطور می‌توان تغییر داد. 499 دلار با یک‌بار پرداخت، برای یک شرکت، دو برنامه و بدون محدودیت تعداد نفرات.
 
 ## مطالعات موردی
 

@@ -45,7 +45,7 @@ Rust Anything بىر پروگراممىنىڭ نېمە قىلىدىغانلىق�
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 كودىڭىزنى Rust قا كۆچۈرۈشكە ئەرزىمدۇ؟ باشلاشتىن بۇرۇن رېئال تېزلىنىش دائىرىسى ۋە token چىقىمىنى بىلىڭ، ئۇنىڭدىن باشقا 52 كۆچۈرۈش skill ى. ئايلىقى 9 دوللار، ياكى 90 كۈنگە بىر قېتىم 27 دوللار.<br>
-<a href="https://rustanything.ai/pro">Pro نى كۆرۈڭ</a> · <a href="https://rustanything.ai/pro#speed-budget">ھەقسىز ھېسابلىغۇچ</a>
+<a href="https://rustanything.ai/pro">Pro نى كۆرۈڭ</a> · <a href="https://rustanything.ai/pro#speed-budget">ھەقسىز ھېسابلىغۇچ</a> · <a href="https://rustanything.ai/companies">شىركەتلەر ئۈچۈن</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
@@ -235,6 +235,12 @@ rust-anything app inspect trace-01 --status 404
 بىر CLI ياكى مۇلازىمېتىر ئۈچۈن `app record` ھەقىقىي ئۆز-ئارا تەسىرلەرنى تۇتىدۇ. سىز كۆڭۈل بۆلىدىغان قوشۇمچە تەسىرلەرنى، مەسىلەن [webhook، خەت ياكى ساندان ئۆزگىرىشلىرىنى](whole-apps.md#side-effects-email-webhooks-and-databases) قوشۇڭ. `app front-door` بەزى تەلەپلەرنى Rust بىر تەرەپ قىلىپ، قالغانلىرىنى يەتكۈزۈپ بېرىشىگە يول قويىدۇ. ھەر بىر route نى كۆچۈرگەندە ماس كېلىش ۋە fallback لارنى ئىز قوغلاش ئۈچۈن `app replay` نى ئىشلىتىڭ.
 
 بوشلۇقلارنى تېپىش ۋە تەۋسىيە قىلىنغان كەچۈرۈم قىلىشلارنى كۆزدىن كەچۈرۈش ئۈچۈن `rust-anything obligations . --check` نى ئىجرا قىلىڭ. قايتا ئىجرا نۆل fallback بىلەن ئۆتكەندە ۋە ھەر بىر بىرلىك ئۆز gate ىدىن ئۆتكەندە، `app lift` مۇستەقىل بىر Rust ئەپى ھاسىل قىلالايدۇ. [پۈتۈن ئەپ قوللانمىسى](whole-apps.md) · [ئىشلىتىشكە قويۇش ۋە قايتۇرۇش](rollout.md) · [دەلىللەشنىڭ چەكلىمىلىرى](how-it-works.md#what-it-cant-catch)
+
+## كۆچۈرگەندىن كېيىن
+
+Rust كودىنى كېيىن بىرەيلەن ئۆزگەرتىدۇ. خاتىرىنى ساقلاڭ ۋە [`gate` نى CI دا ئىجرا قىلىڭ](install.md#in-ci): ئۆزگىرىش خاتىرىلەنگەن جاۋابنى ئۆزگەرتسە، build مەغلۇپ بولىدۇ.
+
+**گۇرۇپپىڭىز Rust نى يېڭى باشلاۋاتامدۇ؟** [شىركەت بولىقى](https://rustanything.ai/companies) ئۆتكۈزۈپ بېرىش ھۆججەتلىرىنى قوشىدۇ. كۆچۈرۈش جەريانىدا كود يازىدىغان ۋاكالەتچىڭىز گۇرۇپپىڭىز ئۈچۈن بەتلەرنى يازىدۇ: پروگرامما نېمە قىلىدۇ، Rust قەيەردە ۋە نېمە ئۈچۈن پەرقلىنىدۇ، بىر قائىدىنى قانداق ئۆزگەرتىش كېرەك. بىر شىركەت، ئىككى پروگرامما ۋە خالىغان ساندىكى ئادەم ئۈچۈن بىر قېتىم 499 دوللار.
 
 ## مىسال تەتقىقاتلار
 

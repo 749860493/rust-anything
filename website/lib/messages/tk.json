@@ -40,6 +40,7 @@
     "cliReference": "CLI gollanmasy",
     "issues": "Issue-lar",
     "status": "Ýagdaý",
+    "companies": "Kompaniýalara",
     "sponsor": "Hemaýatkär bol",
     "footerBrand": "Brend",
     "madeBy": "Awtory"
@@ -55,6 +56,7 @@
       "project": "Taslama"
     },
     "items": {
+      "/docs/guides/after-the-port": "Geçirenden soň",
       "/docs/introduction/what-is-rust-anything": "rust-anything näme",
       "/docs/introduction/quick-start": "Çalt başlangyç",
       "/docs/introduction/install": "Gurnamak",
@@ -103,6 +105,7 @@
     }
   },
   "hero": {
+    "announceCompanies": "Toparyňyz Rust-da täzemi?",
     "title1": "Programmaňyzy Rust-da täzeden ýazyň.",
     "title2": "Onuň edil şonuň ýaly işleýändigini subut ediň.",
     "sub": "Rust Anything siziň kodyňyzyň näme edýändigini ýazga alýar, soňra ýazga alnan her ýagdaýy Rust portuna garşy gaýtadan işledýär. Rust koduny agentiňiz ýazýar. Çykyşlar gabat gelýänçä hiç zat çykarylmaýar.",

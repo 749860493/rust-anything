@@ -40,6 +40,7 @@
     "cliReference": "مرجع CLI",
     "issues": "مشکل‌ها",
     "status": "وضعیت",
+    "companies": "برای شرکت‌ها",
     "sponsor": "حمایت مالی",
     "footerBrand": "برند",
     "madeBy": "ساخته‌ی"
@@ -55,6 +56,7 @@
       "project": "پروژه"
     },
     "items": {
+      "/docs/guides/after-the-port": "بعد از پورت",
       "/docs/introduction/what-is-rust-anything": "rust-anything چیست",
       "/docs/introduction/quick-start": "شروع سریع",
       "/docs/introduction/install": "نصب",
@@ -103,6 +105,7 @@
     }
   },
   "hero": {
+    "announceCompanies": "تیم شما تازه با Rust آشنا شده است؟",
     "title1": "برنامه‌تان را به Rust بازنویسی کنید.",
     "title2": "ثابت کنید که همان رفتار را دارد.",
     "sub": "Rust Anything آنچه کدتان انجام می‌دهد را ضبط می‌کند و سپس هر مورد ضبط‌شده را روی پورت Rust بازپخش می‌کند. عامل شما Rust را می‌نویسد. تا زمانی که خروجی‌ها یکی نشوند، چیزی ارسال نمی‌شود.",

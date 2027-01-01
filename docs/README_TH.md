@@ -43,7 +43,7 @@ CLI ฟรีและโอเพนซอร์ส บันทึกต้น
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 คุ้มไหมที่จะย้ายโค้ดของคุณไป Rust? รู้ช่วงความเร็วที่เพิ่มขึ้นแบบสมจริงและค่า token ก่อนเริ่ม พร้อม 52 skill สำหรับการย้ายระบบ $9 ต่อเดือน หรือจ่ายครั้งเดียว $27 ใช้ได้ 90 วัน<br>
-<a href="https://rustanything.ai/pro">ดู Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">เครื่องมือคำนวณฟรี</a>
+<a href="https://rustanything.ai/pro">ดู Pro</a> · <a href="https://rustanything.ai/pro#speed-budget">เครื่องมือคำนวณฟรี</a> · <a href="https://rustanything.ai/companies">สำหรับบริษัท</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
@@ -233,6 +233,12 @@ rust-anything app inspect trace-01 --status 404
 สำหรับ CLI หรือเซิร์ฟเวอร์ `app record` จะจับการโต้ตอบจริง รวมผลข้างเคียงที่คุณสนใจด้วย เช่น [webhook, อีเมล หรือการเปลี่ยนแปลงในฐานข้อมูล](whole-apps.md#side-effects-email-webhooks-and-databases) `app front-door` ให้ Rust จัดการคำขอบางส่วนและส่งต่อส่วนที่เหลือ ใช้ `app replay` ติดตามทั้งส่วนที่ตรงกันและ fallback ขณะที่คุณย้ายแต่ละเส้นทาง
 
 รัน `rust-anything obligations . --check` เพื่อหาช่องว่างและตรวจข้อยกเว้นที่เสนอมา เมื่อการเล่นซ้ำผ่านโดยไม่มี fallback เลยและทุกยูนิตผ่าน gate ของตัวเอง `app lift` จะสร้างแอป Rust ที่ทำงานได้ด้วยตัวเอง [คู่มือย้ายทั้งแอป](whole-apps.md) · [การปล่อยและการย้อนกลับ](rollout.md) · [ขีดจำกัดของการตรวจสอบ](how-it-works.md#what-it-cant-catch)
+
+## หลังการพอร์ต
+
+วันหนึ่งจะมีคนมาแก้โค้ด Rust เก็บบันทึกไว้แล้ว[รัน `gate` ใน CI](install.md#in-ci) ถ้าการแก้ไขทำให้คำตอบที่บันทึกไว้เปลี่ยนไป build จะไม่ผ่าน
+
+**ทีมของคุณเพิ่งเริ่มใช้ Rust หรือเปล่า?** [แพ็กสำหรับบริษัท](https://rustanything.ai/companies) มีเอกสารส่งมอบงานเพิ่มมาด้วย ระหว่างพอร์ต เอเจนต์เขียนโค้ดของคุณจะเขียนหน้าเอกสารให้ทีม ว่าโปรแกรมทำอะไร Rust ต่างตรงไหนและเพราะอะไร และจะแก้กฎได้อย่างไร จ่ายครั้งเดียว $499 สำหรับหนึ่งบริษัท สองโปรแกรม ไม่จำกัดจำนวนคน
 
 ## กรณีศึกษา
 

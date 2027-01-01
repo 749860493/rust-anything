@@ -43,7 +43,7 @@ CLI miễn phí, mã nguồn mở. Ghi lại bản gốc, phát lại trên Rust
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Có đáng chuyển mã của bạn sang Rust không? Biết khoảng tăng tốc thực tế và chi phí token trước khi bắt đầu, cùng 52 skill chuyển đổi. $9 mỗi tháng, hoặc trả một lần $27 cho 90 ngày.<br>
-<a href="https://rustanything.ai/vi/pro">Xem Pro</a> · <a href="https://rustanything.ai/vi/pro#speed-budget">Công cụ tính miễn phí</a>
+<a href="https://rustanything.ai/vi/pro">Xem Pro</a> · <a href="https://rustanything.ai/vi/pro#speed-budget">Công cụ tính miễn phí</a> · <a href="https://rustanything.ai/companies">Cho công ty</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
@@ -233,6 +233,12 @@ rust-anything app inspect trace-01 --status 404
 Với một CLI hoặc server, `app record` thu lại các tương tác thật. Bao gồm cả những tác dụng phụ bạn quan tâm, như [webhook, mail hoặc thay đổi trong database](whole-apps.md#side-effects-email-webhooks-and-databases). `app front-door` để Rust xử lý một số request và chuyển tiếp phần còn lại. Dùng `app replay` để theo dõi cả số khớp lẫn số fallback khi bạn chuyển từng route.
 
 Chạy `rust-anything obligations . --check` để tìm khoảng trống và review các miễn trừ được đề xuất. Khi replay qua với zero fallback và mỗi unit qua gate của nó, `app lift` có thể tạo ra một ứng dụng Rust độc lập. [Hướng dẫn cho toàn bộ ứng dụng](whole-apps.md) · [Triển khai và rollback](rollout.md) · [Giới hạn của việc xác minh](how-it-works.md#what-it-cant-catch)
+
+## Sau khi port
+
+Sau này sẽ có người sửa code Rust. Hãy giữ lại bản ghi và [chạy `gate` trong CI](install.md#in-ci): nếu một thay đổi làm một câu trả lời đã ghi khác đi, build sẽ thất bại.
+
+**Nhóm của bạn mới làm quen với Rust?** [Gói cho công ty](https://rustanything.ai/companies) có thêm tài liệu bàn giao. Trong lúc port, coding agent của bạn viết các trang cho cả nhóm: chương trình làm gì, Rust khác ở đâu và vì sao, cách thay đổi một quy tắc. Trả một lần $499 cho một công ty, hai chương trình và bao nhiêu người cũng được.
 
 ## Nghiên cứu điển hình
 

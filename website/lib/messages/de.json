@@ -40,6 +40,7 @@
     "cliReference": "CLI-Referenz",
     "issues": "Issues",
     "status": "Status",
+    "companies": "Für Firmen",
     "sponsor": "Sponsern",
     "footerBrand": "Marke",
     "madeBy": "Erstellt von"
@@ -55,6 +56,7 @@
       "project": "Projekt"
     },
     "items": {
+      "/docs/guides/after-the-port": "Nach der Portierung",
       "/docs/introduction/what-is-rust-anything": "Was ist Rust Anything",
       "/docs/introduction/quick-start": "Schnellstart",
       "/docs/introduction/install": "Installation",
@@ -103,6 +105,7 @@
     }
   },
   "hero": {
+    "announceCompanies": "Ist dein Team neu in Rust?",
     "title1": "Schreib deine App in Rust neu.",
     "title2": "Beweise, dass sie sich gleich verhält.",
     "sub": "Rust Anything zeichnet auf, was dein Code tut, und spielt dann jeden aufgezeichneten Fall gegen die Rust-Portierung ab. Dein Agent schreibt das Rust. Nichts wird ausgeliefert, bevor die Ausgaben übereinstimmen.",

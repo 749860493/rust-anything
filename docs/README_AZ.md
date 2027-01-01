@@ -43,7 +43,7 @@ Pulsuz, açıq mənbəli CLI. Orijinalı qeydə alın, Rust-a qarşı təkrar i�
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Kodunuz üçün Rust buna dəyərmi? Başlamazdan əvvəl real sürətlənmə aralığını və token xərcini öyrənin, üstəlik 52 miqrasiya skill-i. Ayda 9 dollar, yaxud 90 gün üçün birdəfəlik 27 dollar.<br>
-<a href="https://rustanything.ai/pro">Pro-ya baxın</a> · <a href="https://rustanything.ai/pro#speed-budget">Pulsuz kalkulyator</a>
+<a href="https://rustanything.ai/pro">Pro-ya baxın</a> · <a href="https://rustanything.ai/pro#speed-budget">Pulsuz kalkulyator</a> · <a href="https://rustanything.ai/companies">Şirkətlər üçün</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
@@ -233,6 +233,12 @@ rust-anything app inspect trace-01 --status 404
 CLI və ya server üçün `app record` real qarşılıqlı əlaqələri qeydə alır. Sizin üçün vacib olan yan təsirləri daxil edin, məsələn [webhook-lar, poçt və ya verilənlər bazası dəyişiklikləri](whole-apps.md#side-effects-email-webhooks-and-databases). `app front-door` bəzi sorğuları Rust-a icra etdirir, qalanını isə ötürür. Hər route-u köçürərkən həm uyğunluqları, həm də fallback-ları izləmək üçün `app replay` istifadə edin.
 
 Boşluqları tapmaq və təklif edilən istisnaları nəzərdən keçirmək üçün `rust-anything obligations . --check` işə salın. Replay sıfır fallback ilə keçdikdən və hər vahid öz gate-indən keçdikdən sonra `app lift` müstəqil Rust tətbiqi yarada bilər. [Bütöv tətbiqlər bələdçisi](whole-apps.md) · [Yayma və geri qaytarma](rollout.md) · [Yoxlamanın hüdudları](how-it-works.md#what-it-cant-catch)
+
+## Köçürmədən sonra
+
+Rust kodunu sonra kimsə dəyişəcək. Qeydi saxlayın və [`gate`-i CI-da işə salın](install.md#in-ci): qeydə alınmış cavabı dəyişən hər dəyişiklikdə build uğursuz olur.
+
+**Komandanız Rust-da yenidir?** [Şirkət paketi](https://rustanything.ai/companies) təhvil sənədləri əlavə edir. Kodlaşdırma agentiniz köçürmə zamanı komandanız üçün səhifələr yazır: proqram nə edir, Rust harada və niyə fərqlənir, bir qaydanı necə dəyişmək olar. Bir şirkət, iki proqram və istənilən sayda adam üçün birdəfəlik 499 dollar.
 
 ## Nümunə araşdırmalar
 

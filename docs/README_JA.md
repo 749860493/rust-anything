@@ -43,7 +43,7 @@ Rust Anything は、プログラムの動作を記録し、同じ入力を Rust 
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 あなたのコードを Rust に移行する価値はありますか？ 現実的な高速化の幅とトークンコストを、始める前に確認できます。さらに 52 の移行スキル。月額 9 ドル、または 1 回払いの 27 ドルで 90 日間。<br>
-<a href="https://rustanything.ai/pro">Pro を見る</a> · <a href="https://rustanything.ai/pro#speed-budget">無料の計算ツール</a>
+<a href="https://rustanything.ai/pro">Pro を見る</a> · <a href="https://rustanything.ai/pro#speed-budget">無料の計算ツール</a> · <a href="https://rustanything.ai/companies">企業向け</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
@@ -233,6 +233,12 @@ rust-anything app inspect trace-01 --status 404
 CLI やサーバーでは、`app record` が実際のやり取りを記録します。[Webhook、メール、データベースの変更](whole-apps.md#side-effects-email-webhooks-and-databases)など、気にかける副作用も含めます。`app front-door` は一部のリクエストを Rust に処理させ、残りを転送します。各ルートを移行しながら、`app replay` で一致とフォールバックの両方を追跡します。
 
 `rust-anything obligations . --check` を実行して抜けを見つけ、提案された免除を見直します。再生がフォールバックゼロで合格し、各ユニットが gate に合格したら、`app lift` で独立した Rust アプリを作れます。[アプリ全体のガイド](whole-apps.md) · [展開とロールバック](rollout.md) · [検証の限界](how-it-works.md#what-it-cant-catch)
+
+## 移植のあと
+
+Rust のコードは、いずれ誰かが変更します。記録を残し、[CI で `gate` を実行](install.md#in-ci)してください。記録した答えが変わる変更があると、ビルドが失敗します。
+
+**チームは Rust が初めてですか？** [企業向けパック](https://rustanything.ai/companies)には引き継ぎ資料が付きます。コーディングエージェントは移植を進めながら、チーム向けのページも書きます。プログラムが何をするか、Rust 版はどこがなぜ違うか、ルールをどう変更するかがわかります。1 社、プログラム 2 本、人数制限なしで、1 回払いの 499 ドル。
 
 ## ケーススタディ
 

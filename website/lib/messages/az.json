@@ -40,6 +40,7 @@
     "cliReference": "CLI arayışı",
     "issues": "Issue-lar",
     "status": "Vəziyyət",
+    "companies": "Şirkətlər üçün",
     "sponsor": "Sponsor olun",
     "footerBrand": "Brend",
     "madeBy": "Müəllif"
@@ -55,6 +56,7 @@
       "project": "Layihə"
     },
     "items": {
+      "/docs/guides/after-the-port": "Köçürmədən sonra",
       "/docs/introduction/what-is-rust-anything": "rust-anything nədir",
       "/docs/introduction/quick-start": "Sürətli başlanğıc",
       "/docs/introduction/install": "Quraşdırma",
@@ -103,6 +105,7 @@
     }
   },
   "hero": {
+    "announceCompanies": "Komandanız Rust-da yenidir?",
     "title1": "Tətbiqinizi Rust-da yenidən yazın.",
     "title2": "Eyni davrandığını sübut edin.",
     "sub": "Rust Anything kodunuzun nə etdiyini qeydə alır, sonra hər qeydə alınmış halı Rust portuna qarşı təkrar oynadır. Rust-u agentiniz yazır. Çıxışlar uyğun gəlməyənə qədər heç nə buraxılmır.",

@@ -43,7 +43,7 @@ Rust Anything रिकॉर्ड करता है कि कोई प्�
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 क्या आपके कोड के लिए Rust फ़ायदेमंद है? शुरू करने से पहले स्पीडअप की यथार्थवादी रेंज और token लागत जानें, साथ में 52 माइग्रेशन skill। $9 प्रति माह, या 90 दिनों के लिए एक बार $27।<br>
-<a href="https://rustanything.ai/pro">Pro देखें</a> · <a href="https://rustanything.ai/pro#speed-budget">मुफ़्त कैलकुलेटर</a>
+<a href="https://rustanything.ai/pro">Pro देखें</a> · <a href="https://rustanything.ai/pro#speed-budget">मुफ़्त कैलकुलेटर</a> · <a href="https://rustanything.ai/companies">कंपनियों के लिए</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
@@ -233,6 +233,12 @@ rust-anything app inspect trace-01 --status 404
 किसी CLI या सर्वर के लिए, `app record` असली इंटरैक्शन कैप्चर करता है। जो साइड इफ़ेक्ट आपके लिए मायने रखते हैं उन्हें शामिल करें, जैसे [webhooks, मेल या डेटाबेस बदलाव](whole-apps.md#side-effects-email-webhooks-and-databases)। `app front-door` कुछ रिक्वेस्ट Rust से संभलवाता है और बाकी आगे भेज देता है। हर route को माइग्रेट करते समय मैच और fallback दोनों पर नज़र रखने के लिए `app replay` इस्तेमाल करें।
 
 कमियाँ ढूँढने और प्रस्तावित छूटों की समीक्षा के लिए `rust-anything obligations . --check` चलाएँ। जब replay शून्य fallback के साथ पास हो जाए और हर यूनिट अपना gate पास कर ले, तब `app lift` एक स्वतंत्र Rust ऐप बना सकता है। [पूरे ऐप की गाइड](whole-apps.md) · [रोलआउट और रोलबैक](rollout.md) · [सत्यापन की सीमाएँ](how-it-works.md#what-it-cant-catch)
+
+## पोर्ट के बाद
+
+बाद में कोई न कोई Rust कोड बदलेगा। रिकॉर्डिंग सँभालकर रखें और [`gate` को CI में चलाएँ](install.md#in-ci): जो बदलाव रिकॉर्ड किए गए जवाब को बदलता है, वह बिल्ड को फ़ेल कर देता है।
+
+**क्या आपकी टीम Rust में नई है?** [कंपनी पैक](https://rustanything.ai/companies) में हैंडओवर भी मिलता है। पोर्ट करते समय आपका कोडिंग एजेंट टीम के लिए पेज लिखता है: प्रोग्राम क्या करता है, Rust कहाँ और क्यों अलग है, और कोई नियम कैसे बदलें। एक कंपनी, दो प्रोग्राम और कितने भी लोगों के लिए एक बार $499।
 
 ## केस स्टडी
 

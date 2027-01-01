@@ -43,7 +43,7 @@ Rust Anything программа эмне кыларын жазып алат, о
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Кодуңузду Rust'ка көчүрүүгө татыйбы? Баштоодон мурун чыныгы ылдамдоо диапазонун жана token баасын билиңиз, кошумча 52 көчүрүү skill'и. Айына 9 доллар же 90 күнгө бир жолу 27 доллар.<br>
-<a href="https://rustanything.ai/pro">Pro'ну көрүү</a> · <a href="https://rustanything.ai/pro#speed-budget">Акысыз калькулятор</a>
+<a href="https://rustanything.ai/pro">Pro'ну көрүү</a> · <a href="https://rustanything.ai/pro#speed-budget">Акысыз калькулятор</a> · <a href="https://rustanything.ai/companies">Компаниялар үчүн</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
@@ -233,6 +233,12 @@ rust-anything app inspect trace-01 --status 404
 CLI же сервер үчүн `app record` чыныгы өз ара аракеттешүүлөрдү жазат. Өзүңүзгө маанилүү кошумча таасирлерди кошуңуз, мисалы [webhook'тор, почта же маалымат базасындагы өзгөрүүлөр](whole-apps.md#side-effects-email-webhooks-and-databases). `app front-door` айрым сурамдарды Rust'ка иштетип, калганын ары карай жөнөтөт. Ар бир маршрутту көчүргөн сайын дал келүүлөрдү да, fallback'терди да көзөмөлдөө үчүн `app replay` колдонуңуз.
 
 Боштуктарды табуу жана сунушталган бошотууларды карап чыгуу үчүн `rust-anything obligations . --check` иштетиңиз. Кайра ойнотуу нөл fallback менен өтүп, ар бир бирдик өз gate'инен өткөндө, `app lift` өз алдынча Rust колдонмосун түзө алат. [Бүтүн колдонмо колдонмосу](whole-apps.md) · [Чыгаруу жана кайтаруу](rollout.md) · [Текшерүүнүн чектери](how-it-works.md#what-it-cant-catch)
+
+## Көчүргөндөн кийин
+
+Rust кодун кийин кимдир бирөө өзгөртөт. Жазууну сактап, [`gate`'ти CI'да иштетиңиз](install.md#in-ci): өзгөртүү жазылган жоопту өзгөртсө, build ийгиликсиз болот.
+
+**Командаңыз Rust менен жаңы эле иштей баштадыбы?** [Компания пакети](https://rustanything.ai/companies) өткөрүп берүү документтерин кошот. Көчүрүү учурунда коддоо агентиңиз командаңыз үчүн барактарды жазат: программа эмне кылат, Rust кайсы жерде жана эмне үчүн айырмаланат, эрежени кантип өзгөртүү керек. Бир компания, эки программа жана каалаган сандагы адам үчүн бир жолу 499 доллар.
 
 ## Кейс изилдөөлөр
 

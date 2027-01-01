@@ -40,6 +40,7 @@
     "cliReference": "Довідник CLI",
     "issues": "Issues",
     "status": "Статус",
+    "companies": "Компаніям",
     "sponsor": "Підтримати",
     "footerBrand": "Бренд",
     "madeBy": "Автор"
@@ -55,6 +56,7 @@
       "project": "Проєкт"
     },
     "items": {
+      "/docs/guides/after-the-port": "Після перенесення",
       "/docs/introduction/what-is-rust-anything": "Що таке Rust Anything",
       "/docs/introduction/quick-start": "Швидкий старт",
       "/docs/introduction/install": "Встановлення",
@@ -103,6 +105,7 @@
     }
   },
   "hero": {
+    "announceCompanies": "Ваша команда тільки починає працювати з Rust?",
     "title1": "Перепишіть застосунок на Rust.",
     "title2": "Доведіть, що він поводиться так само.",
     "sub": "Rust Anything записує, що робить ваш код, а потім відтворює кожен записаний випадок на порті Rust. Rust пише ваш агент. Нічого не потрапляє в реліз, доки результати не збігаються.",

@@ -40,6 +40,7 @@
     "cliReference": "مرجع CLI",
     "issues": "المشكلات",
     "status": "الحالة",
+    "companies": "للشركات",
     "sponsor": "ادعم المشروع",
     "footerBrand": "العلامة التجارية",
     "madeBy": "من صنع"
@@ -55,6 +56,7 @@
       "project": "المشروع"
     },
     "items": {
+      "/docs/guides/after-the-port": "بعد النقل إلى Rust",
       "/docs/introduction/what-is-rust-anything": "ما هو Rust Anything",
       "/docs/introduction/quick-start": "البدء السريع",
       "/docs/introduction/install": "التثبيت",
@@ -103,6 +105,7 @@
     }
   },
   "hero": {
+    "announceCompanies": "هل فريقك جديد على Rust؟",
     "title1": "أعد كتابة تطبيقك بلغة Rust.",
     "title2": "وأثبت أنه يتصرف بالطريقة نفسها.",
     "sub": "يسجّل Rust Anything ما تفعله شيفرتك، ثم يعيد تشغيل كل حالة مسجلة على نسخة Rust. وكيلك هو من يكتب Rust. ولا يُشحن شيء قبل أن تتطابق المخرجات.",

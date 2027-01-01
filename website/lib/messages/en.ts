@@ -63,6 +63,7 @@ export const en = {
     cliReference: 'CLI reference',
     issues: 'Issues',
     status: 'Status',
+    companies: 'For companies',
     sponsor: 'Sponsor',
     madeBy: 'Made by',
   },
@@ -141,6 +142,7 @@ export const en = {
       '/docs/whole-apps/port-to-blood': 'Port to Blood',
       '/docs/guides/porting': 'Porting guide',
       '/docs/guides/rollout': 'Rollout',
+      '/docs/guides/after-the-port': 'After the port',
       '/docs/compare/overview': 'Which tool do I need?',
       '/docs/compare/pyo3': 'PyO3',
       '/docs/compare/napi-rs': 'napi-rs',
@@ -170,6 +172,7 @@ export const en = {
   },
   hero: {
     announce: 'See a sample speedup estimate before you port',
+    announceCompanies: 'Is your team new to Rust?',
     offer: { title: '', text: '' },
     title1: 'Port one function to Rust.',
     title2: 'See what changed.',

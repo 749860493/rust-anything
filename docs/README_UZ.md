@@ -43,7 +43,7 @@ Bepul, ochiq manbali CLI. Asl dasturni yozib oling, uni Rust'ga qarshi qayta ish
 <img src="assets/pro-mark.svg" width="44" height="44" alt=""><br>
 <b>Rust Anything Pro</b><br>
 Kodingizni Rust'ga ko'chirishga arziydimi? Boshlashdan oldin real tezlanish oralig'i va token narxini biling, ustiga 52 ta migratsiya skill'i. Oyiga 9 dollar yoki 90 kunga bir marta 27 dollar.<br>
-<a href="https://rustanything.ai/pro">Pro'ni ko'ring</a> · <a href="https://rustanything.ai/pro#speed-budget">Bepul kalkulyator</a>
+<a href="https://rustanything.ai/pro">Pro'ni ko'ring</a> · <a href="https://rustanything.ai/pro#speed-budget">Bepul kalkulyator</a> · <a href="https://rustanything.ai/companies">Kompaniyalar uchun</a>
 </td>
 <td width="33%" valign="top">
 <a href="https://github.com/erkamyaman/rustify"><img src="https://raw.githubusercontent.com/erkamyaman/rustify/main/assets/rustify.png" width="44" height="44" alt=""></a><br>
@@ -233,6 +233,12 @@ rust-anything app inspect trace-01 --status 404
 CLI yoki server uchun `app record` haqiqiy o'zaro ta'sirlarni ushlaydi. Siz uchun muhim bo'lgan yon ta'sirlarni, masalan [webhook'lar, pochta yoki ma'lumotlar bazasi o'zgarishlarini](whole-apps.md#side-effects-email-webhooks-and-databases) qo'shing. `app front-door` ba'zi so'rovlarni Rust'ga bajarishga va qolganini uzatishga imkon beradi. Har bir route'ni ko'chirayotganda mosliklarni ham, fallback'larni ham kuzatish uchun `app replay` dan foydalaning.
 
 Bo'shliqlarni topish va taklif qilingan istisnolarni ko'rib chiqish uchun `rust-anything obligations . --check` ni ishga tushiring. Qayta ishga tushirish nol fallback bilan o'tganda va har bir birlik o'z gate'idan o'tganda, `app lift` mustaqil Rust ilovasini yaratishi mumkin. [Butun ilova qo'llanmasi](whole-apps.md) · [Ishga tushirish va orqaga qaytarish](rollout.md) · [Tekshiruv chegaralari](how-it-works.md#what-it-cant-catch)
+
+## Ko'chirgandan keyin
+
+Rust kodini keyinchalik kimdir o'zgartiradi. Yozuvni saqlang va [`gate`'ni CI'da ishga tushiring](install.md#in-ci): o'zgarish yozib olingan javobni o'zgartirsa, build muvaffaqiyatsiz tugaydi.
+
+**Jamoangiz Rust'da yangimi?** [Kompaniya to'plami](https://rustanything.ai/companies) topshirish hujjatlarini qo'shadi. Ko'chirish paytida kod yozuvchi agentingiz jamoangiz uchun sahifalar yozadi: dastur nima qiladi, Rust qayerda va nega farq qiladi, qoidani qanday o'zgartirish kerak. Bitta kompaniya, ikkita dastur va istalgan sondagi odam uchun bir marta 499 dollar.
 
 ## Amaliy misollar
 

@@ -110,6 +110,7 @@ export const docsNav: NavGroup[] = [
     items: [
       { title: 'Porting guide', path: '/docs/guides/porting' },
       { title: 'Rollout', path: '/docs/guides/rollout' },
+      { title: 'After the port', path: '/docs/guides/after-the-port' },
     ],
   },
   {

@@ -40,6 +40,7 @@
     "cliReference": "CLI ma'lumotnomasi",
     "issues": "Issue'lar",
     "status": "Holat",
+    "companies": "Kompaniyalarga",
     "sponsor": "Homiylik",
     "footerBrand": "Brend",
     "madeBy": "Muallif"
@@ -55,6 +56,7 @@
       "project": "Loyiha"
     },
     "items": {
+      "/docs/guides/after-the-port": "Ko'chirgandan keyin",
       "/docs/introduction/what-is-rust-anything": "rust-anything nima",
       "/docs/introduction/quick-start": "Tezkor boshlash",
       "/docs/introduction/install": "O'rnatish",
@@ -103,6 +105,7 @@
     }
   },
   "hero": {
+    "announceCompanies": "Jamoangiz Rust'da yangimi?",
     "title1": "Ilovangizni Rust'da qayta yozing.",
     "title2": "U xuddi shunday ishlashini isbotlang.",
     "sub": "Rust Anything kodingiz nima qilishini yozib oladi, so'ng har bir yozib olingan holatni Rust portiga qarshi qayta ijro etadi. Rust kodini agentingiz yozadi. Natijalar mos kelmaguncha hech narsa chiqarilmaydi.",

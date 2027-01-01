@@ -40,6 +40,7 @@
     "cliReference": "Referência da CLI",
     "issues": "Issues",
     "status": "Estado",
+    "companies": "Empresas",
     "sponsor": "Patrocinar",
     "footerBrand": "Marca",
     "madeBy": "Criado por"
@@ -55,6 +56,7 @@
       "project": "Projeto"
     },
     "items": {
+      "/docs/guides/after-the-port": "Depois do port",
       "/docs/introduction/what-is-rust-anything": "O que é o Rust Anything",
       "/docs/introduction/quick-start": "Início rápido",
       "/docs/introduction/install": "Instalação",
@@ -103,6 +105,7 @@
     }
   },
   "hero": {
+    "announceCompanies": "A sua equipa é nova em Rust?",
     "title1": "Reescreva a sua aplicação em Rust.",
     "title2": "Comprove que se comporta da mesma forma.",
     "sub": "O Rust Anything regista o que o seu código faz e depois reproduz cada caso registado contra a migração em Rust. O seu agente escreve o Rust. Nada é publicado até as saídas coincidirem.",

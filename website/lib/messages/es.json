@@ -40,6 +40,7 @@
     "cliReference": "Referencia de la CLI",
     "issues": "Issues",
     "status": "Estado",
+    "companies": "Empresas",
     "sponsor": "Patrocinar",
     "footerBrand": "Marca",
     "madeBy": "Creado por"
@@ -55,6 +56,7 @@
       "project": "Proyecto"
     },
     "items": {
+      "/docs/guides/after-the-port": "Después del port",
       "/docs/introduction/what-is-rust-anything": "Qué es Rust Anything",
       "/docs/introduction/quick-start": "Inicio rápido",
       "/docs/introduction/install": "Instalación",
@@ -103,6 +105,7 @@
     }
   },
   "hero": {
+    "announceCompanies": "¿Tu equipo es nuevo en Rust?",
     "title1": "Reescribe tu aplicación en Rust.",
     "title2": "Demuestra que se comporta igual.",
     "sub": "Rust Anything registra lo que hace tu código y luego reproduce cada caso registrado contra el porte en Rust. Tu agente escribe el Rust. Nada se publica hasta que las salidas coinciden.",

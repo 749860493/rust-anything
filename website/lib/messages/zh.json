@@ -40,6 +40,7 @@
     "cliReference": "CLI 参考",
     "issues": "Issues",
     "status": "项目状态",
+    "companies": "面向企业",
     "sponsor": "赞助",
     "footerBrand": "品牌",
     "madeBy": "作者",
@@ -79,6 +80,7 @@
       "compare": "工具对比"
     },
     "items": {
+      "/docs/guides/after-the-port": "移植之后",
       "/docs/introduction/what-is-rust-anything": "什么是 Rust Anything",
       "/docs/introduction/quick-start": "快速开始",
       "/docs/introduction/install": "安装",
@@ -165,6 +167,7 @@
     }
   },
   "hero": {
+    "announceCompanies": "团队刚接触 Rust？",
     "title1": "把一个函数移\u2060植到 Rust。",
     "title2": "看看哪里变了。",
     "sub": "录制真实的输入和输出，在 Rust 移植版上回放，逐条查看差异。免费 CLI 在本地运行，用不用智能体都可以。",
