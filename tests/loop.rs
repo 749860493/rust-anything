@@ -1357,6 +1357,56 @@ fn javascript_objects_named_like_python_floats_do_not_turn_into_numbers() {
 }
 
 #[test]
+fn float_tolerance_never_matches_a_js_port_panic() {
+    if !common::have("node") {
+        return;
+    }
+    let dir = bridged("tolerance-js-panic");
+    std::fs::write(
+        dir.join(harness::CASES),
+        r#"{"fn":"fail","args":[],"error":"Rust panic: overflow","error_type":"Error"}
+{"class":"Counter","ctor":[-1],"calls":[],"results":[{"error":"Rust panic: overflow","error_type":"Error"}]}
+{"class":"Counter","ctor":[0],"calls":[{"method":"add","args":[1]}],"results":[{"ok":true},{"error":"Rust panic: overflow","error_type":"Error"}]}
+{"class":"Counter","ctor":[0],"calls":[{"method":"value","args":[]},{"method":"add","args":[1]}],"results":[{"ok":true},{"ok":0.3},{"error":"Rust panic: overflow","error_type":"Error"}]}
+{"fn":"data","args":[],"ok":{"error":"Rust panic: overflow","value":0.3}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("index.cjs"),
+        r#"function fail() { throw Object.assign(new Error('overflow'), { code: 'RUST_PANIC' }) }
+exports.fail = fail
+exports.Counter = class {
+  constructor(n) { if (n < 0) fail() }
+  value() { return 0.1 + 0.2 }
+  add() { fail() }
+}
+exports.data = () => ({ error: 'Rust panic: overflow', value: 0.1 + 0.2 })"#,
+    )
+    .unwrap();
+    let mut opts = DiffOptions {
+        crate_dir: &dir,
+        module: None,
+        ignore_key_order: false,
+        float_tolerance: None,
+        node_args: &[],
+    };
+    let exact = harness::diff(&opts).unwrap();
+    opts.float_tolerance = Some(1e-9);
+    let outcome = harness::diff(&opts).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(exact.failed, 5);
+    assert_eq!(outcome.failed, 4, "{outcome:?}");
+    assert_eq!(outcome.passed, 1);
+    assert_eq!(exact.mismatches[1]["at"]["channel"], "call 0");
+    assert_eq!(exact.mismatches[2]["at"]["channel"], "call 1");
+    assert_eq!(exact.mismatches[3]["at"]["channel"], "call 1");
+    assert_eq!(outcome.mismatches[3]["at"]["channel"], "call 2");
+    for mismatch in &outcome.mismatches {
+        assert_eq!(mismatch["at"]["cause"], "Rust panic");
+    }
+}
+
+#[test]
 fn float_tolerance_preserves_object_key_order_unless_requested() {
     if !common::have("node") {
         return;

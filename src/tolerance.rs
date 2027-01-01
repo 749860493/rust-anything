@@ -247,6 +247,32 @@ pub(crate) fn apply_for_codec(
     })
 }
 
+pub(crate) fn apply_js(
+    outcome: crate::harness::DiffOutcome,
+    tolerance: f64,
+    ignore_key_order: bool,
+) -> crate::harness::DiffOutcome {
+    use crate::mismatch::is_js_panic;
+    apply_with_mismatch(outcome, |m| {
+        let (expected, actual) = (&m["expected"], &m["actual"]);
+        if !values_close_with_order(expected, actual, tolerance, ignore_key_order, false) {
+            return false;
+        }
+        // Check only result steps. A value returned under `ok` can have its own `error` field.
+        let Some(steps) = actual.as_array() else {
+            return !is_js_panic(actual);
+        };
+        let Some(i) = steps.iter().position(is_js_panic) else {
+            return true;
+        };
+        // The panic is the only remaining difference. An earlier call may have rounded.
+        let mut at = crate::mismatch::locate_value(&expected[i], &steps[i]);
+        at.channel = format!("call {i}");
+        m["at"] = serde_json::json!(at);
+        false
+    })
+}
+
 pub(crate) fn apply_go(
     outcome: crate::harness::DiffOutcome,
     tolerance: f64,
@@ -304,12 +330,12 @@ fn apply_with(
 
 fn apply_with_mismatch(
     mut outcome: crate::harness::DiffOutcome,
-    compare: impl Fn(&Value) -> bool,
+    compare: impl Fn(&mut Value) -> bool,
 ) -> crate::harness::DiffOutcome {
     let before = outcome.mismatches.len();
     outcome
         .mismatches
-        .retain(|m| crate::harness::missing_result(m, &outcome.missing) || !compare(m));
+        .retain_mut(|m| crate::harness::missing_result(m, &outcome.missing) || !compare(m));
     let forgiven = before - outcome.mismatches.len();
     outcome.passed += forgiven;
     outcome.failed = outcome.failed.saturating_sub(forgiven);

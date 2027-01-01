@@ -77,10 +77,12 @@ exception. A lone surrogate is the usual cause: printing one raises `UnicodeEnco
 original, while Rust refuses the argument (though a call that only reads the length does not raise,
 so the two can agree there).
 If the Rust code panics anyway, the bridge catches it at the boundary and returns an error
-("Rust panic: ..."), and a panic never counts as the original's error. A Swift crate is the
-exception: there a panic is a trap, and it matches a recorded trap (and only a trap), as
-DECISIONS M14 says. `gate` fails a port that uses `unwrap`, `expect` or `panic!` where the
-original throws, and needs a recorded failing case for every function that fails on purpose.
+("Rust panic: ..."), and a panic never counts as the original's error. For TypeScript and
+JavaScript this holds even if the original threw the same message and you set
+`--float-tolerance`. A Swift crate is the exception. There a panic is a trap, and it matches
+a recorded trap (and only a trap), as DECISIONS M14 says. `gate` fails a port that uses
+`unwrap`, `expect` or `panic!` where the original throws, and needs a recorded failing case
+for every function that fails on purpose.
 
 **Will my app's API change?** No. Callers import the same functions (or the shadow module, which
 runs both and returns the original's result while you build confidence).
