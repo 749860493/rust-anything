@@ -1420,6 +1420,7 @@ fn lift_replays_cases_through_wrapper_command() {
             "home = os.environ.get('HOME', '')\n",
             "if not os.path.isabs(home):\n",
             "    sys.exit(f'greet: HOME is not absolute: {home}')\n",
+            "sys.stdout.reconfigure(newline='\\n')\n",
             "print('hello', pathlib.Path(home, '.greetrc').read_text().strip())\n",
         ),
     )

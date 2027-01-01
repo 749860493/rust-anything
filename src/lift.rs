@@ -956,18 +956,49 @@ fn cases_test_rs_with_wrapper_and_manual(
     format!("{RECORDED_SKIPS}{names}\n{body}")
 }
 
+/// Formats `<wrapper> <the binary>` as a single POSIX-quoted `--build` argument for terminal
+/// hints, preserving any quoting inside `wrapper` when appending an argument stays intact.
+fn wrapped_build_hint(wrapper: &str) -> String {
+    let prefix = match app::shell_split(wrapper) {
+        Ok(words) => {
+            let safe = app::shell_split(&format!("{wrapper} _")).is_ok_and(|appended| {
+                appended.len() == words.len() + 1
+                    && appended[..words.len()] == words[..]
+                    && appended[words.len()] == "_"
+            });
+            if safe {
+                wrapper.to_string()
+            } else {
+                words
+                    .iter()
+                    .map(|w| app::shell_quote(w))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            }
+        }
+        Err(_) => wrapper.to_string(),
+    };
+    app::shell_quote(&format!("{prefix} <the binary>"))
+}
+
 fn cases_test_ignore(reset: Option<&str>, wrapper: Option<&str>) -> Option<String> {
     match (reset.is_some(), wrapper) {
-        (true, Some(w)) => Some(format!(
-            "the recording runs a --db-reset command and the wrapper `{w}`, which trycmd cannot: run `rust-anything app replay <repo> --build \"{w} <the binary>\"`"
-        )),
+        (true, Some(w)) => {
+            let build = wrapped_build_hint(w);
+            Some(format!(
+                "the recording runs a --db-reset command and the wrapper `{w}`, which trycmd cannot: run `rust-anything app replay <repo> --build {build}`"
+            ))
+        }
         (true, None) => Some(
             "the recording runs a --db-reset command before each case, which trycmd cannot: run `rust-anything app replay <repo> --build <the binary>`"
                 .to_string(),
         ),
-        (false, Some(w)) => Some(format!(
-            "the recording runs through the wrapper `{w}`, which trycmd cannot: run `rust-anything app replay <repo> --build \"{w} <the binary>\"`"
-        )),
+        (false, Some(w)) => {
+            let build = wrapped_build_hint(w);
+            Some(format!(
+                "the recording runs through the wrapper `{w}`, which trycmd cannot: run `rust-anything app replay <repo> --build {build}`"
+            ))
+        }
         (false, None) => None,
     }
 }
@@ -1850,13 +1881,83 @@ fn refuse_leftover(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Normalizes a relative `word` under `repo` without following symlinks, when it stays inside
-/// `repo` and names an existing entry.
+/// Normalizes an absolute `path` lexically (collapsing `.` and `..` without following symlinks)
+/// and strips Windows' verbatim `\\?\` prefix to match [`Canonical::canonical`].
+fn normalize_absolute(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let stripped = path
+        .to_str()
+        .and_then(|s| s.strip_prefix(r"\\?\"))
+        .filter(|rest| !rest.starts_with(r"UNC\"))
+        .map(Path::new)
+        .unwrap_or(path);
+    if !stripped.is_absolute() {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    let mut depth = 0usize;
+    for comp in stripped.components() {
+        match comp {
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::Normal(c) => {
+                out.push(c);
+                depth += 1;
+            }
+            Component::ParentDir => {
+                if depth > 0 {
+                    out.pop();
+                    depth -= 1;
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Normalizes a relative or absolute `word` under `repo` without following symlinks, when it
+/// stays inside `repo` and names an existing entry.
 fn lexical_in_repo(repo: &Path, word: &str) -> Option<PathBuf> {
     use std::path::Component;
     let p = Path::new(word);
     if p.is_absolute() {
-        return None;
+        let norm = normalize_absolute(p)?;
+        if let Ok(rel) = norm.strip_prefix(repo) {
+            return (!rel.as_os_str().is_empty() && norm.symlink_metadata().is_ok())
+                .then_some(norm);
+        }
+        // When `word` enters `repo` through a symlinked ancestor (such as `/var` -> `/private/var`
+        // on macOS, or an external symlink to a subdirectory of `repo`), remap the remainder onto
+        // `repo` without resolving symlinks past that ancestor.
+        let mut subdir_match: Option<PathBuf> = None;
+        for ancestor in norm.ancestors().skip(1) {
+            let Ok(canon) = ancestor.canonical() else {
+                continue;
+            };
+            if canon == repo {
+                if let Ok(rel) = norm.strip_prefix(ancestor)
+                    && !rel.as_os_str().is_empty()
+                {
+                    let mapped = repo.join(rel);
+                    if mapped.symlink_metadata().is_ok() {
+                        return Some(mapped);
+                    }
+                }
+                break;
+            }
+            if subdir_match.is_none()
+                && canon.starts_with(repo)
+                && let Ok(rel) = norm.strip_prefix(ancestor)
+                && !rel.as_os_str().is_empty()
+            {
+                let mapped = canon.join(rel);
+                if mapped.symlink_metadata().is_ok() {
+                    subdir_match = Some(mapped);
+                }
+            }
+        }
+        return subdir_match;
     }
     let mut out = repo.to_path_buf();
     let mut depth = 0usize;
@@ -1895,14 +1996,27 @@ impl HiddenOriginal {
         {
             if let Ok(canon) = repo.join(word).canonical()
                 && canon.starts_with(repo)
+                && canon != repo
                 && !wrapper_paths.contains(&canon)
             {
                 wrapper_paths.push(canon);
             }
-            if let Some(lex) = lexical_in_repo(repo, word)
-                && !wrapper_paths.contains(&lex)
-            {
-                wrapper_paths.push(lex);
+            if let Some(lex) = lexical_in_repo(repo, word) {
+                if !wrapper_paths.contains(&lex) {
+                    wrapper_paths.push(lex.clone());
+                }
+                if let (Some(parent), Some(name)) = (lex.parent(), lex.file_name())
+                    && let Ok(parent_canon) = parent.canonical()
+                {
+                    let through_parent = parent_canon.join(name);
+                    if through_parent.starts_with(repo)
+                        && through_parent != repo
+                        && through_parent.symlink_metadata().is_ok()
+                        && !wrapper_paths.contains(&through_parent)
+                    {
+                        wrapper_paths.push(through_parent);
+                    }
+                }
             }
         }
         let mut targets: Vec<PathBuf> = Vec::new();
@@ -1942,21 +2056,49 @@ impl HiddenOriginal {
                 targets.push(hide_path);
             }
         }
+        let mut checked = BTreeSet::from([repo.to_path_buf()]);
         refuse_leftover(repo)?;
         for word in run.iter().filter(|w| !w.starts_with('-')) {
-            if let Some(parent) = Path::new(word).parent()
-                && !parent.as_os_str().is_empty()
-                && let Ok(parent_canon) = repo.join(parent).canonical()
-                && parent_canon.starts_with(repo)
-                && parent_canon != repo
-                && parent_canon.is_dir()
-            {
-                refuse_leftover(&parent_canon)?;
+            if word.is_empty() {
+                continue;
+            }
+            let full = repo.join(word);
+            let mut ancestor = full.parent();
+            while let Some(dir) = ancestor {
+                if dir == repo {
+                    break;
+                }
+                if let Ok(canon) = dir.canonical() {
+                    if canon == repo {
+                        break;
+                    }
+                    if canon.starts_with(repo) && canon.is_dir() {
+                        for existing in canon.ancestors() {
+                            if !existing.starts_with(repo)
+                                || !checked.insert(existing.to_path_buf())
+                            {
+                                break;
+                            }
+                            refuse_leftover(existing)?;
+                        }
+                    }
+                }
+                ancestor = dir.parent();
+            }
+        }
+        for w in &wrapper_paths {
+            for existing in w.ancestors().skip(1) {
+                if !existing.starts_with(repo) || !checked.insert(existing.to_path_buf()) {
+                    break;
+                }
+                if existing.is_dir() {
+                    refuse_leftover(existing)?;
+                }
             }
         }
         for target in &targets {
             if let Some(parent) = target.parent()
-                && parent != repo
+                && checked.insert(parent.to_path_buf())
             {
                 refuse_leftover(parent)?;
             }
@@ -2047,18 +2189,19 @@ struct ReplayInCi<'a> {
 fn replay_in_ci_detail(info: &ReplayInCi<'_>) -> String {
     let library = info.kind == AppKind::Library;
     if let Some(wrapper) = info.wrapper {
+        let build = wrapped_build_hint(wrapper);
         if info.kind == AppKind::Http {
             return format!(
-                "trycmd runs command lines only: run `rust-anything app replay <repo> --build \"{wrapper} <the binary>\"` in CI for the HTTP cases"
+                "trycmd runs command lines only: run `rust-anything app replay <repo> --build {build}` in CI for the HTTP cases"
             );
         }
         if info.has_reset {
             return format!(
-                "the recording resets state with a --db-reset command and runs through the wrapper `{wrapper}`, which trycmd cannot run: rust/app/tests/app_cases.rs is ignored on `cargo test`, so run `rust-anything app replay <repo> --build \"{wrapper} <the binary>\"` in CI"
+                "the recording resets state with a --db-reset command and runs through the wrapper `{wrapper}`, which trycmd cannot run: rust/app/tests/app_cases.rs is ignored on `cargo test`, so run `rust-anything app replay <repo> --build {build}` in CI"
             );
         }
         return format!(
-            "the recording runs through the wrapper `{wrapper}`, which trycmd cannot run: rust/app/tests/app_cases.rs is ignored on `cargo test`, so run `rust-anything app replay <repo> --build \"{wrapper} <the binary>\"` in CI"
+            "the recording runs through the wrapper `{wrapper}`, which trycmd cannot run: rust/app/tests/app_cases.rs is ignored on `cargo test`, so run `rust-anything app replay <repo> --build {build}` in CI"
         );
     }
     if !info.gaps.is_empty() && info.kind == AppKind::Cli && !library {
@@ -5424,7 +5567,7 @@ mod tests {
             ..base
         });
         assert!(
-            cli_wrapped.contains("--build \"./with-home.sh <the binary>\""),
+            cli_wrapped.contains("--build './with-home.sh <the binary>'"),
             "{cli_wrapped}"
         );
         assert!(cli_wrapped.contains("is ignored"), "{cli_wrapped}");
@@ -5434,7 +5577,7 @@ mod tests {
             ..base
         });
         assert!(
-            http_wrapped.contains("--build \"./with-home.sh <the binary>\""),
+            http_wrapped.contains("--build './with-home.sh <the binary>'"),
             "{http_wrapped}"
         );
         let reset_and_wrapped = replay_in_ci_detail(&ReplayInCi {
@@ -5444,9 +5587,78 @@ mod tests {
         });
         assert!(
             reset_and_wrapped.contains("--db-reset")
-                && reset_and_wrapped.contains("--build \"./with-home.sh <the binary>\""),
+                && reset_and_wrapped.contains("--build './with-home.sh <the binary>'"),
             "{reset_and_wrapped}"
         );
+
+        let quoted_wrapper = r#"./wrap.sh --label "some value""#;
+        let expected_hint = r#"`rust-anything app replay <repo> --build './wrap.sh --label "some value" <the binary>'`"#;
+        for msg in [
+            replay_in_ci_detail(&ReplayInCi {
+                wrapper: Some(quoted_wrapper),
+                ..base
+            }),
+            replay_in_ci_detail(&ReplayInCi {
+                kind: AppKind::Http,
+                wrapper: Some(quoted_wrapper),
+                ..base
+            }),
+            replay_in_ci_detail(&ReplayInCi {
+                has_reset: true,
+                wrapper: Some(quoted_wrapper),
+                ..base
+            }),
+            cases_test_ignore(None, Some(quoted_wrapper)).unwrap(),
+            cases_test_ignore(Some("sh reset.sh"), Some(quoted_wrapper)).unwrap(),
+        ] {
+            assert!(msg.contains(expected_hint), "{msg}");
+            let start = msg
+                .find("`rust-anything app replay ")
+                .expect("command span");
+            let rest = &msg[start + 1..];
+            let end = rest.find('`').expect("closing backtick");
+            let cmd = rest[..end]
+                .replace("<repo>", "repo")
+                .replace("<the binary>", "/tmp/app");
+            let outer = crate::app::shell_split(&cmd).unwrap();
+            assert_eq!(
+                outer,
+                vec![
+                    "rust-anything",
+                    "app",
+                    "replay",
+                    "repo",
+                    "--build",
+                    r#"./wrap.sh --label "some value" /tmp/app"#,
+                ],
+                "{cmd}"
+            );
+            let inner = crate::app::shell_split(&outer[5]).unwrap();
+            assert_eq!(
+                inner,
+                vec!["./wrap.sh", "--label", "some value", "/tmp/app"]
+            );
+        }
+
+        let single_quoted_wrapper = "./wrap.sh --label 'it'\"'\"'s'";
+        let single_msg = cases_test_ignore(None, Some(single_quoted_wrapper)).unwrap();
+        let start = single_msg
+            .find("`rust-anything app replay ")
+            .expect("command span");
+        let rest = &single_msg[start + 1..];
+        let end = rest.find('`').expect("closing backtick");
+        let cmd = rest[..end]
+            .replace("<repo>", "repo")
+            .replace("<the binary>", "/tmp/app");
+        let outer = crate::app::shell_split(&cmd).unwrap();
+        assert_eq!(outer.len(), 6, "{cmd} -> {outer:?}");
+        assert_eq!(
+            crate::app::shell_split(&outer[5]).unwrap(),
+            vec!["./wrap.sh", "--label", "it's", "/tmp/app"]
+        );
+
+        let comment_hint = wrapped_build_hint("./wrap.sh # note");
+        assert_eq!(comment_hint, "'./wrap.sh <the binary>'");
     }
 
     #[test]
@@ -5524,6 +5736,182 @@ mod tests {
             nested_err.contains("app.rust-anything-hidden"),
             "{nested_err}"
         );
+
+        // When the wrapper lives in a sibling directory (`scripts/env/wrap.sh`) and an
+        // interrupted lift moved `scripts/app` away, retrying must still check existing ancestors
+        // (`scripts/`) and refuse replay even though `scripts/app` no longer exists.
+        std::fs::create_dir_all(repo.join("scripts/env")).unwrap();
+        std::fs::create_dir_all(repo.join("scripts/app/deep")).unwrap();
+        std::fs::write(repo.join("scripts/env/wrap.sh"), "#!/bin/sh\n").unwrap();
+        std::fs::write(repo.join("scripts/app/deep/greet.py"), "print(1)\n").unwrap();
+        let sibling_run: Vec<String> = [
+            "scripts/env/wrap.sh",
+            "python3",
+            "scripts/app/deep/greet.py",
+        ]
+        .map(String::from)
+        .to_vec();
+        let sibling_wrapper: Vec<String> = vec!["scripts/env/wrap.sh".into()];
+        std::mem::forget(
+            HiddenOriginal::hide(&repo, &sibling_run, Some(&sibling_wrapper)).unwrap(),
+        );
+        assert!(!repo.join("scripts/app").exists());
+        let missing_parent_err = HiddenOriginal::hide(&repo, &sibling_run, Some(&sibling_wrapper))
+            .err()
+            .expect("interrupted nested hide with missing parent must be refused")
+            .to_string();
+        let abs_sibling_run: Vec<String> = [
+            repo.join("scripts/env/wrap.sh")
+                .to_string_lossy()
+                .into_owned(),
+            "python3".into(),
+            repo.join("scripts/app/deep/greet.py")
+                .to_string_lossy()
+                .into_owned(),
+        ]
+        .to_vec();
+        let abs_missing_parent_err =
+            HiddenOriginal::hide(&repo, &abs_sibling_run, Some(&sibling_wrapper))
+                .err()
+                .expect("interrupted nested hide with absolute missing parent must be refused")
+                .to_string();
+        std::fs::rename(
+            repo.join("scripts/app.rust-anything-hidden"),
+            repo.join("scripts/app"),
+        )
+        .unwrap();
+        assert!(
+            missing_parent_err.contains("app.rust-anything-hidden"),
+            "{missing_parent_err}"
+        );
+        assert!(
+            abs_missing_parent_err.contains("app.rust-anything-hidden"),
+            "{abs_missing_parent_err}"
+        );
+        // Negative control: after restoration, hiding succeeds and keeps the sibling wrapper.
+        {
+            let hidden = HiddenOriginal::hide(&repo, &sibling_run, Some(&sibling_wrapper)).unwrap();
+            assert_eq!(
+                hidden.names(&repo),
+                [PathBuf::from("scripts")
+                    .join("app")
+                    .to_string_lossy()
+                    .into_owned()]
+            );
+            assert!(repo.join("scripts/env/wrap.sh").is_file());
+        }
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hidden_original_preserves_absolute_wrapper_symlink_pointing_outside_repo() {
+        use std::os::unix::fs::symlink;
+
+        let outside = crate::app::temp_dir("lift-hide-outside").unwrap();
+        let real_wrap = outside.join("external-wrap.sh");
+        std::fs::write(&real_wrap, "#!/bin/sh\n").unwrap();
+
+        let raw_repo = crate::app::temp_dir("lift-hide-abs-symlink").unwrap();
+        std::fs::create_dir_all(raw_repo.join("scripts/sub")).unwrap();
+        std::fs::write(raw_repo.join("scripts/greet.py"), "print(1)\n").unwrap();
+        symlink(&real_wrap, raw_repo.join("scripts/wrap.sh")).unwrap();
+
+        let alias_root = crate::app::temp_dir("lift-hide-repo-alias").unwrap();
+        let repo_alias = alias_root.join("repo-link");
+        symlink(&raw_repo, &repo_alias).unwrap();
+        let scripts_alias = alias_root.join("scripts-link");
+        symlink(raw_repo.join("scripts"), &scripts_alias).unwrap();
+        symlink(raw_repo.join("scripts"), raw_repo.join("scripts-dir-link")).unwrap();
+
+        let repo = raw_repo.canonical().unwrap();
+        let expected_hidden = PathBuf::from("scripts")
+            .join("greet.py")
+            .to_string_lossy()
+            .into_owned();
+
+        let cases = [
+            repo.join("scripts/wrap.sh").to_string_lossy().into_owned(),
+            repo.join("scripts/sub/../wrap.sh")
+                .to_string_lossy()
+                .into_owned(),
+            repo_alias
+                .join("scripts/wrap.sh")
+                .to_string_lossy()
+                .into_owned(),
+            scripts_alias.join("wrap.sh").to_string_lossy().into_owned(),
+            repo.join("scripts-dir-link/wrap.sh")
+                .to_string_lossy()
+                .into_owned(),
+        ];
+        for abs_wrap in cases {
+            let run: Vec<String> = [abs_wrap.as_str(), "python3", "scripts/greet.py"]
+                .map(String::from)
+                .to_vec();
+            let wrapper: Vec<String> = vec![abs_wrap.clone()];
+            {
+                let hidden = HiddenOriginal::hide(&repo, &run, Some(&wrapper)).unwrap();
+                assert_eq!(
+                    hidden.names(&repo),
+                    [expected_hidden.as_str()],
+                    "{abs_wrap}"
+                );
+                assert!(
+                    repo.join("scripts/wrap.sh").symlink_metadata().is_ok(),
+                    "wrapper symlink must stay in place for {abs_wrap}"
+                );
+                assert!(!repo.join("scripts/greet.py").exists(), "{abs_wrap}");
+            }
+            assert!(repo.join("scripts/greet.py").is_file(), "{abs_wrap}");
+        }
+
+        // Interrupted nested hide reached via a now-dangling symlink in `run` is still refused
+        // via the wrapper's ancestors.
+        std::fs::create_dir_all(repo.join("shared/env")).unwrap();
+        std::fs::create_dir_all(repo.join("shared/app")).unwrap();
+        std::fs::write(repo.join("shared/env/wrap.sh"), "#!/bin/sh\n").unwrap();
+        std::fs::write(repo.join("shared/app/greet.py"), "print(1)\n").unwrap();
+        std::fs::create_dir_all(repo.join("bin")).unwrap();
+        symlink(repo.join("shared/app/greet.py"), repo.join("bin/entry.py")).unwrap();
+        let dangling_run: Vec<String> = ["python3", "bin/entry.py"].map(String::from).to_vec();
+        let shared_wrapper: Vec<String> = vec!["shared/env/wrap.sh".into()];
+        std::mem::forget(
+            HiddenOriginal::hide(&repo, &dangling_run, Some(&shared_wrapper)).unwrap(),
+        );
+        let dangling_err = HiddenOriginal::hide(&repo, &dangling_run, Some(&shared_wrapper))
+            .err()
+            .expect("dangling-symlink nested leftover must be refused via wrapper ancestors")
+            .to_string();
+        std::fs::rename(
+            repo.join("shared/app.rust-anything-hidden"),
+            repo.join("shared/app"),
+        )
+        .unwrap();
+        assert!(
+            dangling_err.contains("app.rust-anything-hidden"),
+            "{dangling_err}"
+        );
+
+        // Negative control 1: an external absolute wrapper outside the repo still hides `scripts`.
+        let ext_wrap = real_wrap.to_string_lossy().into_owned();
+        let ext_run: Vec<String> = [ext_wrap.as_str(), "python3", "scripts/greet.py"]
+            .map(String::from)
+            .to_vec();
+        {
+            let hidden = HiddenOriginal::hide(&repo, &ext_run, Some(&[ext_wrap])).unwrap();
+            assert_eq!(hidden.names(&repo), ["scripts"]);
+        }
+
+        // Negative control 2: passing the repo root itself in `--wrapper` does not disable hiding.
+        let root_wrap = repo.to_string_lossy().into_owned();
+        let root_run: Vec<String> = ["python3", "scripts/greet.py"].map(String::from).to_vec();
+        {
+            let hidden = HiddenOriginal::hide(&repo, &root_run, Some(&[root_wrap])).unwrap();
+            assert_eq!(hidden.names(&repo), ["scripts"]);
+        }
+
+        std::fs::remove_dir_all(&alias_root).unwrap();
+        std::fs::remove_dir_all(&outside).unwrap();
         std::fs::remove_dir_all(&repo).unwrap();
     }
 
@@ -5582,6 +5970,22 @@ mod tests {
         assert!(after.contains("#[ignore ="), "{after}");
         assert!(after.contains("./with-home.sh"), "{after}");
         assert!(!after.contains("trycmd::TestCases"), "{after}");
+
+        let quoted = r#"./wrap.sh --label "some value""#;
+        std::fs::write(
+            app_dir.join(STATE_FILE),
+            "{\"schema\":\"rust-anything/front-door@1\",\"name\":\"greet\",\"commands\":[],\"units\":[],\"lifted\":true,\"kind\":\"cli\",\"wrapper\":\"./wrap.sh --label \\\"some value\\\"\"}\n",
+        )
+        .unwrap();
+        let quoted_test =
+            cases_test_rs_with_wrapper("greet", "greet-app", &[], None, Some(quoted), true);
+        std::fs::write(&test_path, &quoted_test).unwrap();
+        assert_eq!(refresh_cases_test(&repo).unwrap(), Some(0));
+        let quoted_after = std::fs::read_to_string(&test_path).unwrap();
+        assert!(
+            quoted_after.contains(r#"--build './wrap.sh --label \"some value\" <the binary>'"#),
+            "{quoted_after}"
+        );
         std::fs::remove_dir_all(&repo).unwrap();
     }
 
