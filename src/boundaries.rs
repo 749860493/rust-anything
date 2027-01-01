@@ -965,6 +965,23 @@ pub(crate) fn at<'v>(value: &'v Value, path: &[Step]) -> Option<&'v Value> {
     })
 }
 
+/// A value for a parameter no base gives; Date and RegExp get conforming defaults here, and
+/// only here: `filler` is also used for list items of supplied bases, which keep their old
+/// candidates.
+fn default_value(shape: &Shape, types: &[LocalType], depth: usize) -> Value {
+    if depth > MAX_DEPTH {
+        return Value::Null;
+    }
+    match shape {
+        Shape::Date => json!({ "$date": "1970-01-01T00:00:00.000Z" }),
+        Shape::RegExp => json!({ "$regexp": { "source": "a+", "flags": "" } }),
+        Shape::Ref(name, args) => {
+            default_value(&shape::resolve(name, args, types), types, depth + 1)
+        }
+        shape => filler(shape, types, depth),
+    }
+}
+
 /// A value for a parameter no base gives: one of its listed values, else a plain one.
 fn plain(r: &Request, p: &Param) -> Value {
     if let Some([first, ..]) = r.manifest.domain.values(&r.export.name, &p.name) {
@@ -976,7 +993,7 @@ fn plain(r: &Request, p: &Param) -> Value {
         .and_then(crate::lang::python::literal_ints);
     match ints.as_deref() {
         Some([first, ..]) => json!(first),
-        _ => filler(&shape::parse(&p.ts_type), r.types, 0),
+        _ => default_value(&shape::parse(&p.ts_type), r.types, 0),
     }
 }
 
@@ -1936,6 +1953,22 @@ mod tests {
     }
 
     #[test]
+    fn a_date_or_regexp_parameter_keeps_the_boundaries_of_its_neighbours() {
+        for ty in ["Date", "RegExp"] {
+            let params = [("when", ty), ("score", "number")];
+            let u = unit("ts", JS, &[export("grade", 4, &params)]);
+            let found = for_export(&request(&u, &[]));
+            let scores: Vec<f64> = found.args.iter().filter_map(|a| a[1].as_f64()).collect();
+            assert!(scores.contains(&90.0), "{ty}: {found:?}");
+            assert!(
+                found.args.iter().all(|a| a[0].is_object()),
+                "{ty}: {found:?}"
+            );
+            assert!(found.used > 0, "{ty}: {found:?}");
+        }
+    }
+
+    #[test]
     fn a_keyword_only_argument_is_left_out_anywhere_and_a_required_one_never() {
         let params = [("a?", "boolean"), ("b?", "boolean")];
         let mut u = unit("python", "", &[export("f", 1, &params)]);
@@ -1952,5 +1985,30 @@ mod tests {
         );
         u.manifest.exports[0].params[0].keyword_only = true;
         assert!(domain(&u).unwrap_err().contains("`a`"));
+    }
+
+    #[test]
+    fn a_supplied_base_keeps_its_old_case_candidates_for_date_lists() {
+        let u = unit(
+            "ts",
+            JS,
+            &[export("f", 4, &[("dates", "Date[]"), ("score", "number")])],
+        );
+        let bases = [json!([[], 1])];
+        let mut found = for_export(&request(&u, &bases));
+        found.args.sort_by_key(|a| a.to_string());
+        assert!(
+            found.args.iter().any(|args| args[1].as_f64() == Some(90.0)),
+            "{:?}",
+            found.args
+        );
+        assert!(
+            !found
+                .args
+                .iter()
+                .any(|args| args[0].as_array().is_some_and(|a| a.len() == 90)),
+            "{:?}",
+            found.args
+        );
     }
 }
