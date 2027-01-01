@@ -648,6 +648,11 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
          \x20   report(m)\n\
          \x20 }}\n\
          }}\n\
+         // A synchronous result can have a throwing, non-enumerable then getter.\n\
+         function isThenable(value: unknown): value is PromiseLike<unknown> {{\n\
+         \x20 try {{ return typeof (value as any)?.then === 'function' }}\n\
+         \x20 catch {{ return false }}\n\
+         }}\n\
          function check(name: string, args: unknown[], want: unknown, run: () => unknown): void {{\n\
          \x20 shadowStats.calls++\n\
          \x20 let result: unknown\n\
@@ -658,14 +663,52 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
          \x20   return compare(name, args, want, portThrown(error))\n\
          \x20 }}\n\
          \x20 // An async port: compare when it settles; callers never wait for Rust.\n\
-         \x20 if (result && typeof (result as any).then === 'function') {{\n\
-         \x20   (result as Promise<unknown>).then(\n\
+         \x20 if (isThenable(result)) {{\n\
+         \x20   result.then(\n\
          \x20     value => compare(name, args, want, {{ ok: encoded(value) }}),\n\
          \x20     error => compare(name, args, want, portThrown(error)),\n\
          \x20   )\n\
          \x20   return\n\
          \x20 }}\n\
          \x20 compare(name, args, want, {{ ok: encoded(result) }})\n\
+         }}\n\
+         // A method can return a promise without being declared async. Start both calls in\n\
+         // invocation order and compare the settled results without replacing the caller's promise.\n\
+         function checkMethod(name: string, args: unknown[], expected: unknown, run: () => unknown): void {{\n\
+         \x20 // Observing a lazy thenable can start work that only the caller should trigger.\n\
+         \x20 if (!types.isPromise(expected)) {{\n\
+         \x20   return check(name, args, {{ ok: encoded(expected) }}, run)\n\
+         \x20 }}\n\
+         \x20 shadowStats.calls++\n\
+         \x20 const ok = (value: unknown) => ({{ ok: encoded(value) }})\n\
+         \x20 // Either side can settle first. Neither observer has a caller to handle a rejection.\n\
+         \x20 const pair: {{ want?: unknown, actual?: unknown }} = {{}}\n\
+         \x20 const settle = (side: 'want' | 'actual', encode: (v: unknown) => unknown) => (value: unknown): void => {{\n\
+         \x20   try {{ pair[side] = encode(value) }}\n\
+         \x20   catch {{ pair[side] = {{ $unencodable: 'method result', seq: ++unencodable }} }}\n\
+         \x20   if (pair.want === undefined || pair.actual === undefined) return\n\
+         \x20   // A throwing mismatch reporter must not reject the observer either.\n\
+         \x20   try {{ compare(name, args, pair.want, pair.actual) }}\n\
+         \x20   catch {{}}\n\
+         \x20 }}\n\
+         \x20 const got = settle('actual', ok)\n\
+         \x20 const failed = settle('actual', portThrown)\n\
+         \x20 try {{\n\
+         \x20   const value = run()\n\
+         \x20   if (types.isPromise(value)) globalThis.Promise.prototype.then.call(value, got, failed)\n\
+         \x20   else if (isThenable(value)) globalThis.Promise.resolve(value).then(got, failed)\n\
+         \x20   else got(value)\n\
+         \x20 }}\n\
+         \x20 catch (error) {{\n\
+         \x20   failed(error)\n\
+         \x20 }}\n\
+         \x20 // A subclass can start work in its own then. Observe the promise directly.\n\
+         \x20 try {{\n\
+         \x20   globalThis.Promise.prototype.then.call(expected, settle('want', ok), settle('want', thrown))\n\
+         \x20 }}\n\
+         \x20 catch {{\n\
+         \x20   // Even the built-in then can throw while reading the constructor or Symbol.species.\n\
+         \x20 }}\n\
          }}\n\
          // What the original threw: its message, its class and the built-in class that one extends.\n\
          function thrown(error: unknown): {{ error: string, error_type: string, error_base?: string }} {{\n\
@@ -786,7 +829,7 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
          \x20 const whole = module.default\n\
          \x20 return name === 'default' && whole !== null && typeof whole === 'object' ? whole.default : module[name] ?? whole?.[name]\n\
          }}\n\
-         return {{ exported, mode, native, shadowStats, onMismatch, report: (m: Mismatch): void => report(m), encoded, thrown, check, call, compares, live }}\n\
+         return {{ exported, mode, native, shadowStats, onMismatch, report: (m: Mismatch): void => report(m), checkMethod, thrown, check, call, compares, live }}\n\
          }})()\n\
          export const shadowStats = {shadow_helper}.shadowStats\n\
          /** Replace the default reporter (console.warn for the first 10 mismatches). */\n\
@@ -903,7 +946,7 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
              \x20     {shadow_helper}.check(`{name}.${{method}}`, args, {shadow_helper}.thrown(error), () => this.#native[method](...args))\n\
              \x20     throw error\n\
              \x20   }}\n\
-             \x20   {shadow_helper}.check(`{name}.${{method}}`, args, {{ ok: {shadow_helper}.encoded(expected) }}, () => this.#native[method](...args))\n\
+             \x20   {shadow_helper}.checkMethod(`{name}.${{method}}`, args, expected, () => this.#native[method](...args))\n\
              \x20   return expected\n\
              \x20 }}\n\
              }}\n",
@@ -2202,6 +2245,153 @@ assert.equal(s.shadowStats.calls, 3)"#,
             String::from_utf8_lossy(&out.stderr)
         );
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hello-world -");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn typescript_shadow_compares_settled_class_results_including_rejections() {
+        if !std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
+        let source = r#"export const negative = new RangeError('negative')
+export let release: (value: number) => void
+export const first = new Promise<number>(resolve => { release = resolve })
+export const current = Object.defineProperty({ n: 1 }, 'then', {
+  get() { throw new Error('then getter') }
+})
+export let executions = 0
+export const lazy = Object.defineProperty({ n: 1 }, 'then', {
+  value(resolve: (n: number) => void) { resolve(++executions) }
+})
+export class Price {
+  snapshot(): { n: number } { return current }
+  query(): { n: number } { return lazy }
+  read(n: number): Promise<number> {
+    if (n === 0) return first
+    if (n < 0) return Promise.reject(negative)
+    return Promise.resolve(n + 1)
+  }
+}"#;
+        let (root, crate_dir) = bridged("promise-method", "price.ts", source);
+        std::fs::write(
+            crate_dir.join("index.cjs"),
+            r#"exports.Price = class {
+  query() { return { n: 1 } }
+  snapshot() {
+    globalThis.calls.push('snapshot')
+    return Object.defineProperty({ n: 1 }, 'then', {
+      get() { throw new Error('port then getter') }
+    })
+  }
+  read(n) {
+    globalThis.calls.push(n)
+    if (n === -1) throw new RangeError('negative')
+    if (n === -2) return Promise.reject(new TypeError('negative'))
+    if (n === 2) return {}
+    if (n === 7) return Promise.reject(Object.create(null))
+    return n + 1
+  }
+}"#,
+        )
+        .unwrap();
+        let shadow = super::shadow(&crate_dir, None).unwrap();
+        let out = std::process::Command::new("node")
+            .args([
+                "--no-warnings",
+                "--experimental-strip-types",
+                "--input-type=module",
+                "-e",
+            ])
+            .arg(
+                r#"import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+import { Price as Original, first, release, negative, current, lazy, executions } from './price.ts'
+const s = await import(pathToFileURL(process.argv[1]).href)
+const seen = new Map()
+s.onMismatch(m => seen.set(m.args[0], m))
+globalThis.calls = []
+const p = new s.Price()
+assert.equal(p.read(0), first)
+assert.equal(await p.read(1), 2)
+assert.equal(await p.read(2), 3)
+assert.deepEqual(seen.get(2).expected, { ok: 3 })
+for (const n of [-1, -2]) await assert.rejects(p.read(n), e => e === negative)
+assert.deepEqual(globalThis.calls, [0, 1, 2, -1, -2])
+release(1)
+await new Promise(resolve => setImmediate(resolve))
+assert.deepEqual(s.shadowStats, { calls: 5, mismatches: 2 })
+assert.equal(seen.get(2).fn, 'Price.read')
+assert.equal(seen.get(-2).expected.error_type, 'RangeError')
+assert.equal(seen.get(-2).actual.error_type, 'TypeError')
+assert.equal(p.snapshot(), current)
+assert.equal(globalThis.calls.at(-1), 'snapshot')
+assert.deepEqual(s.shadowStats, { calls: 6, mismatches: 2 })
+const query = p.query()
+assert.equal(query, lazy)
+await new Promise(resolve => setImmediate(resolve))
+assert.equal(executions, 0)
+assert.equal(await query, 1)
+assert.deepEqual(s.shadowStats, { calls: 7, mismatches: 2 })
+let starts = 0
+class Lazy extends Promise {
+  then(...args) { starts++; return super.then(...args) }
+}
+const deferred = Lazy.resolve(9)
+Original.prototype.read = () => deferred
+assert.equal(p.read(3), deferred)
+await new Promise(resolve => setImmediate(resolve))
+assert.equal(starts, 0)
+assert.deepEqual(seen.get(3).expected, { ok: 9 })
+assert.equal(await deferred, 9)
+assert.equal(starts, 1)
+const guarded = Object.defineProperty(Promise.resolve(10), 'then', {
+  get() { throw new Error('unexpected then lookup') }
+})
+Original.prototype.read = () => guarded
+assert.equal(p.read(4), guarded)
+await new Promise(resolve => setImmediate(resolve))
+assert.deepEqual(seen.get(4).expected, { ok: 10 })
+class PrivatePromise extends Promise {
+  static get [Symbol.species]() { throw new Error('no chaining') }
+}
+const privateResult = PrivatePromise.resolve(6)
+Original.prototype.read = () => privateResult
+assert.equal(p.read(5), privateResult)
+assert.equal(globalThis.calls.at(-1), 5)
+
+// A handled rejection must not leave a second, rejected observer promise.
+const leaked = []
+process.on('unhandledRejection', reason => leaked.push(reason))
+const reason = Object.create(null)
+Original.prototype.read = () => Promise.reject(reason)
+await assert.rejects(p.read(6), e => e === reason)
+let resolve
+Original.prototype.read = () => new Promise(r => { resolve = r })
+const pending = p.read(7)
+await new Promise(r => setImmediate(r))
+assert.deepEqual(leaked, [])
+assert.deepEqual(seen.get(6).actual, { ok: 7 })
+s.onMismatch(m => { seen.set(m.args[0], m); throw new Error('reporter') })
+resolve(8)
+assert.equal(await pending, 8)
+await new Promise(r => setImmediate(r))
+assert.deepEqual(leaked, [])
+assert.deepEqual(seen.get(7).expected, { ok: 8 })"#,
+            )
+            .arg(&shadow.path)
+            .current_dir(&root)
+            .env("RUST_ANYTHING_MODE", "shadow")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

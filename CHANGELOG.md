@@ -62,6 +62,8 @@
 
 - TypeScript and JavaScript shadows could fail to load or throw during comparison when an export shared a name with an import or a global such as `createRequire`, `legacy0`, `Set` or `Object`. Regenerate the shadow to keep those names separate.
 
+- TypeScript and JavaScript shadows now compare the value or error of a promise returned by a class method. The old comparison treated a pending promise as an empty object, so a port returning `{}` could pass. Regenerate the shadow to pick up the fix.
+
 - TS/JS: `record`, `diff` and `shadow` now read stdout as one UTF-8 stream per call. Splitting a character across writes could make a correct port fail and a port printing replacement characters pass.
 
 - TypeScript and JavaScript: `shadow` now checks whether the port rejects inputs that make the original constructor throw. It reports differences and rethrows the original exception. Regenerate the shadow to get this check.
