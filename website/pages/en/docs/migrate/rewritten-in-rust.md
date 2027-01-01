@@ -332,7 +332,7 @@ Yes. Prisma and the parser of openui-lang moved to TypeScript, Roc to Zig and Or
 
 ### Were any of these written by AI?
 
-At least 25, nearly all of them in 2026. Among them are Bun, Shopify's Storefront Renderer, GitHub's Copilot runtime and the first version of Anthropic's Messages API. The good posts describe at length how the result was checked.
+At least 25, nearly all of them in 2026. Among them are Bun, Shopify's Storefront Renderer, GitHub's Copilot runtime and the first version of Anthropic's Messages API. The good posts describe at length how the result was checked. What such a move costs: [57 published bills](/docs/migrate/ai-rewrite-cost).
 
 ### Did any of them use Rust Anything?
 
@@ -342,4 +342,4 @@ No. What we ported with our own tool is on [a page of its own](/docs/real-world/
 
 [Open an issue](https://github.com/erkamyaman/rust-anything/issues/new) with a link to a page by the makers. It needs a number or a clear result, good or bad.
 
-Next: [When a rewrite pays off](/docs/migrate/rewrite-in-rust) · [Speedup calculator](/docs/migrate/speedup-calculator) · [What a port costs](/docs/migrate/cost-and-speedup)
+Next: [When a rewrite pays off](/docs/migrate/rewrite-in-rust) · [Speedup calculator](/docs/migrate/speedup-calculator) · [What an AI rewrite costs](/docs/migrate/ai-rewrite-cost)

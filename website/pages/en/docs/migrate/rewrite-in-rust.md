@@ -94,6 +94,10 @@ It is a real plan and also a joke. Rust fans suggested it so often that it becam
 
 It depends on the size and on how well you can check the result. fish needed almost two years for 57,000 lines, after planning for half a year. Port one piece and use its real cost to plan the next. [What our recorded ports cost](/docs/migrate/cost-and-speedup)
 
+### What does it cost to rewrite an app in Rust with AI?
+
+In 17 published rewrites to Rust the middle bill was about 3 cents per line of old code, so $1,400 for 50,000 lines. They go from 0.01 to 83 cents. [57 bills and a calculator](/docs/migrate/ai-rewrite-cost)
+
 ### Can AI rewrite my code in Rust?
 
 Yes, but check the result. In our recorded runs, 21 of 32 agent ports matched the original and ran faster. Five matched but ran slower, and six did not pass within three tries. [What went wrong](/blog/is-a-rust-rewrite-worth-it)

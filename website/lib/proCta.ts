@@ -32,6 +32,7 @@ const CTAS: Record<string, ProCta> = {
   '/docs/concepts/analyze': estimate,
   '/docs/concepts/go': estimate,
   '/docs/concepts/worth-it': plans,
+  '/docs/migrate/ai-rewrite-cost': plans,
   '/docs/migrate/cost-and-speedup': plans,
   '/docs/migrate/port-checker': crates,
   '/docs/concepts/port': crates,

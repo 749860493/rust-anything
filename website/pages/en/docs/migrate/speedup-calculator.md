@@ -60,4 +60,4 @@ Because the rest of the program did not change. If the function was half of the 
 
 Use "Copy link to this result". The address holds both numbers, for example [62% and 3x](/docs/migrate/speedup-calculator?share=62&speed=3).
 
-Next: [What a port costs](/docs/migrate/cost-and-speedup) · [Is Rust worth it?](/docs/concepts/worth-it) · [When a rewrite pays off](/docs/migrate/rewrite-in-rust)
+Next: [What a port costs](/docs/migrate/cost-and-speedup) · [What an AI rewrite costs](/docs/migrate/ai-rewrite-cost) · [Is Rust worth it?](/docs/concepts/worth-it) · [When a rewrite pays off](/docs/migrate/rewrite-in-rust)

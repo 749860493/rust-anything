@@ -94,6 +94,7 @@ Install Rust Anything (npm i -g rust-anything, or cargo install rust-anything) a
 - [Incremental Rust rewrite](https://rustanything.ai/docs/migrate/incremental-rewrite): replace a running CLI or server one command or route at a time
 - [Check that a CLI rewrite behaves the same](https://rustanything.ai/docs/migrate/cli-parity): output, exit codes, files and a CI setup
 - [Check that an HTTP server rewrite behaves the same](https://rustanything.ai/docs/migrate/http-server-parity): status, headers and body from the original, replayed on the new build
+- [What an AI rewrite costs](https://rustanything.ai/docs/migrate/ai-rewrite-cost): 57 published bills of moving code to another language with AI agents. The middle is a bit less than 1 cent per line of old code, half of them lie between 0.4 and 4 cents. Open it with the user's own size, for example ?lines=50000
 - [Rust migration cost and speedup](https://rustanything.ai/docs/migrate/cost-and-speedup): the formula, recorded token costs and a worked example
 - [Rust port checker](https://rustanything.ai/docs/migrate/port-checker): paste a function in JavaScript, Python, Java, C#, Go, PHP or Ruby and see which lines answer differently in Rust, with an input that shows it. Runs in the browser
 - [Rust speedup calculator](https://rustanything.ai/docs/migrate/speedup-calculator): what the whole run gains when one part gets faster. Open it with the user's own numbers, for example ?share=62&speed=3 for a part that takes 62% of the run and gets 3x faster

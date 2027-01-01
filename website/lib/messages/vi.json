@@ -140,6 +140,7 @@
       "/docs/migrate/cli-parity": "Kiểm tra CLI khớp bản gốc",
       "/docs/migrate/http-server-parity": "Kiểm tra HTTP khớp bản gốc",
       "/docs/guides/neon-test-database": "Cơ sở dữ liệu kiểm thử Neon",
+      "/docs/migrate/ai-rewrite-cost": "Chi phí viết lại bằng AI",
       "/docs/migrate/cost-and-speedup": "Chi phí và mức tăng tốc",
       "/docs/migrate/speedup-calculator": "Công cụ tính mức tăng tốc",
       "/docs/migrate/port-checker": "Kiểm tra mã trước khi chuyển",

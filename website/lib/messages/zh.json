@@ -140,6 +140,7 @@
       "/docs/migrate/cli-parity": "检查 CLI 一致性",
       "/docs/migrate/http-server-parity": "检查 HTTP 一致性",
       "/docs/guides/neon-test-database": "Neon 测试数据库",
+      "/docs/migrate/ai-rewrite-cost": "AI 重写要花多少钱",
       "/docs/migrate/cost-and-speedup": "成本与加速比",
       "/docs/migrate/speedup-calculator": "加速比计算器",
       "/docs/migrate/port-checker": "移植检查器",

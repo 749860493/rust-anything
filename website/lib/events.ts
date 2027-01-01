@@ -31,7 +31,7 @@ function count(e){
   send(to);
 }
 document.addEventListener("change",function(e){
-  if(!used&&e.target.closest&&e.target.closest("#speed-budget input:enabled,#speedup-calculator input:enabled")){used=true;send("calculator-used")}
+  if(!used&&e.target.closest&&e.target.closest("#speed-budget input:enabled,#speedup-calculator input:enabled,#rewrite-cost input:enabled")){used=true;send("calculator-used")}
   if(!checked&&e.target.closest&&e.target.closest("#port-checker textarea:enabled")){checked=true;send("checker-used")}
 });
 document.addEventListener("click",count,true);document.addEventListener("auxclick",count,true);
