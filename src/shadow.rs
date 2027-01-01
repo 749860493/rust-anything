@@ -695,7 +695,13 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
          \x20   if (actual instanceof globalThis.Promise) actual.then(a => compare(name, args, want, a))\n\
          \x20   else compare(name, args, want, actual)\n\
          \x20 }}\n\
-         \x20 globalThis.Promise.resolve(expected).then(v => finish(ok(v)), e => finish(thrown(e)))\n\
+         \x20 // A subclass can start work in its own then. Observe the promise directly.\n\
+         \x20 try {{\n\
+         \x20   globalThis.Promise.prototype.then.call(expected, v => finish(ok(v)), e => finish(thrown(e)))\n\
+         \x20 }}\n\
+         \x20 catch {{\n\
+         \x20   // Even the built-in then can throw while reading the constructor or Symbol.species.\n\
+         \x20 }}\n\
          }}\n\
          // What the original threw: its message, its class and the built-in class that one extends.\n\
          function thrown(error: unknown): {{ error: string, error_type: string, error_base?: string }} {{\n\
@@ -2281,7 +2287,7 @@ export class Price {
             .arg(
                 r#"import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
-import { first, release, negative, current, lazy, executions } from './price.ts'
+import { Price as Original, first, release, negative, current, lazy, executions } from './price.ts'
 const s = await import(pathToFileURL(process.argv[1]).href)
 const seen = new Map()
 s.onMismatch(m => seen.set(m.args[0], m))
@@ -2307,7 +2313,33 @@ assert.equal(query, lazy)
 await new Promise(resolve => setImmediate(resolve))
 assert.equal(executions, 0)
 assert.equal(await query, 1)
-assert.deepEqual(s.shadowStats, { calls: 7, mismatches: 2 })"#,
+assert.deepEqual(s.shadowStats, { calls: 7, mismatches: 2 })
+let starts = 0
+class Lazy extends Promise {
+  then(...args) { starts++; return super.then(...args) }
+}
+const deferred = Lazy.resolve(9)
+Original.prototype.read = () => deferred
+assert.equal(p.read(3), deferred)
+await new Promise(resolve => setImmediate(resolve))
+assert.equal(starts, 0)
+assert.deepEqual(seen.get(3).expected, { ok: 9 })
+assert.equal(await deferred, 9)
+assert.equal(starts, 1)
+const guarded = Object.defineProperty(Promise.resolve(10), 'then', {
+  get() { throw new Error('unexpected then lookup') }
+})
+Original.prototype.read = () => guarded
+assert.equal(p.read(4), guarded)
+await new Promise(resolve => setImmediate(resolve))
+assert.deepEqual(seen.get(4).expected, { ok: 10 })
+class PrivatePromise extends Promise {
+  static get [Symbol.species]() { throw new Error('no chaining') }
+}
+const privateResult = PrivatePromise.resolve(6)
+Original.prototype.read = () => privateResult
+assert.equal(p.read(5), privateResult)
+assert.equal(globalThis.calls.at(-1), 5)"#,
             )
             .arg(&shadow.path)
             .current_dir(&root)
