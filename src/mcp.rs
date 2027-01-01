@@ -1869,6 +1869,7 @@ fn tool_schemas() -> Value {
             "description": "Make rust/app a pure Rust app. Refuses (and lists the blockers it found) unless replay passes with fallback rate 0, every unit passes gate and the obligations are settled: a refusal that includes the obligations is an error with code `obligations_open`, and `obligations_check` says what to do about each one. A failure before the checks (no front door, crate not found, a gate error) is a plain `failed` error that says nothing of the obligations: call `obligations_check` to see them. Then, on a copy first: removes the fallback and kill switches, turns each unit into a plain library (no cdylib, bindings or generated wrappers), adds a trycmd test running rust/app-cases on cargo test, checks fmt/clippy/tests, DECISIONS.md targets and assets, and replays the pure binary. Never touches the original.",
             "inputSchema": { "type": "object", "properties": {
                 "repo": { "type": "string", "description": "Repository root." },
+                "wrapper": { "type": "string", "description": "Command that starts the built binary during the lift's replays, with the binary's path appended as its next argument (e.g. `./with-home.sh`). Use when the recorded cases need a prepared environment that the recording ran through a wrapper script." },
             }, "required": ["repo"] },
         },
         {
@@ -3149,9 +3150,14 @@ fn call(name: &str, args: &Value) -> Result<Value> {
                 },
             )?)?
         }
-        "app_lift" => lift_result(lift::lift(&lift::LiftOptions {
-            repo: &path("repo")?,
-        })?)?,
+        "app_lift" => {
+            let repo = path("repo")?;
+            let wrapper = opt_string(args, "wrapper")?;
+            lift_result(lift::lift(&lift::LiftOptions {
+                repo: &repo,
+                wrapper: wrapper.as_deref(),
+            })?)?
+        }
         "app_drift" => {
             let repo = path("repo")?;
             let timeout_secs = opt_timeout()?;
@@ -4752,6 +4758,7 @@ mod tests {
             binary: None,
             replay: None,
             stage: None,
+            wrapper: None,
         };
         let mut blockers = vec!["unit-rs: gate fails (clippy): run `rust-anything gate x`".into()];
         blockers.extend(lines.clone());

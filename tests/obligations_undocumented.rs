@@ -271,7 +271,11 @@ fn the_real_lift_and_app_lift_refuse_for_it_by_its_exact_id() {
         let replay = door.replay.expect("the front door was built and replayed");
         assert_eq!(replay.passed, replay.total, "{:?}", replay.failures);
 
-        let refused = lift::lift(&LiftOptions { repo: &repo }).unwrap();
+        let refused = lift::lift(&LiftOptions {
+            repo: &repo,
+            wrapper: None,
+        })
+        .unwrap();
         assert!(!refused.lifted, "{id}");
         let shown = repo.display().to_string();
         let line = refused

@@ -54,6 +54,9 @@ pub struct State {
     /// Libraries: the public API, unit by unit.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub api: Vec<crate::library::ApiUnit>,
+    /// Wrapper command passed to `app lift --wrapper`, when the lifted binary did not run bare.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrapper: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1144,6 +1147,7 @@ pub fn front_door_as(opts: &FrontDoorOptions, command_flag: &str) -> Result<Fron
             kind: AppKind::Http,
             routes: routes.clone(),
             api: Vec::new(),
+            wrapper: None,
         };
         let files: Vec<(&str, String)> = vec![
             ("Cargo.toml", http_door::cargo_toml(&binary, &config.name)),
@@ -1202,6 +1206,7 @@ pub fn front_door_as(opts: &FrontDoorOptions, command_flag: &str) -> Result<Fron
         kind: AppKind::Cli,
         routes: Vec::new(),
         api: Vec::new(),
+        wrapper: None,
     };
     let mut files = files;
     files.push(("src/units/mod.rs", units_rs(&state)));
@@ -1289,6 +1294,7 @@ fn library_front_door(
         kind: AppKind::Library,
         routes: Vec::new(),
         api: crate::library::public_api(repo, report),
+        wrapper: None,
     };
     ensure!(
         !state.api.is_empty(),
@@ -1993,6 +1999,7 @@ mod tests {
             kind: AppKind::Cli,
             routes: Vec::new(),
             api: Vec::new(),
+            wrapper: None,
         };
         state.save(&repo).unwrap();
         std::fs::write(
@@ -2100,7 +2107,10 @@ mod tests {
         let repo = crate::app::temp_dir("wire-lock-lift").unwrap();
         let r = repo.clone();
         let blocked = blocks_while_locked(&repo, move || {
-            let _ = crate::lift::lift(&crate::lift::LiftOptions { repo: &r });
+            let _ = crate::lift::lift(&crate::lift::LiftOptions {
+                repo: &r,
+                wrapper: None,
+            });
         });
         std::fs::remove_dir_all(&repo).unwrap();
         assert!(blocked, "the lift did not wait");
@@ -2226,6 +2236,7 @@ mod tests {
             kind: AppKind::Cli,
             routes: Vec::new(),
             api: Vec::new(),
+            wrapper: None,
         };
         assert!(units_rs(&state).contains("None"));
         state.units.push(WiredUnit {

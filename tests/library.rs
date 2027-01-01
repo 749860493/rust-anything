@@ -124,7 +124,11 @@ fn the_public_api_is_found_in_every_language() {
         assert_eq!(fallback.cases, fallback.total, "{name}");
         let state = State::load(&repo).unwrap();
         assert_eq!(state.kind, AppKind::Library);
-        let blocked = lift::lift(&LiftOptions { repo: &repo }).unwrap();
+        let blocked = lift::lift(&LiftOptions {
+            repo: &repo,
+            wrapper: None,
+        })
+        .unwrap();
         assert!(!blocked.lifted);
         // Issue #1324: a library is wired with its unit crate and no flag, as front-door says.
         let wire_hint = format!(
@@ -313,7 +317,11 @@ fn a_python_library_keeps_what_cannot_move() {
         ],
         "kept in Python by bridge: {fallback:?}"
     );
-    let blocked = lift::lift(&LiftOptions { repo: &repo }).unwrap();
+    let blocked = lift::lift(&LiftOptions {
+        repo: &repo,
+        wrapper: None,
+    })
+    .unwrap();
     assert!(
         blocked
             .blockers
@@ -375,7 +383,11 @@ fn a_c_library_lifts_to_one_pure_rust_crate() {
 
     // The port replays, but what the original offers is still to be decided: refusal for that
     // reason alone.
-    let undecided = lift::lift(&LiftOptions { repo: &repo }).unwrap();
+    let undecided = lift::lift(&LiftOptions {
+        repo: &repo,
+        wrapper: None,
+    })
+    .unwrap();
     assert!(!undecided.lifted);
     assert!(
         !undecided.blockers.is_empty()
@@ -388,7 +400,11 @@ fn a_c_library_lifts_to_one_pure_rust_crate() {
     );
     common::decide_obligations(&repo);
 
-    let lifted = lift::lift(&LiftOptions { repo: &repo }).unwrap();
+    let lifted = lift::lift(&LiftOptions {
+        repo: &repo,
+        wrapper: None,
+    })
+    .unwrap();
     assert!(lifted.lifted, "{:?}", lifted.blockers);
     assert!(
         lifted.checklist.iter().all(|i| i.mark != lift::Mark::Fail),

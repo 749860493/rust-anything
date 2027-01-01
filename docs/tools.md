@@ -642,6 +642,7 @@ May overwrite files, runs the original's code or commands.
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
 | `repo` | string | yes | Repository root. |
+| `wrapper` | string |  | Command that starts the built binary during the lift's replays, with the binary's path appended as its next argument (e.g. `./with-home.sh`). Use when the recorded cases need a prepared environment that the recording ran through a wrapper script. |
 
 ## Check app drift
 

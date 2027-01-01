@@ -825,6 +825,7 @@ mod tests {
             kind: AppKind::Http,
             routes: Vec::new(),
             api: Vec::new(),
+            wrapper: None,
         }
     }
 

@@ -476,6 +476,7 @@ mod tests {
                     exports: exports.iter().map(|e| (*e).to_string()).collect(),
                 })
                 .collect(),
+            wrapper: None,
         }
     }
 

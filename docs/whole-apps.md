@@ -351,6 +351,12 @@ rust-anything app lift .
   `rust/app`, every target named in `rust/DECISIONS.md` built or checked where it is installed,
   files read at run time and asset folders not embedded, and replay on the pure binary. Only when
   all of it passes are the changes written back. The original is never touched.
+- When the recorded cases need a prepared environment that the recording ran through a wrapper
+  script (e.g. `./with-home.sh`), pass `--wrapper ./with-home.sh` to `app lift`. Both lift
+  replays run the wrapper with the built binary's path as its next argument, the wrapper stays in
+  place while the original's entry point is moved away, `rust/app/tests/app_cases.rs` is marked
+  `#[ignore]` (pointing CI at `rust-anything app replay <repo> --build "<wrapper> <the binary>"`),
+  and the lift checklist, JSON output and `rust/audit.jsonl` note that the binary did not run bare.
 - The checked crates are copied back through a journal, `rust/lift-commit.json`, which keeps the
   checked copy until the lift is logged in `rust/audit.jsonl`. A lift that stops while copying
   back or at its final build (Ctrl-C, a CI timeout) is finished by the next `app lift`, and a

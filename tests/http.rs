@@ -1398,7 +1398,11 @@ fn check_language(lang: &Lang) {
     // Issue #1324: with nothing wired, lift names `app wire` with the repository and a route.
     // One language is enough: the blocker does not depend on it, and each lift builds and replays.
     if lang.name == "ts" {
-        let unwired = lift::lift(&LiftOptions { repo: &repo }).unwrap();
+        let unwired = lift::lift(&LiftOptions {
+            repo: &repo,
+            wrapper: None,
+        })
+        .unwrap();
         let route = if cfg!(windows) && std::env::var_os("MSYSTEM").is_none() {
             "\"GET /path/{param}\""
         } else {
@@ -1443,7 +1447,11 @@ fn check_language(lang: &Lang) {
     assert_eq!(partial.passed, partial.total, "{:?}", partial.failures);
     let fallback = partial.fallback.unwrap();
     assert_eq!(fallback.names, ["example-006-get-missing"], "{fallback:?}");
-    let blocked = lift::lift(&LiftOptions { repo: &repo }).unwrap();
+    let blocked = lift::lift(&LiftOptions {
+        repo: &repo,
+        wrapper: None,
+    })
+    .unwrap();
     assert!(
         blocked
             .blockers
@@ -1462,7 +1470,11 @@ fn check_language(lang: &Lang) {
     sh(&unit, "cargo", &["fmt"]);
 
     // The routes replay, but what the original offers is still undecided: refused for that alone.
-    let undecided = lift::lift(&LiftOptions { repo: &repo }).unwrap();
+    let undecided = lift::lift(&LiftOptions {
+        repo: &repo,
+        wrapper: None,
+    })
+    .unwrap();
     assert!(!undecided.lifted);
     assert!(
         !undecided.blockers.is_empty()
@@ -1475,7 +1487,11 @@ fn check_language(lang: &Lang) {
     );
     common::decide_obligations(&repo);
 
-    let lifted = lift::lift(&LiftOptions { repo: &repo }).unwrap();
+    let lifted = lift::lift(&LiftOptions {
+        repo: &repo,
+        wrapper: None,
+    })
+    .unwrap();
     assert!(lifted.lifted, "{:?}", lifted.blockers);
     assert!(
         lifted.checklist.iter().all(|i| i.mark != lift::Mark::Fail),

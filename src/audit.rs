@@ -400,6 +400,11 @@ pub fn lifted(repo: &Path, outcome: &LiftOutcome) -> bool {
     if !outcome.lifted {
         return false;
     }
+    let notes = outcome
+        .wrapper
+        .as_ref()
+        .map(|wrapper| vec![format!("replayed through wrapper `{wrapper}`")])
+        .unwrap_or_default();
     let entry = Entry {
         command: "app lift".into(),
         change: "lift".into(),
@@ -408,6 +413,7 @@ pub fn lifted(repo: &Path, outcome: &LiftOutcome) -> bool {
             matched: r.passed,
             total: r.total,
         }),
+        notes,
         ..Entry::default()
     };
     record(repo, entry)

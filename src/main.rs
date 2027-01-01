@@ -1638,6 +1638,11 @@ enum AppCmd {
         /// Repository root.
         #[arg(default_value = ".")]
         repo: PathBuf,
+        /// Command that starts the built binary during the lift's replays, with the binary's path
+        /// appended as its next argument (e.g. `./with-home.sh`). Use when the recorded cases
+        /// need a prepared environment that the recording ran through a wrapper script.
+        #[arg(long)]
+        wrapper: Option<String>,
         /// Print the machine-readable report as JSON.
         #[arg(long)]
         json: bool,
@@ -4897,8 +4902,15 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                 return Ok(ExitCode::FAILURE);
             }
         }
-        AppCmd::Lift { repo, json } => {
-            let outcome = lift::lift(&lift::LiftOptions { repo: &repo })?;
+        AppCmd::Lift {
+            repo,
+            wrapper,
+            json,
+        } => {
+            let outcome = lift::lift(&lift::LiftOptions {
+                repo: &repo,
+                wrapper: wrapper.as_deref(),
+            })?;
             if json {
                 say!("{}", serde_json::to_string_pretty(&outcome)?);
             } else {
@@ -4922,8 +4934,13 @@ fn run_app(command: AppCmd) -> Result<ExitCode> {
                     }
                 }
                 if outcome.lifted {
+                    let via = outcome
+                        .wrapper
+                        .as_deref()
+                        .map(|w| format!(" Replayed through wrapper `{w}`."))
+                        .unwrap_or_default();
                     say!(
-                        "Lifted: {} is a pure Rust app ({}). Removed {} generated files; the original is untouched.",
+                        "Lifted: {} is a pure Rust app ({}). Removed {} generated files; the original is untouched.{via}",
                         repo.join(front_door::APP_DIR).display(),
                         outcome
                             .binary
