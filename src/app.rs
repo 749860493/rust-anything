@@ -5207,6 +5207,7 @@ fn locate_in_text(
         )
         && structured(&ej)
         && structured(&aj)
+        && ej != aj
         && !has_oversized_integer(&e)
         && !has_oversized_integer(&a)
     {
@@ -9308,6 +9309,22 @@ mod tests {
             Some("line endings: expected LF, got mixed CRLF and LF")
         );
         assert_eq!(line_ending_cause("a\n", "b\n"), None);
+    }
+
+    #[test]
+    fn the_same_json_after_a_bom_is_located_in_the_text() {
+        let norm = norm_with_tolerance(None);
+        let marked = "\u{feff}{\"id\": 7}\n".as_bytes();
+        let plain = "{\"id\": 7}\n".as_bytes();
+        let spaced = "\u{feff}{\"id\":7}\n".as_bytes();
+        for (e, a) in [(marked, plain), (plain, marked), (marked, spaced)] {
+            let at = locate(&norm, e, a, false, false);
+            assert_eq!((at.kind.as_str(), at.line), ("text", Some(1)), "{at:?}");
+            assert!(at.column.is_some() && at.context.is_some(), "{at:?}");
+        }
+        let other = "\u{feff}{\"id\": 8}\n".as_bytes();
+        let at = locate(&norm, marked, other, false, false);
+        assert_eq!(at.path.as_deref(), Some("$.id"), "{at:?}");
     }
 
     #[test]

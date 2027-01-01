@@ -257,7 +257,11 @@ impl Bindings {
             let kind = scalar_kind(target)?;
             *target = serde_json::json!({"$flow_binding": name, "type": kind});
         }
+        let bom = resp.body.starts_with(b"\xef\xbb\xbf");
         resp.body = serde_json::to_vec(&body)?;
+        if bom {
+            resp.body.splice(..0, *b"\xef\xbb\xbf");
+        }
         self.0.extend(staged);
         Ok(())
     }
@@ -285,6 +289,27 @@ mod replay_tests {
         resp.body = br#"{"id":2}"#.to_vec();
         bindings.response(&flow, &mut resp).unwrap();
         assert_eq!(bindings.0["order"], 2);
+    }
+
+    #[test]
+    fn a_bom_stays_in_the_compared_body() {
+        let flow = Flow {
+            expect_status: 200,
+            capture: BTreeMap::from([("order".into(), "/id".into())]),
+            response_refs: BTreeMap::new(),
+        };
+        let compared = |body: &str| {
+            let mut resp = Resp {
+                status: 200,
+                headers: BTreeMap::new(),
+                body: body.as_bytes().to_vec(),
+            };
+            Bindings::default().response(&flow, &mut resp).unwrap();
+            String::from_utf8(resp.body).unwrap()
+        };
+        let bound = r#"{"id":{"$flow_binding":"order","type":"integer"}}"#;
+        assert_eq!(compared("\u{feff}{\"id\": 1}"), format!("\u{feff}{bound}"));
+        assert_eq!(compared("{\"id\": 1}"), bound);
     }
 
     #[test]
