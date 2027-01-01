@@ -112,6 +112,27 @@ fn known_differences(n: usize) -> &'static str {
     if n == 1 { "difference" } else { "differences" }
 }
 
+/// What the report says it leaned on: the recording's notes, the diff's own caveats (a float
+/// tolerance that matched cases only within it, legacy cases compared by return value alone,
+/// errors with no recorded class, empty writes and C cases not re-run), accepted differences,
+/// the error-message comparison and the explored class checks.
+fn report_notes(
+    verified: Vec<String>,
+    diff: &harness::DiffOutcome,
+    messages: Option<String>,
+    explored: Vec<String>,
+) -> Vec<String> {
+    let mut notes = verified;
+    notes.extend(diff.notes.iter().cloned());
+    notes.extend(accepted_note(diff.accepted, diff.total));
+    // `diff`, `gate` and the MCP tool all print this line; the card said `Comparison | exact` and
+    // "same result as the original on all N recorded cases" without it, which reads as a stronger
+    // claim than the run made when errors were compared by class only.
+    notes.extend(messages);
+    notes.extend(explored);
+    notes
+}
+
 /// The note under the table for cases an accepted entry explains. They are counted in `matched`,
 /// so the card has to say how many of those were not a match.
 fn accepted_note(accepted: usize, total: usize) -> Option<String> {
@@ -202,13 +223,12 @@ pub fn report(opts: &Options) -> Result<Card> {
     let verdict = harness::verdict(&bench, manifest.language, &crate_dir);
     let per_function = cases_per_function(&crate_dir);
     let comparison = crate::recording::Loosening::read(&crate_dir);
-    let mut notes = verified.notes.clone();
-    notes.extend(accepted_note(diff.accepted, diff.total));
-    // `diff`, `gate` and the MCP tool all print this line; the card said `Comparison | exact` and
-    // "same result as the original on all N recorded cases" without it, which reads as a stronger
-    // claim than the run made when errors were compared by class only.
-    notes.extend(comparison.messages_line());
-    notes.extend(crate::explore::gate_notes(&crate_dir, &manifest));
+    let notes = report_notes(
+        verified.notes.clone(),
+        &diff,
+        comparison.messages_line(),
+        crate::explore::gate_notes(&crate_dir, &manifest),
+    );
     let fallback_cases = diff
         .missing
         .iter()
@@ -1186,6 +1206,35 @@ mod tests {
 
     /// The note under the table is the fourth place the accepted count is worded, and it said
     /// "1 of 1 cases are accepted as known differences".
+    #[test]
+    fn the_card_shows_the_caveats_the_diff_reported() {
+        // A C original that crashed and legacy cases are counted in `matched`, so the
+        // headline alone reads as a full comparison. The diff names both in its notes.
+        let diff = harness::DiffOutcome {
+            total: 3,
+            passed: 3,
+            notes: vec![
+                "legacy recording: 2 of 3 cases hold no post-call state, so for them only the \
+                 return value was compared, not the arguments after the call or what it printed"
+                    .into(),
+                "1 of the matched cases were not re-run against the port: the C original \
+                 crashed or returned a pointer outside its arguments"
+                    .into(),
+            ],
+            ..Default::default()
+        };
+        let notes = report_notes(Vec::new(), &diff, None, Vec::new());
+        let mut c = card();
+        c.matched = c.cases;
+        c.notes = notes;
+        let md = markdown(&c);
+        for caveat in &diff.notes {
+            assert!(md.contains(&format!("Note: {caveat}\n")), "{md}");
+        }
+        assert!(md.contains("legacy recording: 2 of 3 cases"), "{md}");
+        assert!(md.contains("were not re-run against the port"), "{md}");
+    }
+
     #[test]
     fn the_accepted_note_counts_one_case_as_one_case() {
         assert_eq!(
