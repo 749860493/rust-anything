@@ -48,7 +48,7 @@ impl Route {
         );
         ensure!(
             !has_named_parameter_suffix(path),
-            "route `{text}`: named path parameters must end their segment; Axum 0.8 does not support parameter suffixes such as `{{name}}.txt`"
+            "route `{text}`: path parameters cannot have trailing text in their segment; Axum 0.8 does not support parameter suffixes such as `{{name}}.txt`"
         );
         Ok(Route {
             method,
@@ -80,7 +80,7 @@ fn has_named_parameter_suffix(path: &str) -> bool {
             let Some(end) = rest[start..].find('}').map(|offset| start + offset) else {
                 break;
             };
-            if !rest[start..].starts_with("{*") && !rest[end + 1..].is_empty() {
+            if !rest[end + 1..].is_empty() {
                 return true;
             }
             rest = &rest[end + 1..];
@@ -999,8 +999,16 @@ mod tests {
     fn named_parameter_suffixes_are_rejected_before_axum_route_generation() {
         let error = Route::parse("GET /files/{name}.txt").unwrap_err();
         assert!(
-            error.to_string().contains("named path parameters must end their segment"),
+            error.to_string().contains("path parameters cannot have trailing text"),
             "{error}"
+        );
+
+        let catch_all_error = Route::parse("GET /files/{*rest}.json").unwrap_err();
+        assert!(
+            catch_all_error
+                .to_string()
+                .contains("path parameters cannot have trailing text"),
+            "{catch_all_error}"
         );
 
         assert!(Route::parse("GET /users/id{id}").is_ok());
