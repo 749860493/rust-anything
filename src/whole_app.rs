@@ -100,13 +100,13 @@ const SERVER: &str = r#"WebApplication\.Create(?:Slim)?Builder|\bHttpListener\(|
 fn framework_pattern(lang: Lang) -> Option<&'static str> {
     Some(match lang {
         Lang::Ts => {
-            r"\bNestFactory\.create(?:Microservice)?(?:<[^(]*>)?\(|(?:=>?|\breturn|\bdefault)\s*(?:await\s+)?[Ff]astify(?:<[^(]*>)?\(|\bHapi\.server\(|(?:=>?|\breturn|\bdefault)\s*polka\(|\bnew Polka\(|(?:=>?|\breturn|\bdefault)\s*(?:await\s+)?feathers\(|\bsails\.lift\(|\bnew ApolloServer\(|\bnew RestApplication\("
+            r"\bNestFactory\.create(?:Microservice)?(?:<[^(]*>)?\(|(?:=>?|\breturn|\bdefault)\s*(?:await\s+)?[Ff]astify(?:<[^(]*>)?\(|\bHapi\.server\(|(?:=>?|\breturn|\bdefault)\s*polka\(|\bnew Polka\(|(?:=>?|\breturn|\bdefault)\s*(?:await\s+)?feathers\(|\bsails\.lift\(|\bnew ApolloServer(?:<[^(]*>)?\(|\bnew RestApplication\(|\bextends\s+(?:\w+\(\s*)*RestApplication\b"
         }
         Lang::Go => {
             r"\b(?:gin\.(?:Default|New)|echo\.New|fiber\.New|iris\.(?:Default|New)|grpc\.NewServer|chi\.New(?:Router|Mux)|mux\.NewRouter|rest\.MustNewServer|buffalo\.New|martini\.(?:Classic|New)|httprouter\.New|macaron\.(?:Classic|New)|kratos\.New)\("
         }
         Lang::Python => {
-            r"\b(?:Starlette|Litestar|Quart|Sanic|falcon\.(?:asgi\.)?App|falcon\.API)\(|\bBottle\(\)|\bNinjaAPI\(|\bweb\.Application\(|\bcherrypy\.quickstart\(|\.make_wsgi_app\(|\bdash\.Dash\(|\bhug\.API\("
+            r"\b(?:Starlette|Litestar|Quart|Sanic|falcon\.(?:asgi\.)?App|falcon\.API)\(|\bBottle\(\)|\bNinjaAPI\(|\bweb\.Application\(|\bcherrypy\.quickstart\(|\.make_wsgi_app\(|\bdash\.Dash\(|\bDash\(\s*__name__\b|@hug\.(?:get|post|put|patch|delete|get_post|http|call)\(|\bhug\.API\([^()]*\)\.http\b"
         }
         Lang::Ruby => {
             r#"(?m)^require\s+["']sinatra["']|Grape::API|^\s*class\s+[\w:]+\s*<\s*Roda\s*(?:$|[;#])|Hanami::Application|^\s*class\s+[\w:]+\s*<\s*Hanami::App\s*(?:$|[;#])"#
@@ -224,6 +224,9 @@ fn framework_command(pkg: &Value) -> Option<String> {
             .iter()
             .any(|adapter| pkg[*group].get(*adapter).is_some())
     });
+    let ember_addon = pkg["keywords"]
+        .as_array()
+        .is_some_and(|words| words.iter().any(|word| word == "ember-addon"));
     pkg["scripts"]
         .as_object()?
         .values()
@@ -232,7 +235,9 @@ fn framework_command(pkg: &Value) -> Option<String> {
         .find_map(|script| {
             let found = starts.captures(script)?;
             let command = found.get(1).or(found.get(2))?.as_str();
-            (astro_serves || !command.starts_with("astro")).then(|| command.to_string())
+            ((astro_serves || !command.starts_with("astro"))
+                && !(ember_addon && command.starts_with("ember")))
+            .then(|| command.to_string())
         })
 }
 
@@ -2689,6 +2694,14 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
                 "import { RestApplication } from '@loopback/rest';\nconst app = new RestApplication();\nexport default app;\n",
                 "server",
             ),
+            (
+                "import {RestApplication} from '@loopback/rest';\n\nexport class ShopApplication extends BootMixin(\n  ServiceMixin(RepositoryMixin(RestApplication)),\n) {}\n",
+                "server",
+            ),
+            (
+                "import {RestApplication} from '@loopback/rest';\n\nexport const bind = (app: RestApplication) => app;\n",
+                "library",
+            ),
             ("export class Application {\n  start() {}\n}\n", "library"),
         ] {
             let dir = repo(&[("src/app.ts", code)]);
@@ -2701,22 +2714,31 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
 
     #[test]
     fn an_ember_app_is_a_server() {
-        for (scripts, shape) in [
-            (r#"{"start": "ember serve"}"#, "server"),
-            (r#"{"build": "ember build"}"#, "library"),
-            (r#"{"docs": "cd docs && ember serve"}"#, "library"),
+        for (keywords, scripts, shape) in [
+            ("[]", r#"{"start": "ember serve"}"#, "server"),
+            ("[]", r#"{"build": "ember build"}"#, "library"),
+            ("[]", r#"{"docs": "cd docs && ember serve"}"#, "library"),
+            (
+                r#"["ember-addon"]"#,
+                r#"{"start": "ember serve"}"#,
+                "library",
+            ),
         ] {
             let dir = repo(&[
                 (
                     "package.json",
-                    &format!(r#"{{"name": "shop", "scripts": {scripts}}}"#),
+                    &format!(r#"{{"name": "shop", "keywords": {keywords}, "scripts": {scripts}}}"#),
                 ),
                 ("src/index.ts", "export const total = (a: number) => a;\n"),
             ]);
             let report = crate::analyze::analyze_lang(&dir, Lang::Ts).unwrap();
             let plan = whole_app(&dir, &report);
             std::fs::remove_dir_all(&dir).unwrap();
-            assert_eq!(plan.shape, shape, "{scripts}: {:?}", plan.entry_points);
+            assert_eq!(
+                plan.shape, shape,
+                "{keywords} {scripts}: {:?}",
+                plan.entry_points
+            );
         }
     }
 
@@ -2724,6 +2746,14 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
     fn a_dash_app_is_a_server() {
         for (code, shape) in [
             ("import dash\napp = dash.Dash(__name__)\n", "server"),
+            (
+                "from dash import Dash\n\napp = Dash(__name__)\nserver = app.server\n",
+                "server",
+            ),
+            (
+                "class Dash(tuple):\n    pass\n\nline = Dash((4, 2))\n",
+                "library",
+            ),
             ("def dash(name):\n    return name\n", "library"),
         ] {
             let dir = repo(&[("app.py", code)]);
@@ -2737,7 +2767,18 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
     #[test]
     fn a_hug_api_is_a_server() {
         for (code, shape) in [
-            ("import hug\napi = hug.API(__name__)\n", "server"),
+            (
+                "import hug\n\n\n@hug.get('/total')\ndef total(a: int):\n    return a\n",
+                "server",
+            ),
+            (
+                "import hug\nimport routes\n\nhug.API(__name__).http.serve()\n",
+                "server",
+            ),
+            (
+                "import hug\n\nAPI = hug.API('git')\n\n\n@hug.cli(api=API)\ndef push():\n    return 1\n\n\nif __name__ == '__main__':\n    API.cli()\n",
+                "cli",
+            ),
             ("def API(name):\n    return name\n", "library"),
         ] {
             let dir = repo(&[("app.py", code)]);
@@ -2753,6 +2794,10 @@ extra = { callable = "demo.extra:main", extras = ["x"] }
         for (code, shape) in [
             (
                 "import { ApolloServer } from '@apollo/server';\nconst server = new ApolloServer({ typeDefs, resolvers });\nexport default server;\n",
+                "server",
+            ),
+            (
+                "import { ApolloServer } from '@apollo/server';\nconst server = new ApolloServer<MyContext>({ typeDefs, resolvers });\nexport default server;\n",
                 "server",
             ),
             (
