@@ -1502,13 +1502,34 @@ fn balanced(ts: &str) -> bool {
     depth == 0
 }
 
-/// Splits on `sep` outside brackets. The `>` of an arrow (`=>`) closes nothing.
+/// Splits on `sep` outside brackets and quoted TypeScript literals. The `>` of an arrow
+/// (`=>`) closes nothing.
 fn split_top(ts: &str, sep: char) -> Vec<&str> {
     let mut out = Vec::new();
     let mut depth = 0i32;
     let mut start = 0;
+    let mut quote = None;
+    let mut escaped = false;
     let mut prev = None;
+
     for (i, c) in ts.char_indices() {
+        if let Some(delimiter) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\\\' {
+                escaped = true;
+            } else if c == delimiter {
+                quote = None;
+            }
+            continue;
+        }
+
+        if matches!(c, '\\'' | '"' | '`') {
+            quote = Some(c);
+            prev = Some(c);
+            continue;
+        }
+
         let arrow = c == '>' && prev == Some('=');
         prev = Some(c);
         match c {
@@ -1522,6 +1543,7 @@ fn split_top(ts: &str, sep: char) -> Vec<&str> {
             _ => {}
         }
     }
+
     out.push(ts[start..].trim());
     out.retain(|p| !p.is_empty());
     out
@@ -5926,6 +5948,15 @@ mod tests {
             "Option<String>"
         );
         assert_eq!(RType::from_ts("'a' | 'b'").rust(), "String");
+        assert_eq!(RType::from_ts("\"alpha|beta\"").rust(), "String");
+        assert_eq!(
+            RType::from_ts("\"alpha|beta\" | \"gamma\"").rust(),
+            "String"
+        );
+        assert_eq!(RType::from_ts("'left|right'").rust(), "String");
+        assert_eq!(RType::from_ts("\"value<item>\"").rust(), "String");
+        assert_eq!(RType::from_ts("\"value{item}\"").rust(), "String");
+        assert_eq!(RType::from_ts("\"value[0]\"").rust(), "String");
         assert_eq!(RType::from_ts("`user-${number}`").rust(), "String");
         assert_eq!(RType::from_ts("`a` | `b`").rust(), "String");
         assert_eq!(RType::from_ts("Promise<boolean>").rust(), "bool");
@@ -5970,6 +6001,10 @@ mod tests {
             ["Map<string, number>", "[a, b]", "{c: d}"]
         );
         assert_eq!(split_top(" | a || ", '|'), ["a"]);
+        assert_eq!(split_top("\"alpha|beta\" | \"gamma\"", '|'), ["\"alpha|beta\"", "\"gamma\""]);
+        assert_eq!(split_top("'left|right'", '|'), ["'left|right'"]);
+        assert_eq!(split_top("\"escaped\\\"|separator\" | string", '|'), ["\"escaped\\\"|separator\"", "string"]);
+        assert_eq!(split_top("`template|literal` | string", '|'), ["`template|literal`", "string"]);
     }
 
     #[test]
