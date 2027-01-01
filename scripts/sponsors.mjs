@@ -10,8 +10,6 @@ const SPONSOR_PAGE = 'https://github.com/sponsors/erkamyaman'
 const read = (path) => readFileSync(join(ROOT, path))
 const png = (path) => `data:image/png;base64,${read(path).toString('base64')}`
 
-const BROWSER302 = `<rect x="1.25" y="1.25" width="29.5" height="29.5" rx="8.25" fill="#0B0D11" stroke="#F8FAFC" stroke-opacity=".22" stroke-width="1.25"/><path d="M7.4 11.1l8.5-4.9 5.6 3.2-8.5 4.9-5.6-3.2Z" fill="#F8FAFC"/><path d="M7.4 11.1l5.6 3.2v9.6l-5.6-3.2v-9.6Z" fill="#94A3B8" fill-opacity=".82"/><path d="M15.3 15l9.3-5.4V20l-9.3 5.4V15Z" fill="#16C76A"/><path d="M17.7 16.4l4.6-2.7v4.9l-4.6 2.7v-4.9Z" fill="#0B0D11"/><circle cx="20" cy="17.5" r="1.4" fill="#16C76A"/>`
-
 const vector = (viewBox, body) => ({ viewBox, body })
 const svgFile = (path, colors = {}) => {
   let text = read(path).toString()
@@ -24,7 +22,6 @@ const COMPANIES = {
   coderabbit: { tier: 'platinum', name: 'CodeRabbit', link: 'https://coderabbit.link/er-kam', avatar: 'coderabbitai' },
   hydralabs: { tier: 'gold', name: 'HydraLabs', link: 'https://www.hydralabs.ai/pricing', image: () => png('website/public/brands/hydralabs.png') },
   neon: { tier: 'gold', name: 'Neon', link: 'https://neon.com', logo: (theme) => vector('-4 -4 52 52', neonMark(theme)) },
-  browser302: { tier: 'gold', name: 'Browser302', link: 'https://browser302.com/?ref=erkamyaman', logo: () => vector('0 0 32 32', BROWSER302) },
   'context-mode': { tier: 'partner', name: 'Context Mode', link: 'https://contextmode.ai', logo: () => svgFile('website/public/brands/contextmode.svg') },
   'atak-domain': {
     tier: 'domain',
@@ -92,7 +89,7 @@ const TITLES = {
 const SINGULAR = { 'Gold Sponsors': 'Gold Sponsor' }
 
 const OTHER_REPOS = {
-  'unslop-anything': ['coderabbit', 'browser302', 'atak-domain'],
+  'unslop-anything': ['coderabbit', 'atak-domain'],
   sleepytoken: ['coderabbit', 'atak-domain'],
   'safe-anything': ['coderabbit', 'atak-domain'],
   'rea-games': ['coderabbit'],

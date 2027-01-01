@@ -354,7 +354,6 @@ Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://ex
 <p align="center">
   <a href="https://www.hydralabs.ai/pricing" rel="sponsored"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/sponsors/wall/hydralabs-dark.svg"><img src="docs/assets/sponsors/wall/hydralabs-light.svg" width="190" alt="HydraLabs"></picture></a>
   <a href="https://neon.com" rel="sponsored"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/sponsors/wall/neon-dark.svg"><img src="docs/assets/sponsors/wall/neon-light.svg" width="190" alt="Neon"></picture></a>
-  <a href="https://browser302.com/?ref=erkamyaman" rel="sponsored"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/sponsors/wall/browser302-dark.svg"><img src="docs/assets/sponsors/wall/browser302-light.svg" width="190" alt="Browser302"></picture></a>
 </p>
 
 <p align="center"><b>Partner</b></p>
