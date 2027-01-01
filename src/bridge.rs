@@ -1524,7 +1524,7 @@ fn split_top(ts: &str, sep: char) -> Vec<&str> {
             continue;
         }
 
-        if c == '\'' || c == '"' || c == char::from(96) {
+        if c == '\'' || c == '"' || c == '\x60' {
             quote = Some(c);
             prev = Some(c);
             continue;
@@ -6001,10 +6001,19 @@ mod tests {
             ["Map<string, number>", "[a, b]", "{c: d}"]
         );
         assert_eq!(split_top(" | a || ", '|'), ["a"]);
-        assert_eq!(split_top("\"alpha|beta\" | \"gamma\"", '|'), ["\"alpha|beta\"", "\"gamma\""]);
+        assert_eq!(
+            split_top("\"alpha|beta\" | \"gamma\"", '|'),
+            ["\"alpha|beta\"", "\"gamma\""]
+        );
         assert_eq!(split_top("'left|right'", '|'), ["'left|right'"]);
-        assert_eq!(split_top("\"escaped\\\"|separator\" | string", '|'), ["\"escaped\\\"|separator\"", "string"]);
-        assert_eq!(split_top("`template|literal` | string", '|'), ["`template|literal`", "string"]);
+        assert_eq!(
+            split_top("\"escaped\\\"|separator\" | string", '|'),
+            ["\"escaped\\\"|separator\"", "string"]
+        );
+        assert_eq!(
+            split_top("`template|literal` | string", '|'),
+            ["`template|literal`", "string"]
+        );
     }
 
     #[test]
