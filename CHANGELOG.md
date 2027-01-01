@@ -61,6 +61,8 @@
 
 - TS/JS: `record`, `diff` and `shadow` now read stdout as one UTF-8 stream per call. Splitting a character across writes could make a correct port fail and a port printing replacement characters pass.
 
+- TypeScript and JavaScript: `shadow` now checks whether the port rejects inputs that make the original constructor throw. It reports differences and rethrows the original exception. Regenerate the shadow to get this check.
+
 - Go: `shadow` now reports a mismatch when the port returns a different sentinel error with the same message. Regenerate the shadow package to pick up the check.
 
 - Go shadows used to report matching NaNs as different and miss a change from `-0` to `+0`. Regenerate the shadow package to compare these floats correctly in results and changed arguments.

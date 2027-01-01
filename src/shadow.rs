@@ -583,7 +583,7 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
          \x20 return mirror.until === null || Date.now() < mirror.until\n\
          }}\n\
          function compares(name: string): boolean {{\n\
-         \x20 if (mirror.sideEffects.has(name) || !live()) return false\n\
+         \x20 if (mode === 'old' || !native || mirror.sideEffects.has(name) || !live()) return false\n\
          \x20 return mirror.sample >= 1 || Math.random() < mirror.sample\n\
          }}\n\
          // {journal_env} names a file each mismatching call is appended to, in `record --inputs`\n\
@@ -869,8 +869,22 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
              \x20     this.#native = new {shadow_helper}.native.{name}(...args)\n\
              \x20     return\n\
              \x20   }}\n\
-             \x20   this.#legacy = new (legacy{i} as any).{name}(...args)\n\
-             \x20   if ({shadow_helper}.mode === 'old' || !{shadow_helper}.native || !{shadow_helper}.compares('{name}')) return\n\
+             \x20   try {{\n\
+             \x20     this.#legacy = new (legacy{i} as any).{name}(...args)\n\
+             \x20   }} catch (error) {{\n\
+             \x20     try {{\n\
+             \x20       if ({shadow_helper}.compares('{name}')) {{\n\
+             \x20         {shadow_helper}.check('{name} constructor', args, {shadow_helper}.thrown(error), () => {{\n\
+             \x20           new {shadow_helper}.native.{name}(...args)\n\
+             \x20           return true\n\
+             \x20         }})\n\
+             \x20       }}\n\
+             \x20     }} finally {{\n\
+             \x20       // Even a failure describing or reporting the error must leave the original intact.\n\
+             \x20       throw error\n\
+             \x20     }}\n\
+             \x20   }}\n\
+             \x20   if (!{shadow_helper}.compares('{name}')) return\n\
              \x20   try {{\n\
              \x20     this.#native = new {shadow_helper}.native.{name}(...args)\n\
              \x20   }}\n\
@@ -2681,6 +2695,86 @@ assert.equal(s.shadowStats.calls, 3)"#,
         assert!(text.contains("def same(expected, actual, sort, messages=False):"));
         let text = generated("settings-py-saved", "half.py", py, true);
         assert!(text.contains("_TOLERANCE = 1e-9\n_SORT = True\n_MESSAGES = True\n"));
+    }
+
+    #[test]
+    fn typescript_shadow_compares_rejected_constructors_and_rethrows_the_original() {
+        if !std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return;
+        }
+        let source = "export const negative = new RangeError('negative start')\n\
+                      export class Counter {\n\
+                        constructor(n: number) { if (n < 0) throw negative }\n\
+                        value(): number { return 1 }\n\
+                      }\n";
+        let (root, crate_dir) = bridged("ctor-errors-ts", "counter.ts", source);
+        std::fs::write(
+            crate_dir.join("index.cjs"),
+            "exports.Counter = class { constructor(n) {\n\
+               if (n === -2) throw new TypeError('negative start')\n\
+               if (n === -3) throw new RangeError('negative start')\n\
+               if (n === -4) throw new RangeError('different')\n\
+               if (n === -5) throw Object.assign(new RangeError('negative start'), { code: 'RUST_PANIC' })\n\
+             } }\n",
+        )
+        .unwrap();
+        let journal = root.join("mismatches.jsonl");
+        let run = |file: &str, mirror: &super::Mirror| {
+            let path = root.join(file);
+            super::shadow_with(&crate_dir, Some(&path), mirror).unwrap();
+            let out = std::process::Command::new("node")
+                .args(["--no-warnings", "--experimental-strip-types", "--input-type=module", "-e"])
+                .arg(
+                    r#"import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+import { negative } from './counter.ts'
+const s = await import(pathToFileURL(process.argv[1]).href)
+const seen = []
+s.onMismatch(m => seen.push([m.fn, m.args[0], m.expected.error_type, m.actual.ok ?? m.actual.error_type]))
+for (const n of [-1, -2, -3, -4, -5]) assert.throws(() => new s.Counter(n), e => e === negative)
+assert.equal(s.shadowStats.mismatches, seen.length)
+s.onMismatch(() => { throw new Error('reporting failed') })
+assert.throws(() => new s.Counter(-1), e => e === negative)
+console.log(JSON.stringify(seen))"#,
+                )
+                .arg(path)
+                .current_dir(&root)
+                .env("RUST_ANYTHING_MODE", "shadow")
+                .env(super::JOURNAL_ENV, &journal)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(!journal.exists());
+            serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+        };
+        let accepted = serde_json::json!(["Counter constructor", -1, "RangeError", true]);
+        let wrong = serde_json::json!(["Counter constructor", -2, "RangeError", "TypeError"]);
+        let message = serde_json::json!(["Counter constructor", -4, "RangeError", "RangeError"]);
+        let panic = serde_json::json!(["Counter constructor", -5, "RangeError", "RangeError"]);
+        let all = super::Mirror::default();
+        assert_eq!(
+            run("default.ts", &all),
+            serde_json::json!([accepted, wrong, panic])
+        );
+        save_settings(&crate_dir, None, false, true);
+        assert_eq!(
+            run("strict.ts", &all),
+            serde_json::json!([accepted, wrong, message, panic])
+        );
+        let skip = super::Mirror {
+            side_effects: vec!["Counter".into()],
+            ..Default::default()
+        };
+        assert_eq!(run("skip.ts", &skip), serde_json::json!([]));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
