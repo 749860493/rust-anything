@@ -31,7 +31,7 @@ Here are five:
 | --- | --- | --- |
 | 5 minutes ago, in New York | 5 minutes ago | 5 hours ago |
 | 5 March, written as `%-d %b` | 5 Mar | %-d Mar |
-| `62.85` with three digits | 62.8 | 62.9 |
+| `Decimal("62.85")` with three digits | 62.8 | 62.9 |
 | The text `1000000.0` in words | 1000000.0 | 1.0 million |
 | 1 with 65,536 decimals | 1.0000… | crash |
 

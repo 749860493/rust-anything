@@ -76,6 +76,7 @@ Install Rust Anything (npm i -g rust-anything, or cargo install rust-anything) a
 - [Port a program to Blood and check it against the original](https://rustanything.ai/docs/whole-apps/port-to-blood): record any command line tool or HTTP server, let an agent port it to Blood and compare every answer. Results from three ports, a prompt for the agent and lines Blood answers differently
 - [Porting guide](https://rustanything.ai/docs/guides/porting)
 - [Rollout](https://rustanything.ai/docs/guides/rollout)
+- [After the port](https://rustanything.ai/docs/guides/after-the-port): keep the recording, check every change in CI and write down what a new team needs to know
 - [Use a Neon branch as the test database](https://rustanything.ai/docs/guides/neon-test-database): reset a Postgres branch before every run and compare the rows each request writes
 
 ## Moving code to Rust

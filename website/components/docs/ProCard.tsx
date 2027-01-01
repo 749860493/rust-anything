@@ -10,7 +10,7 @@ export default function ProCard() {
       <strong className="text-[15px] leading-snug font-semibold sm:text-base">Using pandas, axios or Laravel?</strong>
       <span className="rounded-md bg-rust px-3 py-1.5 text-sm font-semibold text-white group-hover:underline sm:row-span-2 sm:py-2 dark:text-black">See Pro</span>
       <span className="col-span-2 text-sm leading-relaxed text-pretty text-muted sm:col-span-1">
-        Pro knows the Rust crate for {LIBRARIES} libraries and how each one differs. ${PRO.days90} once for 90 days.
+        Pro knows what to use in Rust for {LIBRARIES} libraries and built-ins, and how each one differs. ${PRO.days90} once for 90 days.
       </span>
     </a>
   )
