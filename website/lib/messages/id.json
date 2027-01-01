@@ -140,6 +140,7 @@
       "/docs/migrate/cli-parity": "Periksa kesamaan CLI",
       "/docs/migrate/http-server-parity": "Periksa kesamaan HTTP",
       "/docs/guides/neon-test-database": "Basis data tes Neon",
+      "/docs/migrate/ai-rewrite-cost": "Biaya menulis ulang dengan AI",
       "/docs/migrate/cost-and-speedup": "Biaya dan percepatan",
       "/docs/migrate/speedup-calculator": "Kalkulator speedup",
       "/docs/migrate/port-checker": "Pemeriksa port",

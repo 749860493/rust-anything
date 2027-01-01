@@ -169,7 +169,7 @@ export function includedFiles(markdown) {
 
 export const FRONTMATTER = /^(?:<script>[\s\S]*?<\/script>\s*)?---\n([\s\S]*?)\n---\n?/
 
-export const pageBody = (source) => source.replace(FRONTMATTER, '').replace(/^<[A-Z]\w+ .*\/>\n/m, '')
+export const pageBody = (source) => source.replace(FRONTMATTER, '').replace(/^<[A-Z]\w+ .*\/>\n/gm, '')
 
 export function expandIncludes(markdown) {
   return markdown.replace(INCLUDE_RE, (_, spec) => includeFile(spec))

@@ -90,4 +90,4 @@ Pro only receives refs (u1, d1...), sizes, shares and public package names. Func
 
 In [Rustify](/docs/guides/rustify#assess-a-project), the **Assess** page runs the same measurement and scores it with your Pro key.
 
-Planning a port? See [Rust migration cost and speedup](/docs/migrate/cost-and-speedup).
+Planning a port? See [Rust migration cost and speedup](/docs/migrate/cost-and-speedup) and [what an AI rewrite costs](/docs/migrate/ai-rewrite-cost).

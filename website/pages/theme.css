@@ -384,6 +384,12 @@
   }
 }
 
+@media (max-width: 640px) {
+  .void-md:has(#rewrite-cost) :is(th, td) {
+    padding-inline: 0.6rem;
+  }
+}
+
 /* language logos in front of language names in docs tables */
 .void-md td:first-child a[href*="/docs/languages/"] {
   display: inline-flex;

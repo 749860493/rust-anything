@@ -266,7 +266,7 @@ export const faqText: typeof FAQ_TEXT = {
 export const questions: typeof PRO_FAQ = [
   {
     q: 'Pro 比免费 CLI 多了什么？',
-    a: '免费 CLI 可以测量一次运行、录制原实现、比较移植版并运行门禁。Pro 增加了：根据移植记录给出的[切合实际的加速范围和 token 成本](/pro#worth-it)、为 npm 和 PyPI 包[查找对应的 Rust crate](/pro#lookup)、供编程智能体使用的[迁移技能](/pro#skills)，以及[本地安全检查](/pro#security)。',
+    a: '免费 CLI 可以测量一次运行、录制原实现、比较移植版并运行门禁。Pro 增加了：根据移植记录给出的[切合实际的加速范围和 token 成本](/pro#worth-it)、为 JavaScript、Python、Java、Go、PHP、C# 和 Ruby 的 392 个库[查找对应的 Rust crate](/pro#lookup)、供编程智能体使用的[迁移技能](/pro#skills)，以及[本地安全检查](/pro#security)。',
   },
   {
     q: '验证移植版需要 Pro 吗？',
@@ -290,7 +290,7 @@ export const questions: typeof PRO_FAQ = [
   },
   {
     q: 'Pro 涵盖我用到的依赖吗？',
-    a: '托管的索引涵盖 npm 和 PyPI 包。有些包在 Rust 中没有直接对应的替代品。如果某个依赖会影响你的决定，请在购买之前[询问是否涵盖](mailto:hello@rustanything.ai?subject=Pro%20package%20coverage)。',
+    a: '托管的索引涵盖 JavaScript、Python、Java、Go、PHP、C# 和 Ruby 的 392 个库。有些包在 Rust 中没有直接对应的替代品。如果某个依赖会影响你的决定，请在购买之前[询问是否涵盖](mailto:hello@rustanything.ai?subject=Pro%20package%20coverage)。',
   },
   {
     q: 'Pro 服务器会收到什么？',

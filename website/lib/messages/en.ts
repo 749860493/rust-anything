@@ -100,6 +100,7 @@ export const en = {
       '/docs/migrate/cli-parity': 'Check CLI parity',
       '/docs/migrate/http-server-parity': 'Check HTTP parity',
       '/docs/guides/neon-test-database': 'Neon test database',
+      '/docs/migrate/ai-rewrite-cost': 'What an AI rewrite costs',
       '/docs/migrate/cost-and-speedup': 'Cost and speedup',
       '/docs/migrate/speedup-calculator': 'Speedup calculator',
       '/docs/migrate/port-checker': 'Port checker',

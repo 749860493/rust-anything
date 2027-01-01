@@ -48,7 +48,7 @@ We recorded 32 ports by coding agents on 18 December 2026. Each one moved a sing
 
 Of those six, four gave a wrong answer for at least one recorded call. The other two matched every call and failed only on code formatting, because the agents were not allowed to run the formatter.
 
-Read that as a budget with a risk: about one in three attempts did not pay off, even on small functions. Nothing larger was recorded, so do not multiply these numbers by the size of your project.
+Read that as a budget with a risk: about one in three attempts did not pay off, even on small functions. Nothing larger was recorded, so do not multiply these numbers by the size of your project. What whole programs cost other people: [57 published bills](/docs/migrate/ai-rewrite-cost).
 
 Tokens are only part of the cost. Plan time for:
 
@@ -91,7 +91,7 @@ For one computing function, often several times. For a whole program, only as mu
 
 ### How much does it cost to rewrite an app in Rust?
 
-Nobody can say from the line count alone. Measure one run, port one function, and use its real cost to plan the next one.
+Nobody can say from the line count alone. Among [38 published AI rewrites](/docs/migrate/ai-rewrite-cost) the middle bill was a bit less than 1 cent per line of old code, but they go from 0.01 to 83 cents. Measure one run, port one function, and use its real cost to plan the next one.
 
 ### Is a rewrite in Rust worth it?
 
@@ -101,4 +101,4 @@ It is when one part dominates the run, the work is computation and not waiting, 
 
 The free answer tells you when to stop. [Rust Anything Pro](/pro#sample-answer) adds the right-hand column above for your own measurement. It receives sizes, shares and public package names, never your code, file names or function names.
 
-Next: [Is Rust worth it?](/docs/concepts/worth-it) · [Python to Rust](/docs/migrate/python-to-rust) · [TypeScript to Rust](/docs/migrate/typescript-to-rust)
+Next: [What an AI rewrite costs](/docs/migrate/ai-rewrite-cost) · [Is Rust worth it?](/docs/concepts/worth-it) · [Python to Rust](/docs/migrate/python-to-rust) · [TypeScript to Rust](/docs/migrate/typescript-to-rust)

@@ -13,7 +13,7 @@ export const PRO_SUMMARY =
 
 export const PRO_WHEN = [
   'You measured a Python, JavaScript or TypeScript project and want a realistic range and a token budget before you start.',
-  'You import npm or PyPI packages and need the closest Rust crate and how it behaves differently.',
+  'You import JavaScript, Python, Java, Go, PHP, C# or Ruby packages and need the closest Rust crate and how it behaves differently.',
   'You want a migration workflow your coding agent can follow, or a report to show the people who approve the release.',
 ]
 

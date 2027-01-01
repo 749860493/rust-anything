@@ -1,7 +1,9 @@
+import { LIBRARIES } from './pro.ts'
+
 export const PRO_FAQ: { q: string; a: string }[] = [
   {
     q: 'What does Pro add to the free CLI?',
-    a: 'The free CLI measures a run, records the original, compares the port and runs the gate. Pro adds a [realistic speedup range and token cost](/pro#worth-it) from recorded ports, a [lookup of Rust crates](/pro#lookup) for npm and PyPI packages, [migration skills](/pro#skills) for your coding agent and [local security checks](/pro#security).',
+    a: `The free CLI measures a run, records the original, compares the port and runs the gate. Pro adds a [realistic speedup range and token cost](/pro#worth-it) from recorded ports, a [lookup of Rust crates](/pro#lookup) for ${LIBRARIES} libraries in seven languages, [migration skills](/pro#skills) for your coding agent and [local security checks](/pro#security).`,
   },
   {
     q: 'Do I need Pro to verify a port?',
@@ -25,7 +27,7 @@ export const PRO_FAQ: { q: string; a: string }[] = [
   },
   {
     q: 'Will Pro cover my dependencies?',
-    a: 'The hosted index covers npm and PyPI packages. Some packages have no direct Rust equivalent. If a specific dependency matters to your decision, [ask about coverage](mailto:hello@rustanything.ai?subject=Pro%20package%20coverage) before subscribing.',
+    a: `The hosted index covers ${LIBRARIES} libraries for JavaScript, Python, Java, Go, PHP, C# and Ruby. Some packages have no direct Rust equivalent. If a specific dependency matters to your decision, [ask about coverage](mailto:hello@rustanything.ai?subject=Pro%20package%20coverage) before subscribing.`,
   },
   {
     q: 'What does the Pro server receive?',

@@ -46,6 +46,7 @@ export const docsNav: NavGroup[] = [
       { title: 'Check CLI parity', path: '/docs/migrate/cli-parity' },
       { title: 'Check HTTP parity', path: '/docs/migrate/http-server-parity' },
       { title: 'Neon test database', path: '/docs/guides/neon-test-database' },
+      { title: 'What an AI rewrite costs', path: '/docs/migrate/ai-rewrite-cost' },
       { title: 'Cost and speedup', path: '/docs/migrate/cost-and-speedup' },
       { title: 'Speedup calculator', path: '/docs/migrate/speedup-calculator' },
     ],
