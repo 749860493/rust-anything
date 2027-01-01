@@ -391,6 +391,9 @@ rust-anything app lift .
   In a curl example, an explicit `-H` or `--header` for `User-Agent` or `Referer` takes
   precedence over `-A` or `-e` in either order. For example, `-H 'User-Agent:' -A demo`
   omits the header, while `-H 'User-Agent;' -A demo` sends an empty value.
+  A trailing `;auto` on `-e` or `--referer` tells curl how to handle redirects.
+  The recorder sends only the initial request, so `-e 'https://example.org/start;auto'`
+  sends `Referer: https://example.org/start` and `-e ';auto'` sends no `Referer`.
   For supported long curl options, you can separate the option and its value with
   a space or an equals sign. For example, `--header='X-Tag: a=b' --data='item=a=b'`
   sends the header `X-Tag: a=b` and the body `item=a=b`. An empty `--data=` sends

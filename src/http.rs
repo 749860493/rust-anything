@@ -2250,7 +2250,12 @@ fn curl_example(line: &str, repo: &Path, doc_dir: &Path) -> Option<(Req, String)
                 cookies.push(cookie);
             }
             "-e" | "--referer" => {
-                referer = Some(next()?);
+                let mut value = next()?;
+                // curl uses a trailing ;auto to set the referer on redirects.
+                if let Some(initial) = value.strip_suffix(";auto") {
+                    value.truncate(initial.len());
+                }
+                referer = Some(value);
             }
             "-u" | "--user" => login = Some(next()?),
             "-o" | "--output" | "-m" | "--max-time" | "--connect-timeout" => {
@@ -6234,6 +6239,30 @@ binary = true
             headers("-H 'X-Empty;' -H 'X-A: 1'"),
             [pair("X-A", "1"), pair("X-Empty", "")]
         );
+    }
+
+    #[test]
+    fn curl_referer_auto_applies_only_to_redirects() {
+        let here = Path::new(".");
+        for (args, expected) in [
+            (
+                "-e 'https://example.org/start;auto'",
+                Some("https://example.org/start"),
+            ),
+            ("-L --referer=';auto'", None),
+            ("-e first --referer ';auto'", None),
+            ("-e 'page;auto;auto'", Some("page;auto")),
+            ("-e 'page;AUTO'", Some("page;AUTO")),
+            ("-e 'page;auto?q=1'", Some("page;auto?q=1")),
+            ("-H 'Referer: page;auto' -e other", Some("page;auto")),
+        ] {
+            let req = parse_curl(&format!("curl {args} http://localhost/x"), here, here).unwrap();
+            assert_eq!(
+                req.headers.get("Referer").map(String::as_str),
+                expected,
+                "{args}"
+            );
+        }
     }
 
     #[test]
