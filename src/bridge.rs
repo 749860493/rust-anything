@@ -1502,8 +1502,8 @@ fn balanced(ts: &str) -> bool {
     depth == 0
 }
 
-/// Splits on `sep` outside brackets and quoted TypeScript literals. The `>` of an arrow
-/// (`=>`) closes nothing.
+/// Splits on a separator outside brackets and quoted TypeScript literals. The arrow
+/// token (=>) does not close a generic bracket.
 fn split_top(ts: &str, sep: char) -> Vec<&str> {
     let mut out = Vec::new();
     let mut depth = 0i32;
@@ -1516,7 +1516,7 @@ fn split_top(ts: &str, sep: char) -> Vec<&str> {
         if let Some(delimiter) = quote {
             if escaped {
                 escaped = false;
-            } else if c == '\\\\' {
+            } else if c == '\\' {
                 escaped = true;
             } else if c == delimiter {
                 quote = None;
@@ -1524,7 +1524,7 @@ fn split_top(ts: &str, sep: char) -> Vec<&str> {
             continue;
         }
 
-        if matches!(c, '\\'' | '"' | '`') {
+        if c == '\'' || c == '"' || c == char::from(96) {
             quote = Some(c);
             prev = Some(c);
             continue;
