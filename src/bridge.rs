@@ -1487,7 +1487,23 @@ fn is_string_literal(ts: &str) -> bool {
 
 fn balanced(ts: &str) -> bool {
     let mut depth = 0i32;
+    let mut quote = None;
+    let mut escaped = false;
     for c in ts.chars() {
+        if let Some(delimiter) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == delimiter {
+                quote = None;
+            }
+            continue;
+        }
+        if c == '\'' || c == '"' || c == '\x60' {
+            quote = Some(c);
+            continue;
+        }
         match c {
             '(' => depth += 1,
             ')' => {
@@ -5957,6 +5973,7 @@ mod tests {
         assert_eq!(RType::from_ts("\"value<item>\"").rust(), "String");
         assert_eq!(RType::from_ts("\"value{item}\"").rust(), "String");
         assert_eq!(RType::from_ts("\"value[0]\"").rust(), "String");
+        assert_eq!(RType::from_ts("(\"value)\")").rust(), "String");
         assert_eq!(RType::from_ts("`user-${number}`").rust(), "String");
         assert_eq!(RType::from_ts("`a` | `b`").rust(), "String");
         assert_eq!(RType::from_ts("Promise<boolean>").rust(), "bool");
@@ -5985,6 +6002,9 @@ mod tests {
         assert!(balanced("string | null"));
         assert!(balanced("(a) | (b)"));
         assert!(balanced("(() => void)"));
+        assert!(balanced("'value)'"));
+        assert!(balanced("\"value(\""));
+        assert!(balanced("\"escaped\\\")\""));
         assert!(!balanced("(a))("));
         assert!(!balanced("(a"));
     }
