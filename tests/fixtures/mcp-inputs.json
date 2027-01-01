@@ -99,6 +99,9 @@
     "properties": {
       "repo": {
         "type": "string"
+      },
+      "wrapper": {
+        "type": "string"
       }
     },
     "required": [

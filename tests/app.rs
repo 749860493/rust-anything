@@ -574,7 +574,11 @@ fn lift_names_the_root_command_front_door_wires() {
     .unwrap();
     assert!(door.commands.is_empty(), "{:?}", door.commands);
     let name = front_door::State::load(&repo).unwrap().name;
-    let blocked = lift::lift(&LiftOptions { repo: &repo }).unwrap();
+    let blocked = lift::lift(&LiftOptions {
+        repo: &repo,
+        wrapper: None,
+    })
+    .unwrap();
     // The hint names the folder as it was passed, so a relative path stays relative. A temporary
     // folder's absolute path is often its own canonical form, so only a relative one tells the
     // two apart.
@@ -650,7 +654,11 @@ fn wire_requires_whole_command_routing_and_says_so() {
     .unwrap();
     write_unit(&repo, "helpers-rs", WORDCOUNT_PORT);
 
-    let blocked = lift::lift(&LiftOptions { repo: &repo }).unwrap();
+    let blocked = lift::lift(&LiftOptions {
+        repo: &repo,
+        wrapper: None,
+    })
+    .unwrap();
     let blocker = blocked
         .blockers
         .iter()
@@ -871,7 +879,11 @@ fn lift_end_to_end(repo: &Path, run: &str, semantics: &Semantics, original: &str
     assert_eq!(replay.passed, replay.total);
     assert_eq!(replay.fallback.unwrap().cases, replay.total);
 
-    let blocked = lift::lift(&LiftOptions { repo }).unwrap();
+    let blocked = lift::lift(&LiftOptions {
+        repo,
+        wrapper: None,
+    })
+    .unwrap();
     assert!(!blocked.lifted);
     // Issue #1324: the command names the repository, a unit and a command, as front-door does.
     let wire_hint = format!(
@@ -902,7 +914,11 @@ fn lift_end_to_end(repo: &Path, run: &str, semantics: &Semantics, original: &str
     let partial = wire("textops", &["upper", "len"], true);
     let fallback = partial.replay.unwrap().fallback.unwrap();
     assert!(fallback.cases > 0);
-    let blocked = lift::lift(&LiftOptions { repo }).unwrap();
+    let blocked = lift::lift(&LiftOptions {
+        repo,
+        wrapper: None,
+    })
+    .unwrap();
     assert!(!blocked.lifted);
     assert!(
         blocked
@@ -922,7 +938,11 @@ fn lift_end_to_end(repo: &Path, run: &str, semantics: &Semantics, original: &str
     );
     std::fs::write(&words_glue, WORDCOUNT_GLUE).unwrap();
     std::fs::write(&partial.glue, TEXTOPS_GLUE).unwrap();
-    let blocked = lift::lift(&LiftOptions { repo }).unwrap();
+    let blocked = lift::lift(&LiftOptions {
+        repo,
+        wrapper: None,
+    })
+    .unwrap();
     assert!(
         blocked
             .blockers
@@ -946,7 +966,11 @@ fn lift_end_to_end(repo: &Path, run: &str, semantics: &Semantics, original: &str
 
     // Everything is wired and replays, but what the original offers is still undecided: the lift
     // is refused for that alone, and each line says which command unblocks it.
-    let undecided = lift::lift(&LiftOptions { repo }).unwrap();
+    let undecided = lift::lift(&LiftOptions {
+        repo,
+        wrapper: None,
+    })
+    .unwrap();
     assert!(!undecided.lifted);
     assert!(
         !undecided.blockers.is_empty()
@@ -960,7 +984,11 @@ fn lift_end_to_end(repo: &Path, run: &str, semantics: &Semantics, original: &str
     // A decisions file that cannot be read is a blocker too, never a silent "nothing blocks".
     let decisions = repo.join("rust/obligations-decisions.toml");
     std::fs::write(&decisions, "this is [not toml\n").unwrap();
-    let unreadable = lift::lift(&LiftOptions { repo }).unwrap();
+    let unreadable = lift::lift(&LiftOptions {
+        repo,
+        wrapper: None,
+    })
+    .unwrap();
     assert!(!unreadable.lifted);
     assert!(
         unreadable.blockers.iter().any(|b| b.contains(
@@ -972,7 +1000,11 @@ fn lift_end_to_end(repo: &Path, run: &str, semantics: &Semantics, original: &str
     std::fs::remove_file(&decisions).unwrap();
     common::decide_obligations(repo);
 
-    let lifted = lift::lift(&LiftOptions { repo }).unwrap();
+    let lifted = lift::lift(&LiftOptions {
+        repo,
+        wrapper: None,
+    })
+    .unwrap();
     assert!(lifted.lifted, "{:?}", lifted.blockers);
     assert!(
         lifted.checklist.iter().all(|i| i.mark != lift::Mark::Fail),
@@ -1029,7 +1061,10 @@ fn lift_end_to_end(repo: &Path, run: &str, semantics: &Semantics, original: &str
     );
     std::fs::rename(&hidden, repo.join(original)).unwrap();
 
-    let again = lift::lift(&LiftOptions { repo });
+    let again = lift::lift(&LiftOptions {
+        repo,
+        wrapper: None,
+    });
     assert!(again.is_err());
     let rewire = front_door::wire(&WireOptions {
         repo,
@@ -1226,7 +1261,11 @@ fn units_that_share_a_workspace_and_embed_a_data_file_lift() {
     }
     common::decide_obligations(&repo);
 
-    let lifted = lift::lift(&LiftOptions { repo: &repo }).unwrap();
+    let lifted = lift::lift(&LiftOptions {
+        repo: &repo,
+        wrapper: None,
+    })
+    .unwrap();
     assert!(
         lifted.lifted,
         "{:?} {:?}",
@@ -1324,7 +1363,11 @@ fn lift_refuses_a_front_door_that_shells_out_to_the_original() {
         return;
     }
     let repo = wired_with_glue(SHELLING_OUT_GLUE, None);
-    let outcome = lift::lift(&LiftOptions { repo: &repo }).unwrap();
+    let outcome = lift::lift(&LiftOptions {
+        repo: &repo,
+        wrapper: None,
+    })
+    .unwrap();
     assert!(!outcome.lifted, "{:?}", outcome.checklist);
     let text = format!("{:?}", outcome.blockers);
     assert!(text.contains("starts `python3`"), "{text}");
@@ -1341,7 +1384,11 @@ fn lift_replays_with_the_original_hidden() {
     }
     let hidden_glue = "include!(\"cheat_body.txt\");\n";
     let repo = wired_with_glue(hidden_glue, Some(SHELLING_OUT_GLUE));
-    let outcome = lift::lift(&LiftOptions { repo: &repo }).unwrap();
+    let outcome = lift::lift(&LiftOptions {
+        repo: &repo,
+        wrapper: None,
+    })
+    .unwrap();
     assert!(!outcome.lifted);
     let replay = outcome
         .checklist
@@ -1353,6 +1400,248 @@ fn lift_replays_with_the_original_hidden() {
     assert!(replay.detail.contains("tcli.py"), "{replay:?}");
     assert!(repo.join("tcli.py").is_file(), "the original is put back");
     assert!(!repo.join("tcli.py.rust-anything-hidden").exists());
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
+fn lift_replays_cases_through_wrapper_command() {
+    if !common::have("python3") || !common::have("cargo") {
+        return;
+    }
+    let repo =
+        std::env::temp_dir().join(format!("rust-anything-lift-wrapper-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&repo);
+    std::fs::create_dir_all(repo.join("home")).unwrap();
+    std::fs::write(repo.join("home/.greetrc"), "world\n").unwrap();
+    std::fs::write(
+        repo.join("greet.py"),
+        concat!(
+            "import os, pathlib, sys\n",
+            "home = os.environ.get('HOME', '')\n",
+            "if not os.path.isabs(home):\n",
+            "    sys.exit(f'greet: HOME is not absolute: {home}')\n",
+            "sys.stdout.reconfigure(newline='\\n')\n",
+            "print('hello', pathlib.Path(home, '.greetrc').read_text().strip())\n",
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    let (wrapper_cmd, run_words): (&str, Vec<String>) = {
+        use std::os::unix::fs::PermissionsExt as _;
+        let script = repo.join("with-home.sh");
+        std::fs::write(&script, "#!/bin/sh\nHOME=\"$PWD/home\" exec \"$@\"\n").unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+        (
+            "./with-home.sh",
+            vec![
+                "./with-home.sh".to_string(),
+                "python3".to_string(),
+                "greet.py".to_string(),
+            ],
+        )
+    };
+    #[cfg(not(unix))]
+    let (wrapper_cmd, run_words): (&str, Vec<String>) = {
+        std::fs::write(
+            repo.join("with_home.py"),
+            "import os, subprocess, sys\n\
+             env = dict(os.environ, HOME=os.path.join(os.getcwd(), 'home'))\n\
+             sys.exit(subprocess.call(sys.argv[1:], env=env))\n",
+        )
+        .unwrap();
+        (
+            "python3 with_home.py",
+            vec![
+                "python3".to_string(),
+                "with_home.py".to_string(),
+                "python3".to_string(),
+                "greet.py".to_string(),
+            ],
+        )
+    };
+    let inputs = repo.join("cases.jsonl");
+    std::fs::write(&inputs, "{\"name\": \"greets\", \"args\": []}\n").unwrap();
+
+    let recorded = app::record(&RecordOptions {
+        repo: &repo,
+        run: &run_words,
+        inputs: Some(&inputs),
+        normalize: &[],
+        name: Some("greet"),
+        traps: false,
+        timeout_secs: None,
+        http: None,
+        server_args: None,
+        fresh: Some(&["home".to_string()]),
+        pace_ms: None,
+        port: None,
+        float_tolerance: None,
+        float_files: &[],
+        effects: None,
+        ready_secs: None,
+        ready_request: None,
+        sandbox: false,
+    })
+    .unwrap();
+    assert_eq!(recorded.cases, 1, "{recorded:?}");
+    assert_eq!(
+        std::fs::read_to_string(repo.join("rust/app-cases/greets.stdout")).unwrap(),
+        "hello world\n"
+    );
+
+    let door = front_door::front_door(&FrontDoorOptions {
+        repo: &repo,
+        library: false,
+        check: true,
+        commands: &[],
+    })
+    .unwrap();
+    let door_replay = door.replay.unwrap();
+    assert_eq!((door_replay.passed, door_replay.total), (1, 1));
+
+    let greet_port = "use std::path::Path;\n\
+        pub fn greet(home: &str) -> Result<String, String> {\n\
+            if !Path::new(home).is_absolute() {\n\
+                return Err(format!(\"greet: HOME is not absolute: {home}\"));\n\
+            }\n\
+            let text = std::fs::read_to_string(Path::new(home).join(\".greetrc\"))\n\
+                .map_err(|e| e.to_string())?;\n\
+            Ok(format!(\"hello {}\", text.trim()))\n\
+        }\n";
+    write_unit(&repo, "greet-rs", greet_port);
+    let wired = front_door::wire(&WireOptions {
+        repo: &repo,
+        unit: "greet",
+        commands: &["greet".to_string()],
+        routes: &[],
+        skip_gate: true,
+        check: false,
+    })
+    .unwrap();
+    let greet_glue = "use std::process::ExitCode;\n\
+        use clap::ArgMatches;\n\
+        pub fn run(_command: &str, _matches: &ArgMatches) -> ExitCode {\n\
+            let home = std::env::var(\"HOME\").unwrap_or_default();\n\
+            match greet_rs::port::greet(&home) {\n\
+                Ok(line) => {\n\
+                    println!(\"{line}\");\n\
+                    ExitCode::SUCCESS\n\
+                }\n\
+                Err(err) => {\n\
+                    eprintln!(\"{err}\");\n\
+                    ExitCode::FAILURE\n\
+                }\n\
+            }\n\
+        }\n";
+    std::fs::write(&wired.glue, greet_glue).unwrap();
+    for dir in ["rust/app", "rust/greet-rs"] {
+        sh(&repo.join(dir), "cargo", &["fmt"]);
+    }
+    common::decide_obligations(&repo);
+
+    // Without `--wrapper`, lifting refuses because the bare binary lacks the wrapper's HOME.
+    let without = common::cli()
+        .args(["app", "lift", repo.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        !without.status.success(),
+        "lift without wrapper should fail: {}",
+        String::from_utf8_lossy(&without.stdout)
+    );
+    let without_json: serde_json::Value = serde_json::from_slice(&without.stdout).unwrap();
+    assert_eq!(without_json["lifted"], false, "{without_json}");
+    assert!(
+        without_json["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b
+                .as_str()
+                .is_some_and(|s| s.contains("1 of 1 cases fail against the front door"))),
+        "{without_json}"
+    );
+
+    // With `--wrapper`, lifting succeeds, hides the original entry point while keeping the
+    // wrapper runnable, and names the wrapper in the lift report and audit log.
+    let with_wrapper = common::cli()
+        .args([
+            "app",
+            "lift",
+            repo.to_str().unwrap(),
+            "--wrapper",
+            wrapper_cmd,
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&with_wrapper.stdout);
+    let stderr = String::from_utf8_lossy(&with_wrapper.stderr);
+    assert!(
+        with_wrapper.status.success(),
+        "lift with --wrapper failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let outcome: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(outcome["lifted"], true, "{outcome}");
+    assert_eq!(outcome["wrapper"], wrapper_cmd, "{outcome}");
+    let checklist = outcome["checklist"].as_array().unwrap();
+    let replay_item = checklist
+        .iter()
+        .find(|i| i["name"] == "replay")
+        .expect("replay checklist item");
+    assert_eq!(replay_item["mark"], "warn", "{replay_item}");
+    let replay_detail = replay_item["detail"].as_str().unwrap();
+    assert!(replay_detail.contains(wrapper_cmd), "{replay_detail}");
+    assert!(replay_detail.contains("greet.py"), "{replay_detail}");
+    let ci_item = checklist
+        .iter()
+        .find(|i| i["name"] == "replay in CI")
+        .expect("replay in CI checklist item");
+    assert_eq!(ci_item["mark"], "warn", "{ci_item}");
+    assert!(
+        ci_item["detail"].as_str().unwrap().contains(wrapper_cmd),
+        "{ci_item}"
+    );
+    assert!(repo.join("greet.py").is_file(), "original restored");
+    assert!(!repo.join("greet.py.rust-anything-hidden").exists());
+
+    let cases_test = std::fs::read_to_string(repo.join("rust/app/tests/app_cases.rs")).unwrap();
+    assert!(cases_test.contains("#[ignore ="), "{cases_test}");
+    assert!(cases_test.contains(wrapper_cmd), "{cases_test}");
+    assert!(
+        cases_test.contains("rust-anything app replay"),
+        "{cases_test}"
+    );
+
+    let report = std::fs::read_to_string(repo.join("rust/app-cases/replay-report.md")).unwrap();
+    assert!(report.contains(wrapper_cmd), "{report}");
+
+    let log = rust_anything::audit::read(&repo).unwrap();
+    let lift_entry = log
+        .entries
+        .iter()
+        .rev()
+        .find(|e| e.command == "app lift")
+        .expect("lift audit entry");
+    assert!(
+        lift_entry.notes.iter().any(|n| n.contains(wrapper_cmd)),
+        "{:?}",
+        lift_entry.notes
+    );
+
+    let binary = outcome["binary"].as_str().unwrap();
+    let replayed = app::replay(&ReplayOptions {
+        repo: &repo,
+        build: Some(&format!("{wrapper_cmd} '{binary}'")),
+        case: None,
+        timeout_secs: None,
+        port: None,
+    })
+    .unwrap();
+    assert_eq!((replayed.passed, replayed.total), (1, 1), "{replayed:?}");
+
     std::fs::remove_dir_all(&repo).unwrap();
 }
 
