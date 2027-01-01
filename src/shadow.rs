@@ -675,7 +675,8 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
          // A method can return a promise without being declared async. Start both calls in\n\
          // invocation order and compare the settled results without replacing the caller's promise.\n\
          function checkMethod(name: string, args: unknown[], expected: unknown, run: () => unknown): void {{\n\
-         \x20 if (!isThenable(expected)) {{\n\
+         \x20 // Observing a lazy thenable can start work that only the caller should trigger.\n\
+         \x20 if (!types.isPromise(expected)) {{\n\
          \x20   return check(name, args, {{ ok: encoded(expected) }}, run)\n\
          \x20 }}\n\
          \x20 shadowStats.calls++\n\
@@ -2235,8 +2236,13 @@ export const first = new Promise<number>(resolve => { release = resolve })
 export const current = Object.defineProperty({ n: 1 }, 'then', {
   get() { throw new Error('then getter') }
 })
+export let executions = 0
+export const lazy = Object.defineProperty({ n: 1 }, 'then', {
+  value(resolve: (n: number) => void) { resolve(++executions) }
+})
 export class Price {
   snapshot(): { n: number } { return current }
+  query(): { n: number } { return lazy }
   read(n: number): Promise<number> {
     if (n === 0) return first
     if (n < 0) return Promise.reject(negative)
@@ -2247,6 +2253,7 @@ export class Price {
         std::fs::write(
             crate_dir.join("index.cjs"),
             r#"exports.Price = class {
+  query() { return { n: 1 } }
   snapshot() {
     globalThis.calls.push('snapshot')
     return Object.defineProperty({ n: 1 }, 'then', {
@@ -2274,7 +2281,7 @@ export class Price {
             .arg(
                 r#"import assert from 'node:assert/strict'
 import { pathToFileURL } from 'node:url'
-import { first, release, negative, current } from './price.ts'
+import { first, release, negative, current, lazy, executions } from './price.ts'
 const s = await import(pathToFileURL(process.argv[1]).href)
 const seen = new Map()
 s.onMismatch(m => seen.set(m.args[0], m))
@@ -2294,7 +2301,13 @@ assert.equal(seen.get(-2).expected.error_type, 'RangeError')
 assert.equal(seen.get(-2).actual.error_type, 'TypeError')
 assert.equal(p.snapshot(), current)
 assert.equal(globalThis.calls.at(-1), 'snapshot')
-assert.deepEqual(s.shadowStats, { calls: 6, mismatches: 2 })"#,
+assert.deepEqual(s.shadowStats, { calls: 6, mismatches: 2 })
+const query = p.query()
+assert.equal(query, lazy)
+await new Promise(resolve => setImmediate(resolve))
+assert.equal(executions, 0)
+assert.equal(await query, 1)
+assert.deepEqual(s.shadowStats, { calls: 7, mismatches: 2 })"#,
             )
             .arg(&shadow.path)
             .current_dir(&root)

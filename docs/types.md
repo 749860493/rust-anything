@@ -60,6 +60,9 @@ To compare errors, the shadow attaches a rejection handler to the original
 promise. If the caller ignores that promise, Node treats the rejection as
 handled and skips the `unhandledRejection` event. Callers that use `await`
 or `.catch()` still receive the original error.
+If the original method returns a custom thenable, the shadow compares it as
+a synchronous value. Calling its `then` method could start a lazy operation
+before the caller requests it.
 
 For local classes, `analyze` and `bridge` follow named export lists such as
 `class Counter { ... } export { Counter as Tally }`. They read JSDoc on constructors
