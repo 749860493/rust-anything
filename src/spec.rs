@@ -538,7 +538,7 @@ struct RustScanner {
 }
 
 fn is_rust_ident_continue(c: char) -> bool {
-    c == '_' || c.is_alphanumeric()
+    unicode_ident::is_xid_continue(c)
 }
 
 fn raw_string_start(chars: &[char], k: usize) -> Option<(usize, usize)> {
@@ -673,21 +673,25 @@ impl RustScanner {
 }
 
 /// Whether `code` calls the `todo!` or `unimplemented!` macro. A longer macro name
-/// such as `mytodo!` is not a placeholder.
+/// such as `mytodo!` is not a placeholder. Rust accepts `()`, `[]` and `{}` around a macro's
+/// arguments, with whitespace between the name and `!`, as `gate`'s stub scan already does.
 fn has_placeholder(code: &str) -> bool {
     ["todo", "unimplemented"].iter().any(|name| {
-        let needle = format!("{name}!");
-        let mut rest = code;
-        while let Some(at) = rest.find(needle.as_str()) {
-            let preceded_by_ident = rest[..at]
+        let mut at = 0;
+        while let Some(rel) = code[at..].find(name) {
+            let i = at + rel;
+            let preceded_by_ident = code[..i]
                 .chars()
                 .next_back()
                 .is_some_and(is_rust_ident_continue);
-            let after = &rest[at + needle.len()..];
-            if !preceded_by_ident && after.starts_with('(') {
+            let after = code[i + name.len()..].trim_start();
+            if !preceded_by_ident
+                && let Some(after) = after.strip_prefix('!')
+                && after.trim_start().starts_with(['(', '[', '{'])
+            {
                 return true;
             }
-            rest = after;
+            at = i + name.len();
         }
         false
     })
@@ -1288,6 +1292,25 @@ fn real() {
         assert!(check.passed, "{check:?}");
     }
 
+    #[test]
+    fn placeholder_scan_finds_the_bracket_and_brace_macro_forms() {
+        let root = crate::app::temp_dir("spec-placeholder-delimiters").unwrap();
+        let app = root.join("demo");
+        new_app(&app, Some("demo")).unwrap();
+        std::fs::write(
+            app.join("src/main.rs"),
+            "fn a() { todo![] }\nfn b() { unimplemented!{} }\nfn c() { todo!() }\n",
+        )
+        .unwrap();
+        let check = placeholders_check(&app);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(!check.passed, "{check:?}");
+        assert_eq!(
+            check.detail,
+            "todo! or unimplemented! at src/main.rs:1, src/main.rs:2, src/main.rs:3"
+        );
+    }
+
     /// A `spec/approved.json` that is there but cannot be read is not "no approvals yet": reading
     /// it as none made `spec check` say no case was approved, and made `spec approve --case
     /// <one>` write the file with every other approval gone. The bytes are what the user decided,
@@ -1591,5 +1614,17 @@ fn real() {
         let text = "\u{feff}- [ ] first\n- [ ] second\n* [ ] third\n";
         assert_eq!(questions_in(text), ["first", "second", "third"]);
         assert_eq!(questions_in(text.lines().nth(1).unwrap()), ["second"]);
+    }
+
+    #[test]
+    fn a_macro_name_that_ends_in_todo_is_not_a_placeholder() {
+        assert!(!has_placeholder("let x = todotodo!();"));
+        assert!(!has_placeholder("unimplementedunimplemented!();"));
+        assert!(
+            !has_placeholder("a\u{301}todo![]"),
+            "combining mark continues the identifier"
+        );
+        assert!(has_placeholder("todo!()"));
+        assert!(has_placeholder("unimplemented![]"));
     }
 }
