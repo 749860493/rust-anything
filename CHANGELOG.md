@@ -54,6 +54,8 @@
 
 - TS/JS recordings and the JSON path of `index.cjs` now treat sparse array holes as `undefined`. A port returning `null` at a missing index could pass replay. Record again and regenerate wrappers and shadows to pick up the fix.
 
+- For TypeScript and JavaScript, `diff` and `gate` now reject a Rust panic even when the original threw the same message and `--float-tolerance` is set. When the recorded class steps look identical, `diff` identifies the call that panicked.
+
 - Python: `diff`, custom batch checks and `shadow` now catch a changed or missing `OSError` filename, second filename or Windows error code without `--messages`. Python keeps those fields outside `args`.
 
 - `record --from-tests` now stores relative TS/JS test paths on Windows and decodes file URLs. A space or parenthesis in a path could leave an escaped or truncated filename in `cases.jsonl`.

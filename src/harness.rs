@@ -3821,6 +3821,9 @@ pub(crate) fn settle_replay(
         let tolerance = crate::tolerance::check(t)?;
         let any_order = ignores_key_order(opts) || !preserve_key_order;
         outcome = match manifest.as_ref() {
+            Some(m) if m.language == crate::lang::Lang::Ts => {
+                crate::tolerance::apply_js(outcome, tolerance, any_order)
+            }
             Some(m) if m.language == crate::lang::Lang::Go => {
                 crate::tolerance::apply_go(outcome, tolerance, any_order, m.no_messages)
             }

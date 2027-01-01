@@ -575,6 +575,13 @@ fn is_error(step: &Value) -> bool {
     step.get("error").is_some()
 }
 
+/// The JS driver's `errorsAgree` rejects a panic even when both errors have the same text.
+pub(crate) fn is_js_panic(step: &Value) -> bool {
+    step.get("error")
+        .and_then(Value::as_str)
+        .is_some_and(|text| text.starts_with("Rust panic:"))
+}
+
 // The values have already compared equal apart from object key order.
 pub(crate) fn same_object_order(expected: &Value, actual: &Value) -> bool {
     match (expected, actual) {
@@ -689,7 +696,15 @@ fn locate_result(expected: &Value, actual: &Value) -> At {
         let n = e.len().min(a.len());
         let step = (0..n)
             .find(|i| differs(i) && !(is_error(&e[*i]) && is_error(&a[*i])))
-            .or_else(|| (0..n).find(differs));
+            .or_else(|| (0..n).find(differs))
+            .or_else(|| {
+                // Identical steps can still fail when the port panics.
+                if e.len() == a.len() {
+                    a.iter().position(is_js_panic)
+                } else {
+                    None
+                }
+            });
         return match step {
             Some(i) => At {
                 channel: format!("call {i}"),
