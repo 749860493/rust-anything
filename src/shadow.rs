@@ -681,23 +681,30 @@ pub fn shadow_with(crate_dir: &Path, out: Option<&Path>, mirror: &Mirror) -> Res
          \x20 }}\n\
          \x20 shadowStats.calls++\n\
          \x20 const ok = (value: unknown) => ({{ ok: encoded(value) }})\n\
-         \x20 let actual: unknown\n\
+         \x20 // Either side can settle first. Neither observer has a caller to handle a rejection.\n\
+         \x20 const pair: {{ want?: unknown, actual?: unknown }} = {{}}\n\
+         \x20 const settle = (side: 'want' | 'actual', encode: (v: unknown) => unknown) => (value: unknown): void => {{\n\
+         \x20   try {{ pair[side] = encode(value) }}\n\
+         \x20   catch {{ pair[side] = {{ $unencodable: 'method result', seq: ++unencodable }} }}\n\
+         \x20   if (pair.want === undefined || pair.actual === undefined) return\n\
+         \x20   // A throwing mismatch reporter must not reject the observer either.\n\
+         \x20   try {{ compare(name, args, pair.want, pair.actual) }}\n\
+         \x20   catch {{}}\n\
+         \x20 }}\n\
+         \x20 const got = settle('actual', ok)\n\
+         \x20 const failed = settle('actual', portThrown)\n\
          \x20 try {{\n\
          \x20   const value = run()\n\
-         \x20   actual = isThenable(value)\n\
-         \x20     ? globalThis.Promise.resolve(value).then(ok, portThrown)\n\
-         \x20     : ok(value)\n\
+         \x20   if (types.isPromise(value)) globalThis.Promise.prototype.then.call(value, got, failed)\n\
+         \x20   else if (isThenable(value)) globalThis.Promise.resolve(value).then(got, failed)\n\
+         \x20   else got(value)\n\
          \x20 }}\n\
          \x20 catch (error) {{\n\
-         \x20   actual = portThrown(error)\n\
-         \x20 }}\n\
-         \x20 const finish = (want: unknown): void => {{\n\
-         \x20   if (actual instanceof globalThis.Promise) actual.then(a => compare(name, args, want, a))\n\
-         \x20   else compare(name, args, want, actual)\n\
+         \x20   failed(error)\n\
          \x20 }}\n\
          \x20 // A subclass can start work in its own then. Observe the promise directly.\n\
          \x20 try {{\n\
-         \x20   globalThis.Promise.prototype.then.call(expected, v => finish(ok(v)), e => finish(thrown(e)))\n\
+         \x20   globalThis.Promise.prototype.then.call(expected, settle('want', ok), settle('want', thrown))\n\
          \x20 }}\n\
          \x20 catch {{\n\
          \x20   // Even the built-in then can throw while reading the constructor or Symbol.species.\n\
@@ -2271,6 +2278,7 @@ export class Price {
     if (n === -1) throw new RangeError('negative')
     if (n === -2) return Promise.reject(new TypeError('negative'))
     if (n === 2) return {}
+    if (n === 7) return Promise.reject(Object.create(null))
     return n + 1
   }
 }"#,
@@ -2339,7 +2347,26 @@ class PrivatePromise extends Promise {
 const privateResult = PrivatePromise.resolve(6)
 Original.prototype.read = () => privateResult
 assert.equal(p.read(5), privateResult)
-assert.equal(globalThis.calls.at(-1), 5)"#,
+assert.equal(globalThis.calls.at(-1), 5)
+
+// A handled rejection must not leave a second, rejected observer promise.
+const leaked = []
+process.on('unhandledRejection', reason => leaked.push(reason))
+const reason = Object.create(null)
+Original.prototype.read = () => Promise.reject(reason)
+await assert.rejects(p.read(6), e => e === reason)
+let resolve
+Original.prototype.read = () => new Promise(r => { resolve = r })
+const pending = p.read(7)
+await new Promise(r => setImmediate(r))
+assert.deepEqual(leaked, [])
+assert.deepEqual(seen.get(6).actual, { ok: 7 })
+s.onMismatch(m => { seen.set(m.args[0], m); throw new Error('reporter') })
+resolve(8)
+assert.equal(await pending, 8)
+await new Promise(r => setImmediate(r))
+assert.deepEqual(leaked, [])
+assert.deepEqual(seen.get(7).expected, { ok: 8 })"#,
             )
             .arg(&shadow.path)
             .current_dir(&root)

@@ -59,7 +59,8 @@ compares the values or errors. This also covers methods written without `async`.
 To compare errors, the shadow attaches a rejection handler to the original
 promise. If the caller ignores that promise, Node treats the rejection as
 handled and skips the `unhandledRejection` event. Callers that use `await`
-or `.catch()` still receive the original error.
+or `.catch()` still receive the original error. If the shadow cannot encode
+a rejection, it reports a mismatch and leaves the caller's promise alone.
 
 Calling a custom `then` method can start a lazy operation. To avoid running
 it twice, the shadow uses the built-in `Promise.prototype.then` for promises
