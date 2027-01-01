@@ -1881,104 +1881,221 @@ fn refuse_leftover(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Normalizes an absolute `path` lexically (collapsing `.` and `..` without following symlinks)
-/// and strips Windows' verbatim `\\?\` prefix to match [`Canonical::canonical`].
-fn normalize_absolute(path: &Path) -> Option<PathBuf> {
-    use std::path::Component;
-    let stripped = path
-        .to_str()
+fn strip_verbatim(path: &Path) -> &Path {
+    path.to_str()
         .and_then(|s| s.strip_prefix(r"\\?\"))
         .filter(|rest| !rest.starts_with(r"UNC\"))
         .map(Path::new)
-        .unwrap_or(path);
-    if !stripped.is_absolute() {
-        return None;
-    }
-    let mut out = PathBuf::new();
-    let mut depth = 0usize;
-    for comp in stripped.components() {
-        match comp {
-            Component::Prefix(p) => out.push(p.as_os_str()),
-            Component::RootDir => out.push(comp.as_os_str()),
-            Component::CurDir => {}
-            Component::Normal(c) => {
-                out.push(c);
-                depth += 1;
-            }
-            Component::ParentDir => {
-                if depth > 0 {
-                    out.pop();
-                    depth -= 1;
-                }
-            }
-        }
-    }
-    Some(out)
+        .unwrap_or(path)
 }
 
-/// Normalizes a relative or absolute `word` under `repo` without following symlinks, when it
-/// stays inside `repo` and names an existing entry.
-fn lexical_in_repo(repo: &Path, word: &str) -> Option<PathBuf> {
+fn push_in_repo(repo: &Path, path: PathBuf, out: &mut Vec<PathBuf>) {
+    if path.starts_with(repo) && path != repo && !out.contains(&path) {
+        out.push(path);
+    }
+}
+
+enum PathStep {
+    Prefix(std::ffi::OsString),
+    Root,
+    Parent,
+    Normal(std::ffi::OsString),
+}
+
+fn push_front_steps(path: &Path, pending: &mut std::collections::VecDeque<PathStep>) {
     use std::path::Component;
-    let p = Path::new(word);
-    if p.is_absolute() {
-        let norm = normalize_absolute(p)?;
-        if let Ok(rel) = norm.strip_prefix(repo) {
-            return (!rel.as_os_str().is_empty() && norm.symlink_metadata().is_ok())
-                .then_some(norm);
+    let steps: Vec<PathStep> = strip_verbatim(path)
+        .components()
+        .filter_map(|c| match c {
+            Component::Prefix(p) => Some(PathStep::Prefix(p.as_os_str().to_os_string())),
+            Component::RootDir => Some(PathStep::Root),
+            Component::CurDir => None,
+            Component::ParentDir => Some(PathStep::Parent),
+            Component::Normal(n) => Some(PathStep::Normal(n.to_os_string())),
+        })
+        .collect();
+    for step in steps.into_iter().rev() {
+        pending.push_front(step);
+    }
+}
+
+fn disk_cased_symlink(path: &Path) -> PathBuf {
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        path.to_path_buf()
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            return path.to_path_buf();
+        };
+        let Ok(entries) = std::fs::read_dir(parent) else {
+            return path.to_path_buf();
+        };
+        let target = name.to_string_lossy();
+        let mut ci_match = None;
+        for entry in entries.flatten() {
+            let entry_name = entry.file_name();
+            if entry_name == name {
+                return path.to_path_buf();
+            }
+            if ci_match.is_none() && entry_name.to_string_lossy().eq_ignore_ascii_case(&target) {
+                ci_match = Some(parent.join(entry_name));
+            }
         }
-        // When `word` enters `repo` through a symlinked ancestor (such as `/var` -> `/private/var`
-        // on macOS, or an external symlink to a subdirectory of `repo`), remap the remainder onto
-        // `repo` without resolving symlinks past that ancestor.
-        let mut subdir_match: Option<PathBuf> = None;
-        for ancestor in norm.ancestors().skip(1) {
-            let Ok(canon) = ancestor.canonical() else {
-                continue;
-            };
-            if canon == repo {
-                if let Ok(rel) = norm.strip_prefix(ancestor)
-                    && !rel.as_os_str().is_empty()
+        ci_match.unwrap_or_else(|| path.to_path_buf())
+    }
+}
+
+/// Walks `start` step by step like the OS path resolver (capped at 40 symlink hops), recording
+/// every in-repo symlink hop and in-repo final entry into `wrapper_paths`, and any in-repo
+/// directory traversed before `..` into `traversed_dirs`.
+fn collect_in_repo_hops(
+    repo: &Path,
+    start: &Path,
+    wrapper_paths: &mut Vec<PathBuf>,
+    traversed_dirs: &mut Vec<PathBuf>,
+) {
+    use std::collections::VecDeque;
+    const MAX_SYMLINK_HOPS: usize = 40;
+
+    let stripped = strip_verbatim(start);
+    let mut cur = if stripped.is_absolute() {
+        PathBuf::new()
+    } else {
+        repo.to_path_buf()
+    };
+    let mut pending = VecDeque::new();
+    push_front_steps(stripped, &mut pending);
+
+    let mut hops = 0usize;
+    while let Some(step) = pending.pop_front() {
+        match step {
+            PathStep::Prefix(p) => cur.push(p),
+            PathStep::Root => {
+                cur.push(std::path::MAIN_SEPARATOR_STR);
+                if !cur.starts_with(repo)
+                    && let Ok(canon) = cur.canonical()
+                    && canon.starts_with(repo)
                 {
-                    let mapped = repo.join(rel);
-                    if mapped.symlink_metadata().is_ok() {
-                        return Some(mapped);
+                    cur = canon;
+                }
+            }
+            PathStep::Parent => {
+                push_in_repo(repo, cur.clone(), traversed_dirs);
+                if cur.parent().is_some() {
+                    cur.pop();
+                }
+            }
+            PathStep::Normal(name) => {
+                cur.push(name);
+                let Ok(meta) = cur.symlink_metadata() else {
+                    return;
+                };
+                if meta.file_type().is_symlink() {
+                    if cur.starts_with(repo) && cur != repo {
+                        push_in_repo(repo, disk_cased_symlink(&cur), wrapper_paths);
                     }
+                    if hops >= MAX_SYMLINK_HOPS {
+                        return;
+                    }
+                    hops += 1;
+                    let Ok(target) = std::fs::read_link(&cur) else {
+                        return;
+                    };
+                    let target = strip_verbatim(&target);
+                    if target.is_absolute() {
+                        cur.clear();
+                    } else if target.has_root() {
+                        if let Some(std::path::Component::Prefix(p)) = cur.components().next() {
+                            let prefix = p.as_os_str().to_os_string();
+                            cur.clear();
+                            cur.push(prefix);
+                        } else {
+                            cur.clear();
+                        }
+                    } else {
+                        cur.pop();
+                    }
+                    push_front_steps(target, &mut pending);
+                } else if let Ok(canon) = cur.canonical()
+                    && canon.starts_with(repo)
+                {
+                    cur = canon;
                 }
-                break;
             }
-            if subdir_match.is_none()
-                && canon.starts_with(repo)
-                && let Ok(rel) = norm.strip_prefix(ancestor)
-                && !rel.as_os_str().is_empty()
+        }
+    }
+    if cur.symlink_metadata().is_ok() {
+        push_in_repo(repo, cur, wrapper_paths);
+    }
+}
+
+/// Resolves a bare wrapper executable on `path_env` matching `app::replay` / `process::command_with_path`.
+fn resolve_path_executable(
+    word: &str,
+    repo: &Path,
+    path_env: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    let paths = path_env?;
+    #[cfg(windows)]
+    {
+        let _ = repo;
+        let cwd = std::env::current_dir().ok();
+        let dirs: Vec<PathBuf> = std::env::split_paths(paths)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .map(|dir| {
+                if dir.is_absolute() {
+                    dir
+                } else if let Some(base) = &cwd {
+                    base.join(dir)
+                } else {
+                    dir
+                }
+            })
+            .collect();
+        let name = Path::new(word);
+        if name.extension().is_none() {
+            let mut exe = std::ffi::OsString::from(word);
+            exe.push(".exe");
+            if let Some(found) = dirs
+                .iter()
+                .map(|dir| dir.join(&exe))
+                .find(|cand| cand.is_file())
             {
-                let mapped = canon.join(rel);
-                if mapped.symlink_metadata().is_ok() {
-                    subdir_match = Some(mapped);
+                return Some(found);
+            }
+            if let Some(found) = dirs.iter().find_map(|dir| {
+                ["cmd", "bat"]
+                    .iter()
+                    .map(|ext| dir.join(name).with_extension(ext))
+                    .find(|cand| cand.is_file())
+            }) {
+                return Some(found);
+            }
+        }
+        dirs.into_iter()
+            .map(|dir| dir.join(name))
+            .find(|cand| cand.is_file())
+    }
+    #[cfg(not(windows))]
+    {
+        let mut relative_fallback: Option<PathBuf> = None;
+        for dir in std::env::split_paths(paths) {
+            if dir.is_absolute() {
+                let cand = dir.join(word);
+                if cand.is_file() {
+                    return Some(cand);
+                }
+            } else if relative_fallback.is_none() {
+                let cand = repo.join(&dir).join(word);
+                if cand.is_file() {
+                    relative_fallback = Some(cand);
                 }
             }
         }
-        return subdir_match;
+        relative_fallback
     }
-    let mut out = repo.to_path_buf();
-    let mut depth = 0usize;
-    for comp in p.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::Normal(c) => {
-                out.push(c);
-                depth += 1;
-            }
-            Component::ParentDir => {
-                if depth == 0 {
-                    return None;
-                }
-                out.pop();
-                depth -= 1;
-            }
-            Component::RootDir | Component::Prefix(_) => return None,
-        }
-    }
-    (depth > 0 && out.symlink_metadata().is_ok()).then_some(out)
 }
 
 impl HiddenOriginal {
@@ -1988,33 +2105,64 @@ impl HiddenOriginal {
     /// top-level folder with an original entry point, only the highest subtree of the original
     /// that does not hold the wrapper is moved away.
     fn hide(repo: &Path, run: &[String], wrapper: Option<&[String]>) -> Result<Self> {
+        Self::hide_with_path(repo, run, wrapper, std::env::var_os("PATH").as_deref())
+    }
+
+    fn hide_with_path(
+        repo: &Path,
+        run: &[String],
+        wrapper: Option<&[String]>,
+        path_env: Option<&std::ffi::OsStr>,
+    ) -> Result<Self> {
         let mut wrapper_paths: Vec<PathBuf> = Vec::new();
-        for word in wrapper
-            .into_iter()
-            .flatten()
-            .filter(|w| !w.starts_with('-'))
-        {
-            if let Ok(canon) = repo.join(word).canonical()
-                && canon.starts_with(repo)
-                && canon != repo
-                && !wrapper_paths.contains(&canon)
-            {
-                wrapper_paths.push(canon);
+        let mut traversed_dirs: Vec<PathBuf> = Vec::new();
+        for (idx, word) in wrapper.into_iter().flatten().enumerate() {
+            if word.starts_with('-') || word.is_empty() {
+                continue;
             }
-            if let Some(lex) = lexical_in_repo(repo, word) {
-                if !wrapper_paths.contains(&lex) {
-                    wrapper_paths.push(lex.clone());
+            let is_bare = !word.contains('/') && !word.contains('\\');
+            if idx == 0 && is_bare {
+                // `app::resolve_word` prefers a file at `repo/<word>` before searching `PATH`.
+                if repo.join(word).is_file() {
+                    collect_in_repo_hops(
+                        repo,
+                        Path::new(word),
+                        &mut wrapper_paths,
+                        &mut traversed_dirs,
+                    );
+                } else if let Some(found) = resolve_path_executable(word, repo, path_env) {
+                    collect_in_repo_hops(repo, &found, &mut wrapper_paths, &mut traversed_dirs);
+                } else if cfg!(windows) && Path::new(word).extension().is_none() {
+                    let with_exe = repo.join(format!("{word}.exe"));
+                    if with_exe.is_file() {
+                        collect_in_repo_hops(
+                            repo,
+                            &with_exe,
+                            &mut wrapper_paths,
+                            &mut traversed_dirs,
+                        );
+                    }
                 }
-                if let (Some(parent), Some(name)) = (lex.parent(), lex.file_name())
-                    && let Ok(parent_canon) = parent.canonical()
+            } else if !is_bare || repo.join(word).is_file() {
+                collect_in_repo_hops(
+                    repo,
+                    Path::new(word),
+                    &mut wrapper_paths,
+                    &mut traversed_dirs,
+                );
+                if idx == 0
+                    && cfg!(windows)
+                    && Path::new(word).extension().is_none()
+                    && !repo.join(word).exists()
                 {
-                    let through_parent = parent_canon.join(name);
-                    if through_parent.starts_with(repo)
-                        && through_parent != repo
-                        && through_parent.symlink_metadata().is_ok()
-                        && !wrapper_paths.contains(&through_parent)
-                    {
-                        wrapper_paths.push(through_parent);
+                    let with_exe = format!("{word}.exe");
+                    if repo.join(&with_exe).is_file() {
+                        collect_in_repo_hops(
+                            repo,
+                            Path::new(&with_exe),
+                            &mut wrapper_paths,
+                            &mut traversed_dirs,
+                        );
                     }
                 }
             }
@@ -2044,7 +2192,11 @@ impl HiddenOriginal {
             let mut chosen = None;
             for comp in rel.components() {
                 candidate.push(comp.as_os_str());
-                if !wrapper_paths.iter().any(|w| w.starts_with(&candidate)) {
+                if !wrapper_paths
+                    .iter()
+                    .chain(&traversed_dirs)
+                    .any(|w| w.starts_with(&candidate))
+                {
                     chosen = Some(candidate.clone());
                     break;
                 }
@@ -2086,8 +2238,8 @@ impl HiddenOriginal {
                 ancestor = dir.parent();
             }
         }
-        for w in &wrapper_paths {
-            for existing in w.ancestors().skip(1) {
+        for w in wrapper_paths.iter().chain(&traversed_dirs) {
+            for existing in w.ancestors() {
                 if !existing.starts_with(repo) || !checked.insert(existing.to_path_buf()) {
                     break;
                 }
@@ -5910,7 +6062,237 @@ mod tests {
             assert_eq!(hidden.names(&repo), ["scripts"]);
         }
 
+        // CodeRabbit #5115084402: symlink to an external directory followed by `..` must still
+        // protect the in-repo symlink entry (`scripts/ext-link`) before collapsing `..`.
+        let ext_child = outside.join("child");
+        std::fs::create_dir_all(&ext_child).unwrap();
+        symlink(&ext_child, repo.join("scripts/ext-link")).unwrap();
+        let dotdot_wrap = repo
+            .join("scripts/ext-link/../external-wrap.sh")
+            .to_string_lossy()
+            .into_owned();
+        let dotdot_run: Vec<String> = [dotdot_wrap.as_str(), "python3", "scripts/greet.py"]
+            .map(String::from)
+            .to_vec();
+        {
+            let hidden = HiddenOriginal::hide(&repo, &dotdot_run, Some(&[dotdot_wrap])).unwrap();
+            assert_eq!(hidden.names(&repo), [expected_hidden.as_str()]);
+            assert!(repo.join("scripts/ext-link").symlink_metadata().is_ok());
+            assert!(
+                repo.join("scripts/ext-link/../external-wrap.sh").is_file(),
+                "wrapper reached through symlink + `..` must stay runnable"
+            );
+        }
+
+        // Codex #5115090548: every intermediate hop in an in-repo symlink chain must stay in
+        // place (`hop_bin/wrap -> ../hop_scripts/wrap -> ../hop_tools/wrap`).
+        std::fs::create_dir_all(repo.join("hop_bin")).unwrap();
+        std::fs::create_dir_all(repo.join("hop_scripts")).unwrap();
+        std::fs::create_dir_all(repo.join("hop_tools")).unwrap();
+        std::fs::write(repo.join("hop_tools/wrap"), "#!/bin/sh\n").unwrap();
+        std::fs::write(repo.join("hop_scripts/app.py"), "print(1)\n").unwrap();
+        symlink("../hop_tools/wrap", repo.join("hop_scripts/wrap")).unwrap();
+        symlink("../hop_scripts/wrap", repo.join("hop_bin/wrap")).unwrap();
+        let chain_run: Vec<String> = ["hop_bin/wrap", "python3", "hop_scripts/app.py"]
+            .map(String::from)
+            .to_vec();
+        {
+            let hidden =
+                HiddenOriginal::hide(&repo, &chain_run, Some(&["hop_bin/wrap".into()])).unwrap();
+            assert_eq!(
+                hidden.names(&repo),
+                [PathBuf::from("hop_scripts")
+                    .join("app.py")
+                    .to_string_lossy()
+                    .into_owned()]
+            );
+            assert!(repo.join("hop_bin/wrap").is_file());
+            assert!(repo.join("hop_scripts/wrap").symlink_metadata().is_ok());
+            assert!(repo.join("hop_tools/wrap").is_file());
+        }
+
+        // Symlink loop (capped at 40 hops) and broken symlink terminate cleanly without hanging.
+        symlink("loop_b", repo.join("loop_a")).unwrap();
+        symlink("loop_a", repo.join("loop_b")).unwrap();
+        symlink(outside.join("does-not-exist"), repo.join("scripts/broken")).unwrap();
+        let loop_run: Vec<String> = ["python3", "scripts/greet.py"].map(String::from).to_vec();
+        {
+            let hidden =
+                HiddenOriginal::hide(&repo, &loop_run, Some(&["./loop_a".into()])).unwrap();
+            assert_eq!(hidden.names(&repo), ["scripts"]);
+        }
+        {
+            let hidden =
+                HiddenOriginal::hide(&repo, &loop_run, Some(&["scripts/broken".into()])).unwrap();
+            assert_eq!(hidden.names(&repo), [expected_hidden.as_str()]);
+        }
+
+        // Bare symlink at repo root (`wrap -> scripts/wrap.sh`) wins over `PATH` per `resolve_word`.
+        symlink("scripts/wrap.sh", repo.join("root-wrap")).unwrap();
+        let root_sym_run: Vec<String> = ["root-wrap", "python3", "scripts/greet.py"]
+            .map(String::from)
+            .to_vec();
+        let ext_path = std::env::join_paths([&outside]).unwrap();
+        {
+            let hidden = HiddenOriginal::hide_with_path(
+                &repo,
+                &root_sym_run,
+                Some(&["root-wrap".into()]),
+                Some(ext_path.as_os_str()),
+            )
+            .unwrap();
+            assert_eq!(hidden.names(&repo), [expected_hidden.as_str()]);
+            assert!(repo.join("root-wrap").symlink_metadata().is_ok());
+            assert!(repo.join("scripts/wrap.sh").symlink_metadata().is_ok());
+        }
+
         std::fs::remove_dir_all(&alias_root).unwrap();
+        std::fs::remove_dir_all(&outside).unwrap();
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[test]
+    fn hidden_original_resolves_bare_and_path_wrappers_and_traversed_parent_dirs() {
+        let repo = crate::app::temp_dir("lift-hide-path-wrapper").unwrap();
+        let outside = crate::app::temp_dir("lift-hide-path-outside").unwrap();
+        let repo = repo.canonical().unwrap();
+        let outside = outside.canonical().unwrap();
+
+        // 1. Bare wrapper file at repo root wins over an external `PATH` entry with the same name.
+        std::fs::write(repo.join("wrap.sh"), "#!/bin/sh\n").unwrap();
+        std::fs::write(outside.join("wrap.sh"), "#!/bin/sh\n").unwrap();
+        std::fs::write(repo.join("app.py"), "print(1)\n").unwrap();
+        let ext_path = std::env::join_paths([&outside]).unwrap();
+        let root_run: Vec<String> = ["wrap.sh", "python3", "app.py"].map(String::from).to_vec();
+        {
+            let hidden = HiddenOriginal::hide_with_path(
+                &repo,
+                &root_run,
+                Some(&["wrap.sh".into()]),
+                Some(ext_path.as_os_str()),
+            )
+            .unwrap();
+            assert_eq!(hidden.names(&repo), ["app.py"]);
+            assert!(repo.join("wrap.sh").is_file());
+        }
+
+        // 2. Bare wrapper found via `PATH` inside the repo keeps its directory intact while hiding
+        // sibling originals, even when a relative `PATH` entry precedes the absolute repo bin dir.
+        std::fs::create_dir_all(repo.join("path_bin")).unwrap();
+        std::fs::create_dir_all(repo.join("decoy")).unwrap();
+        #[cfg(windows)]
+        let (wrap_arg, wrap_file) = ("my-wrap", "my-wrap.cmd");
+        #[cfg(not(windows))]
+        let (wrap_arg, wrap_file) = ("my-wrap", "my-wrap");
+        std::fs::write(repo.join("path_bin").join(wrap_file), "echo ok\n").unwrap();
+        std::fs::write(repo.join("decoy").join(wrap_file), "echo decoy\n").unwrap();
+        std::fs::write(repo.join("path_bin/app.py"), "print(1)\n").unwrap();
+        let path_env =
+            std::env::join_paths([PathBuf::from("decoy"), repo.join("path_bin")]).unwrap();
+        let path_run: Vec<String> = [wrap_arg, "python3", "path_bin/app.py"]
+            .map(String::from)
+            .to_vec();
+        {
+            let hidden = HiddenOriginal::hide_with_path(
+                &repo,
+                &path_run,
+                Some(&[wrap_arg.into()]),
+                Some(path_env.as_os_str()),
+            )
+            .unwrap();
+            assert_eq!(
+                hidden.names(&repo),
+                [PathBuf::from("path_bin")
+                    .join("app.py")
+                    .to_string_lossy()
+                    .into_owned()]
+            );
+            assert!(repo.join("path_bin").join(wrap_file).is_file());
+        }
+
+        // 3. Directory traversed before `..` (`scripts/sub/../wrap.sh`) stays in place while
+        // `scripts/sub/greet.py` inside it is still hidden.
+        std::fs::create_dir_all(repo.join("scripts/sub")).unwrap();
+        std::fs::write(repo.join("scripts/wrap.sh"), "#!/bin/sh\n").unwrap();
+        std::fs::write(repo.join("scripts/sub/greet.py"), "print(1)\n").unwrap();
+        let dotdot_run: Vec<String> = ["python3", "scripts/sub/greet.py"]
+            .map(String::from)
+            .to_vec();
+        {
+            let hidden =
+                HiddenOriginal::hide(&repo, &dotdot_run, Some(&["scripts/sub/../wrap.sh".into()]))
+                    .unwrap();
+            assert_eq!(
+                hidden.names(&repo),
+                [PathBuf::from("scripts")
+                    .join("sub")
+                    .join("greet.py")
+                    .to_string_lossy()
+                    .into_owned()]
+            );
+            assert!(repo.join("scripts/sub").is_dir());
+            assert!(repo.join("scripts/sub/../wrap.sh").is_file());
+            assert!(!repo.join("scripts/sub/greet.py").exists());
+        }
+        // Interrupted hide leaving `scripts/sub/greet.py.rust-anything-hidden` is refused via
+        // `traversed_dirs` even if `run` no longer reaches `scripts/sub` directly.
+        std::mem::forget(
+            HiddenOriginal::hide(&repo, &dotdot_run, Some(&["scripts/sub/../wrap.sh".into()]))
+                .unwrap(),
+        );
+        let traversed_err = HiddenOriginal::hide(
+            &repo,
+            &["python3".into(), "other.py".into()],
+            Some(&["scripts/sub/../wrap.sh".into()]),
+        )
+        .err()
+        .expect("interrupted hide inside traversed dir must be refused")
+        .to_string();
+        std::fs::rename(
+            repo.join("scripts/sub/greet.py.rust-anything-hidden"),
+            repo.join("scripts/sub/greet.py"),
+        )
+        .unwrap();
+        assert!(
+            traversed_err.contains("greet.py.rust-anything-hidden"),
+            "{traversed_err}"
+        );
+
+        // 4. Non-path bare wrapper argument (`--env scripts`) does not disable hiding `scripts/`.
+        let arg_run: Vec<String> = ["python3", "scripts/sub/greet.py"]
+            .map(String::from)
+            .to_vec();
+        {
+            let hidden = HiddenOriginal::hide(
+                &repo,
+                &arg_run,
+                Some(&["./wrap.sh".into(), "--env".into(), "scripts".into()]),
+            )
+            .unwrap();
+            assert_eq!(hidden.names(&repo), ["scripts"]);
+        }
+
+        // 5. Case-insensitive FS (macOS APFS / Windows NTFS): mismatched wrapper case still
+        // protects `MixedDir/wrap.sh` while hiding `MixedDir/greet.py`.
+        std::fs::create_dir_all(repo.join("MixedDir")).unwrap();
+        std::fs::write(repo.join("MixedDir/wrap.sh"), "#!/bin/sh\n").unwrap();
+        std::fs::write(repo.join("MixedDir/greet.py"), "print(1)\n").unwrap();
+        if repo.join("mixeddir/wrap.sh").exists() {
+            let mixed_run: Vec<String> =
+                ["python3", "MixedDir/greet.py"].map(String::from).to_vec();
+            let hidden =
+                HiddenOriginal::hide(&repo, &mixed_run, Some(&["mixeddir/wrap.sh".into()]))
+                    .unwrap();
+            assert_eq!(
+                hidden.names(&repo),
+                [PathBuf::from("MixedDir")
+                    .join("greet.py")
+                    .to_string_lossy()
+                    .into_owned()]
+            );
+            assert!(repo.join("MixedDir/wrap.sh").is_file());
+        }
+
         std::fs::remove_dir_all(&outside).unwrap();
         std::fs::remove_dir_all(&repo).unwrap();
     }
